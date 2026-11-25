@@ -425,7 +425,7 @@ static GDEFCORE_Result hash_password(const void * password, size_t password_len,
       password, password_len, salt, sizeof salt, NULL, 0, NULL, 0,
       GDEFCORE_ACCOUNT_ARGON_MEMORY, GDEFCORE_ACCOUNT_ARGON_PASSES,
       GDEFCORE_ACCOUNT_ARGON_LANES, GDEFCORE_ACCOUNT_ARGON_TAG, phc, cap,
-      phc_len));
+      phc_len, NULL));
   wipe(salt, sizeof salt);
   return rc;
 }
@@ -440,7 +440,7 @@ static GDEFCORE_Result dummy_hash(const void * password, size_t password_len) {
   rc = from_gsec(gsec_argon2(GSEC_ARGON2_ID, password, password_len, salt,
       sizeof salt, NULL, 0, NULL, 0, GDEFCORE_ACCOUNT_ARGON_MEMORY,
       GDEFCORE_ACCOUNT_ARGON_PASSES, GDEFCORE_ACCOUNT_ARGON_LANES, tag,
-      sizeof tag));
+      sizeof tag, NULL));
   wipe(salt, sizeof salt);
   wipe(tag, sizeof tag);
   return rc;
@@ -1174,8 +1174,10 @@ GDEFCORE_Result gdefcore_account_login(GDEFCORE_Catalog * catalog,
     GDEFCORE_Result hashed = dummy_hash(password, password_len);
     return hashed == GDEFCORE_OK ? GDEFCORE_ERR_INVALID : hashed;
   }
+  /* The costs come out of the stored string, and the default limits are
+   * what bound them. */
   rc = from_gsec(gsec_argon2_phc_verify(phc, phc_len, password, password_len,
-      NULL, 0, NULL, 0));
+      NULL, 0, NULL, 0, NULL));
   wipe(phc, sizeof phc);
   if (rc != GDEFCORE_OK) {
     return GDEFCORE_ERR_INVALID;
