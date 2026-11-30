@@ -473,9 +473,19 @@ endif
 INCLUDE += $(ARC_CFLAGS)
 
 # The memory backend is a test double, not a link dependency of the library.
+# The tests need it, so a goal other than building or installing the library
+# fails here naming the fix, rather than later as a missing header.
+LIBRARY_GOALS := all install uninstall debug install-debug uninstall-debug check-symbols
 MEM_PC ?= ghoti.io-defiant-storage-memory$(BRANCH)
 MEM_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --cflags $(MEM_PC) 2>/dev/null)
 MEM_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs $(MEM_PC) 2>/dev/null)
+ifeq ($(strip $(MEM_CFLAGS)),)
+ifndef SKIP_DEP_CHECK
+ifneq ($(filter-out $(LIBRARY_GOALS),$(or $(MAKECMDGOALS),all)),)
+$(error ghoti.io-defiant-storage-memory was not found by pkg-config, and the tests need it. Install defiant-storage-memory into the same prefix as cutil and point PKG_CONFIG_PATH at its .pc directory. The library itself does not need it: `make all` and `make install` build without it.)
+endif
+endif
+endif
 INCLUDE += $(MEM_CFLAGS)
 
 # So is the SQLite backend: the list tests run the same lists against it and
@@ -484,6 +494,13 @@ INCLUDE += $(MEM_CFLAGS)
 SQL_PC ?= ghoti.io-defiant-storage-sqlite$(BRANCH)
 SQL_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --cflags $(SQL_PC) 2>/dev/null)
 SQL_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs $(SQL_PC) 2>/dev/null)
+ifeq ($(strip $(SQL_CFLAGS)),)
+ifndef SKIP_DEP_CHECK
+ifneq ($(filter-out $(LIBRARY_GOALS),$(or $(MAKECMDGOALS),all)),)
+$(error ghoti.io-defiant-storage-sqlite was not found by pkg-config, and the tests need it. Install defiant-storage-sqlite into the same prefix as cutil and point PKG_CONFIG_PATH at its .pc directory. The library itself does not need it: `make all` and `make install` build without it.)
+endif
+endif
+endif
 INCLUDE += $(SQL_CFLAGS)
 
 # And the Postgres backend, where it is: its key store is the third the
