@@ -557,7 +557,7 @@ TEST_COMPILE_FLAGS := `PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --cf
 # coverage target does, because --coverage links the gcov runtime, whose
 # mangle_path check-symbols is right to reject in a shipping library and
 # wrong to reject in an instrumented one. Spelled as text's TEST_GATES is.
-TEST_GATES ?= check-symbols check-aliasing check-seams check-prefix check-labels check-noveto check-access check-account check-inst check-subject check-keystore check-keystores check-form check-render check-erasure check-oracle check-readpaths check-routes check-tenant check-renderkey check-wait check-contexts check-bus check-defects check-safeout check-templates check-tpermission check-menu check-menuedit check-layout check-assets check-region check-structure check-layoutedit check-view check-upload check-settings check-message check-manifest check-conditions check-grants check-admin check-can check-revisions check-paths check-listplan check-relations check-groups check-personal check-callbacks check-suspend check-sweep check-restore check-migration check-scale check-model check-sizes
+TEST_GATES ?= check-symbols check-aliasing check-seams check-prefix check-labels check-noveto check-access check-account check-inst check-subject check-keystore check-keystores check-form check-render check-erasure check-oracle check-readpaths check-routes check-tenant check-renderkey check-wait check-contexts check-bus check-defects check-safeout check-templates check-tpermission check-menu check-menuedit check-layout check-assets check-region check-structure check-layoutedit check-view check-upload check-settings check-message check-manifest check-conditions check-grants check-admin check-can check-revisions check-paths check-listplan check-relations check-groups check-personal check-callbacks check-suspend check-sweep check-restore check-migration check-scale check-model check-sizes check-sanitizer-build
 
 # Valgrind flags (exclude "still reachable" as it's not a leak)
 # --suppressions: see tests/valgrind.supp. It holds allocations that are
@@ -821,7 +821,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 ####################################################################
 
 # General commands
-.PHONY: clean cloc docs docs-pdf examples coverage check-symbols check-lists check-aliasing check-mtl-survey
+.PHONY: clean cloc docs docs-pdf examples coverage check-symbols check-lists check-aliasing check-mtl-survey check-sanitizer-build
 .PHONY: oracle-build oracle-version
 # Release build commands
 .PHONY: all install test test-quiet test-asan test-valgrind test-valgrind-quiet test-watch uninstall watch
@@ -1359,6 +1359,21 @@ $(ASAN_APP_DIR)/testModule$(EXE_EXTENSION): \
 $(ASAN_APP_DIR)/testInst$(EXE_EXTENSION): $(APP_DIR)/examples/effective-config$(EXE_EXTENSION)
 
 ASAN_TEST_EXECUTABLES := $(addprefix $(ASAN_APP_DIR)/,$(addsuffix $(EXE_EXTENSION),$(TEST_NAMES)))
+
+# The ASan+UBSan tree is built with its own flags (-O1 and the
+# instrumentation), and with -Werror a warning that only those flags raise
+# fails test-asan while `make test` passes; that went unseen until someone ran
+# test-asan, because nothing else built the tree. So `make test` builds every
+# ASan+UBSan test program, the sanitized library objects, the test objects and
+# the links, without running them: running is test-asan's job. Linux only,
+# where the sanitizer is part of the toolchain.
+check-sanitizer-build: ## Fail if the ASan+UBSan test programs stop building
+ifeq ($(OS_NAME), Linux)
+check-sanitizer-build: $(ASAN_TEST_EXECUTABLES)
+	@printf 'The ASan+UBSan test programs build.\n'
+else
+	@printf 'check-sanitizer-build: skipped (Linux only)\n'
+endif
 
 # ASan insists on being the first library loaded. A desktop session that sets
 # LD_PRELOAD for its own reasons (libgtk3-nocsd, for instance) puts something
