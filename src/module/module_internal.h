@@ -133,6 +133,28 @@ typedef struct DeclRelation {
   size_t index;
 } DeclRelation;
 
+/* What is wrong with a declared Tang type, found at install and said at
+ * enable (check_types in decl.c). */
+enum {
+  kTypeOk = 0,
+  kTypeNoDescriptor = 1,  /* the entry's descriptor is NULL */
+  kTypeRefused = 2,       /* gltang_type_registry_add refused it: lang-tang
+                           * judges its size, name and every count */
+  kTypeNotShared = 3,     /* thread_safe is not set */
+  kTypeTwice = 4          /* the same name and version earlier in the table */
+};
+
+typedef struct DeclType {
+  GDEFCORE_Module_Declared_Type pub;
+  char name[GLTANG_TYPE_NAME_MAX + 1];
+  /* The version as decimal text: the key duplicates() compares beside the
+   * name, so two versions of one name are two types. */
+  char version[12];
+  size_t version_len;
+  int problem;
+  size_t index;
+} DeclType;
+
 typedef struct Decl Decl;
 
 struct Decl {
@@ -165,6 +187,13 @@ struct Decl {
   size_t nassets;
   DeclRegion * regions;
   size_t nregions;
+  DeclType * types;
+  size_t ntypes;
+  /* The module's own registry of its types, made at install, sealed by the
+   * first render that attaches it and shared by every render after; NULL
+   * when the module declares none. Released with the Decl; a render that
+   * still holds it keeps it alive. */
+  GLTANG_TypeRegistry * registry;
 };
 
 /** The declarations of the modules in force, already in module order. */
@@ -228,6 +257,17 @@ GDEFCORE_Result gdefcore_decl_regions(const GDEFCORE_Allocator * alloc,
 GDEFCORE_Result gdefcore_decl_widgets(const GDEFCORE_Allocator * alloc,
     const DeclRef * refs, size_t n,
     const GDEFCORE_Module_Declared_Widget *** out, size_t * count);
+
+GDEFCORE_Result gdefcore_decl_types(const GDEFCORE_Allocator * alloc,
+    const DeclRef * refs, size_t n,
+    const GDEFCORE_Module_Declared_Type *** out, size_t * count);
+
+/* The registries of the modules in @p refs that declare types, each retained:
+ * the caller releases each with gltang_type_registry_release() and frees the
+ * array with gcu_allocator_free(). */
+GDEFCORE_Result gdefcore_decl_registries(const GDEFCORE_Allocator * alloc,
+    const DeclRef * refs, size_t n, GLTANG_TypeRegistry *** out,
+    size_t * count);
 
 GDEFCORE_Result gdefcore_decl_assets(const GDEFCORE_Allocator * alloc,
     const DeclRef * refs, size_t n,

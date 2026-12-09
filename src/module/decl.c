@@ -312,6 +312,8 @@ void gdefcore_decl_free(Decl * d) {
   gcu_allocator_free(d->alloc, d->widgets);
   gcu_allocator_free(d->alloc, d->assets);
   gcu_allocator_free(d->alloc, d->regions);
+  gcu_allocator_free(d->alloc, d->types);
+  gltang_type_registry_release(d->registry);
   gcu_allocator_free(d->alloc, d);
 }
 
@@ -505,17 +507,36 @@ static void build_vars(Build * b, const GDEFCORE_Module_Manifest * m,
     if (b->rc != GDEFCORE_OK) {
       break;
     }
-    dv->resolved = resolve(svcs, nsvcs, dv->provider, dv->provider_len,
-        GDEFCORE_MODULE_VARIABLE_PROVIDER_VERSION,
-        sizeof(GDEFCORE_Module_Variable_Provider), &table);
-    if (dv->resolved == kDeclResolved) {
-      GDEFCORE_Module_Variable_Provider p;
-      memcpy(&p, table, sizeof p);
-      if (p.provider == NULL) {
-        dv->resolved = kDeclBadTable;
-      } else {
-        dv->pub.provider = p.provider;
-        dv->pub.user = p.user;
+    /* A `value` names a value provider; every other type a variable
+     * provider. The type is checked at enable; a type that is neither gets
+     * the variable provider's table, and is refused there for its type. */
+    if (span_is(dv->pub.type, dv->pub.type_len, "value", 5)) {
+      dv->resolved = resolve(svcs, nsvcs, dv->provider, dv->provider_len,
+          GDEFCORE_MODULE_VALUE_PROVIDER_VERSION,
+          sizeof(GDEFCORE_Module_Value_Provider), &table);
+      if (dv->resolved == kDeclResolved) {
+        GDEFCORE_Module_Value_Provider p;
+        memcpy(&p, table, sizeof p);
+        if (p.provider == NULL) {
+          dv->resolved = kDeclBadTable;
+        } else {
+          dv->pub.value_provider = p.provider;
+          dv->pub.user = p.user;
+        }
+      }
+    } else {
+      dv->resolved = resolve(svcs, nsvcs, dv->provider, dv->provider_len,
+          GDEFCORE_MODULE_VARIABLE_PROVIDER_VERSION,
+          sizeof(GDEFCORE_Module_Variable_Provider), &table);
+      if (dv->resolved == kDeclResolved) {
+        GDEFCORE_Module_Variable_Provider p;
+        memcpy(&p, table, sizeof p);
+        if (p.provider == NULL) {
+          dv->resolved = kDeclBadTable;
+        } else {
+          dv->pub.provider = p.provider;
+          dv->pub.user = p.user;
+        }
       }
     }
     d->nvars = i + 1;
@@ -700,6 +721,112 @@ static void build_regions(Build * b, const GDEFCORE_Module_Manifest * m) {
   }
   if (b->rc == GDEFCORE_OK && d->nregions > 1) {
     qsort(d->regions, d->nregions, sizeof *d->regions, cmp_region);
+  }
+}
+
+static int cmp_type(const void * a, const void * b) {
+  const DeclType * x = (const DeclType *)a;
+  const DeclType * y = (const DeclType *)b;
+  int c = strcmp(x->name, y->name);
+  if (c == 0 && x->pub.version != y->pub.version) {
+    c = x->pub.version < y->pub.version ? -1 : 1;
+  }
+  return c != 0 ? c : (x->index < y->index ? -1 : (x->index > y->index));
+}
+
+/*
+ * The module's Tang types (GDEFCORE_Module_Type). Each descriptor is read
+ * here, at install, and added to a registry of the module's own, which copies
+ * it; what is wrong with one is recorded and said at enable, as for every
+ * other table, so that an install never half-succeeds on a type.
+ *
+ * lang-tang decides whether a descriptor is one: its size (the descriptor is
+ * lang-tang's, versioned by a prefix of its size, which this library never
+ * reads itself), its name and every count. So each is first added to a
+ * registry of its own; only a descriptor lang-tang took is read here, and
+ * then only for what lang-tang leaves to its host (thread_safe), with the
+ * name and version taken from the type lang-tang made.
+ */
+static void build_types(Build * b, const GDEFCORE_Module_Manifest * m) {
+  Decl * d = b->d;
+  size_t i;
+  d->types = (DeclType *)gcu_allocator_calloc(d->alloc, m->ntypes,
+      sizeof *d->types);
+  if (d->types == NULL) {
+    build_fail(b, GDEFCORE_ERR_OOM, "type", 0);
+    return;
+  }
+  if (gltang_type_registry_create(&d->registry) != GLTANG_OK) {
+    build_fail(b, GDEFCORE_ERR_OOM, "type", 0);
+    return;
+  }
+  for (i = 0; i < m->ntypes && b->rc == GDEFCORE_OK; i++) {
+    GDEFCORE_Module_Type t;
+    DeclType * dt = &d->types[i];
+    GLTANG_TypeRegistry * alone = NULL;
+    const GLTANG_Type * probe = NULL;
+    const GLTANG_Type * type = NULL;
+    GLTANG_Result lr;
+    if (!TAKE_EXACT(b, GDEFCORE_Module_Type, t, &m->types[i], i)) {
+      break;
+    }
+    d->ntypes = i + 1;
+    dt->index = i;
+    dt->pub.size = sizeof dt->pub;
+    dt->pub.module = d->module;
+    dt->pub.module_len = d->module_len;
+    if (t.descriptor == NULL) {
+      dt->problem = kTypeNoDescriptor;
+      continue;
+    }
+    if (gltang_type_registry_create(&alone) != GLTANG_OK) {
+      build_fail(b, GDEFCORE_ERR_OOM, "type", i);
+      break;
+    }
+    lr = gltang_type_registry_add(alone, t.descriptor, &probe);
+    if (lr == GLTANG_ERR_OOM) {
+      gltang_type_registry_release(alone);
+      build_fail(b, GDEFCORE_ERR_OOM, "type", i);
+      break;
+    }
+    if (lr != GLTANG_OK) {
+      gltang_type_registry_release(alone);
+      dt->problem = kTypeRefused;
+      continue;
+    }
+    /* Taken, so at least lang-tang's first version: its name is held to
+     * GLTANG_TYPE_NAME_MAX identifier characters. */
+    dt->pub.name_len = strlen(gltang_type_name(probe));
+    memcpy(dt->name, gltang_type_name(probe), dt->pub.name_len + 1);
+    dt->pub.version = gltang_type_version(probe);
+    dt->version_len = (size_t)snprintf(dt->version, sizeof dt->version, "%u",
+        (unsigned)dt->pub.version);
+    gltang_type_registry_release(alone);
+    if (!t.descriptor->thread_safe) {
+      dt->problem = kTypeNotShared;
+      continue;
+    }
+    if (gltang_type_registry_find(d->registry, dt->name, dt->pub.version) !=
+        NULL) {
+      dt->problem = kTypeTwice;
+      continue;
+    }
+    lr = gltang_type_registry_add(d->registry, t.descriptor, &type);
+    if (lr != GLTANG_OK) {
+      /* Taken alone, and not a duplicate: only memory refuses it here. */
+      build_fail(b, GDEFCORE_ERR_OOM, "type", i);
+      break;
+    }
+    dt->pub.type = type;
+    dt->pub.slot_count = gltang_type_slot_count(type);
+    dt->pub.byte_count = gltang_type_byte_count(type);
+  }
+  if (b->rc == GDEFCORE_OK && d->ntypes > 1) {
+    qsort(d->types, d->ntypes, sizeof *d->types, cmp_type);
+  }
+  /* The name is the entry's own copy, which the sort moved. */
+  for (i = 0; i < d->ntypes; i++) {
+    d->types[i].pub.name = d->types[i].name;
   }
 }
 
@@ -1049,7 +1176,7 @@ GDEFCORE_Result gdefcore_decl_build(const GDEFCORE_Allocator * alloc,
   if (man->nroutes == 0 && man->nlinks == 0 && man->nsettings == 0 &&
       man->nvariables == 0 && man->ngrants == 0 && man->nrelations == 0 &&
       man->ncallbacks == 0 && man->ncontributors == 0 && man->nwidgets == 0 &&
-      man->nassets == 0 && man->nregions == 0) {
+      man->nassets == 0 && man->nregions == 0 && man->ntypes == 0) {
     return GDEFCORE_OK;
   }
   if (module_len > 64) {
@@ -1077,19 +1204,21 @@ GDEFCORE_Result gdefcore_decl_build(const GDEFCORE_Allocator * alloc,
       man->ncontributors > GDEFCORE_MODULE_CONTRIBUTORS_MAX ||
       man->nwidgets > GDEFCORE_MODULE_WIDGETS_MAX ||
       man->nassets > GDEFCORE_MODULE_ASSETS_MAX ||
-      man->nregions > GDEFCORE_MODULE_REGIONS_MAX) {
+      man->nregions > GDEFCORE_MODULE_REGIONS_MAX ||
+      man->ntypes > GDEFCORE_MODULE_TYPES_MAX) {
     b.rc = GDEFCORE_ERR_LIMIT;
     if (err != NULL && cap > 0) {
       snprintf(err, cap,
           "Module %s declares more than %d routes, %d links, %d settings, "
           "%d variables, %d grants, %d relations, %d access callbacks, "
-          "%d contributors, %d widget types, %d assets or %d region descriptors.",
+          "%d contributors, %d widget types, %d assets, %d region descriptors "
+          "or %d Tang types.",
           d->module, GDEFCORE_MODULE_ROUTES_MAX, GDEFCORE_MODULE_LINKS_MAX,
           GDEFCORE_MODULE_SETTINGS_MAX, GDEFCORE_MODULE_VARIABLES_MAX,
           GDEFCORE_MODULE_GRANTS_MAX, GDEFCORE_MODULE_RELATIONS_MAX,
           GDEFCORE_MODULE_CALLBACKS_MAX, GDEFCORE_MODULE_CONTRIBUTORS_MAX,
           GDEFCORE_MODULE_WIDGETS_MAX, GDEFCORE_MODULE_ASSETS_MAX,
-          GDEFCORE_MODULE_REGIONS_MAX);
+          GDEFCORE_MODULE_REGIONS_MAX, GDEFCORE_MODULE_TYPES_MAX);
     }
   } else if ((man->nroutes > 0 && man->routes == NULL) ||
              (man->nlinks > 0 && man->links == NULL) ||
@@ -1101,7 +1230,8 @@ GDEFCORE_Result gdefcore_decl_build(const GDEFCORE_Allocator * alloc,
              (man->ncontributors > 0 && man->contributors == NULL) ||
              (man->nwidgets > 0 && man->widgets == NULL) ||
              (man->nassets > 0 && man->assets == NULL) ||
-             (man->nregions > 0 && man->regions == NULL)) {
+             (man->nregions > 0 && man->regions == NULL) ||
+             (man->ntypes > 0 && man->types == NULL)) {
     b.rc = GDEFCORE_ERR_INVALID;
     if (err != NULL && cap > 0) {
       snprintf(err, cap, "Module %s: a declared table has a count and no data.",
@@ -1140,6 +1270,9 @@ GDEFCORE_Result gdefcore_decl_build(const GDEFCORE_Allocator * alloc,
   }
   if (b.rc == GDEFCORE_OK && man->nregions > 0) {
     build_regions(&b, man);
+  }
+  if (b.rc == GDEFCORE_OK && man->ntypes > 0) {
+    build_types(&b, man);
   }
   if (b.rc != GDEFCORE_OK) {
     gdefcore_decl_free(d);
@@ -1762,9 +1895,10 @@ static int check_vars(const DeclRef * refs, size_t n, Say * say) {
       }
       if (!span_is(p->type, p->type_len, "text", 4) &&
           !span_is(p->type, p->type_len, "markup", 6) &&
-          !span_is(p->type, p->type_len, "number", 6)) {
-        SAY(say, "Module %s: template variable '%s' is not text, markup or "
-                 "number.",
+          !span_is(p->type, p->type_len, "number", 6) &&
+          !span_is(p->type, p->type_len, "value", 5)) {
+        SAY(say, "Module %s: template variable '%s' is not text, markup, "
+                 "number or value.",
             d->module, show(a, p->name, p->name_len));
         return 1;
       }
@@ -1781,6 +1915,61 @@ static int check_vars(const DeclRef * refs, size_t n, Say * say) {
             show(b, v->provider, v->provider_len));
         return 1;
       }
+    }
+  }
+  return 0;
+}
+
+/* `blog_extra_card` for module blog-extra: the module, a hyphen spelled '_',
+ * then '_' and at least one more character. */
+static int type_name_under(const char * name, size_t n, const char * module,
+    size_t mlen) {
+  size_t i;
+  if (n <= mlen + 1 || name[mlen] != '_') {
+    return 0;
+  }
+  for (i = 0; i < mlen; i++) {
+    if (name[i] != (module[i] == '-' ? '_' : module[i])) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int check_types(const DeclRef * refs, size_t n, Say * say) {
+  size_t m;
+  size_t i;
+  for (m = 0; m < n; m++) {
+    const Decl * d = refs[m].decl;
+    for (i = 0; i < d->ntypes; i++) {
+      const DeclType * t = &d->types[i];
+      if (t->problem == kTypeNoDescriptor) {
+        SAY(say, "Module %s: Tang type %zu has no descriptor.", d->module,
+            t->index + 1);
+        return 1;
+      }
+      if (t->problem == kTypeRefused) {
+        SAY(say, "Module %s: Tang type %zu is refused by lang-tang: its "
+                 "descriptor's size, its name (1 to %u letters, digits and "
+                 "underscores), its slot or byte count, copy semantics, weak "
+                 "slots or continuations.",
+            d->module, t->index + 1, (unsigned)GLTANG_TYPE_NAME_MAX);
+        return 1;
+      }
+      if (!type_name_under(t->name, t->pub.name_len, d->module,
+              d->module_len)) {
+        SAY(say, "Module %s: Tang type '%s' is not named %s_<name> (a hyphen "
+                 "of the module spelled _).",
+            d->module, t->name, d->module);
+        return 1;
+      }
+      if (t->problem == kTypeNotShared) {
+        SAY(say, "Module %s: Tang type '%s' is not thread_safe, and a page is "
+                 "rendered on any thread.",
+            d->module, t->name);
+        return 1;
+      }
+      /* kTypeTwice is a duplicate, which duplicates() names. */
     }
   }
   return 0;
@@ -2057,6 +2246,8 @@ static size_t table_count(const Decl * d, int table) {
     return d->nrelations;
   case 5:
     return d->ncontributors;
+  case 7:
+    return d->ntypes;
   default:
     return d->nwidgets;
   }
@@ -2104,6 +2295,12 @@ static Entry * collect(const GDEFCORE_Allocator * alloc, const DeclRef * refs,
       } else if (table == 5) {
         e[at].p = d->contributors[i].pub.name;
         e[at].n = d->contributors[i].pub.name_len;
+      } else if (table == 7) {
+        /* A name with its version: two versions of a name are two types. */
+        e[at].p = d->types[i].name;
+        e[at].n = d->types[i].pub.name_len;
+        e[at].kind = d->types[i].version;
+        e[at].kind_n = d->types[i].version_len;
       } else {
         e[at].p = d->widgets[i].pub.name;
         e[at].n = d->widgets[i].pub.name_len;
@@ -2128,6 +2325,8 @@ int gdefcore_decl_validate(const DeclRef * refs, size_t n, int local,
   Entry * relations = NULL;
   Entry * contributors = NULL;
   Entry * widgets = NULL;
+  Entry * types = NULL;
+  size_t ntypes = 0;
   size_t ncontributors = 0;
   size_t nwidgets = 0;
   size_t nroutes = 0;
@@ -2151,8 +2350,10 @@ int gdefcore_decl_validate(const DeclRef * refs, size_t n, int local,
   relations = collect(alloc, refs, n, 4, &nrelations);
   contributors = collect(alloc, refs, n, 5, &ncontributors);
   widgets = collect(alloc, refs, n, 6, &nwidgets);
+  types = collect(alloc, refs, n, 7, &ntypes);
   if (routes == NULL || links == NULL || settings == NULL || vars == NULL ||
-      relations == NULL || contributors == NULL || widgets == NULL) {
+      relations == NULL || contributors == NULL || widgets == NULL ||
+      types == NULL) {
     SAY(&say, "Out of memory while checking the declarations.");
     bad = 1;
     goto done;
@@ -2164,14 +2365,15 @@ int gdefcore_decl_validate(const DeclRef * refs, size_t n, int local,
         check_settings(refs, n, &say) || check_vars(refs, n, &say) ||
         check_relations(refs, n, &say) || check_contributors(refs, n, &say) ||
         check_widgets(refs, n, &say) || check_assets(refs, n, &say) ||
-        check_regions(refs, n, &say) ||
+        check_regions(refs, n, &say) || check_types(refs, n, &say) ||
         duplicates(routes, nroutes, refs, "route", &say) ||
         duplicates(links, nlinks, refs, "menu link", &say) ||
         duplicates(settings, nsettings, refs, "setting", &say) ||
         duplicates(vars, nvars, refs, "template variable", &say) ||
         duplicates(relations, nrelations, refs, "relation", &say) ||
         duplicates(contributors, ncontributors, refs, "contributor", &say) ||
-        duplicates(widgets, nwidgets, refs, "widget type", &say);
+        duplicates(widgets, nwidgets, refs, "widget type", &say) ||
+        duplicates(types, ntypes, refs, "Tang type", &say);
   if (bad) {
     goto done;
   }
@@ -2224,6 +2426,7 @@ done:
   gcu_allocator_free(alloc, relations);
   gcu_allocator_free(alloc, contributors);
   gcu_allocator_free(alloc, widgets);
+  gcu_allocator_free(alloc, types);
   return bad;
 }
 
@@ -2500,6 +2703,69 @@ GDEFCORE_Result gdefcore_decl_regions(const GDEFCORE_Allocator * alloc,
   for (m = 0; m < n; m++) {
     for (i = 0; i < refs[m].decl->nregions; i++) {
       items[at++] = &refs[m].decl->regions[i].pub;
+    }
+  }
+  *out = items;
+  *count = total;
+  return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_decl_types(const GDEFCORE_Allocator * alloc,
+    const DeclRef * refs, size_t n,
+    const GDEFCORE_Module_Declared_Type *** out, size_t * count) {
+  size_t m;
+  size_t i;
+  size_t total = 0;
+  size_t at = 0;
+  const GDEFCORE_Module_Declared_Type ** items;
+  *out = NULL;
+  *count = 0;
+  for (m = 0; m < n; m++) {
+    total += refs[m].decl->ntypes;
+  }
+  if (total == 0) {
+    return GDEFCORE_OK;
+  }
+  items = (const GDEFCORE_Module_Declared_Type **)gcu_allocator_calloc(alloc,
+      total, sizeof *items);
+  if (items == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  for (m = 0; m < n; m++) {
+    for (i = 0; i < refs[m].decl->ntypes; i++) {
+      items[at++] = &refs[m].decl->types[i].pub;
+    }
+  }
+  *out = items;
+  *count = total;
+  return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_decl_registries(const GDEFCORE_Allocator * alloc,
+    const DeclRef * refs, size_t n, GLTANG_TypeRegistry *** out,
+    size_t * count) {
+  size_t m;
+  size_t total = 0;
+  size_t at = 0;
+  GLTANG_TypeRegistry ** items;
+  *out = NULL;
+  *count = 0;
+  for (m = 0; m < n; m++) {
+    if (refs[m].decl->registry != NULL && refs[m].decl->ntypes > 0) {
+      total += 1;
+    }
+  }
+  if (total == 0) {
+    return GDEFCORE_OK;
+  }
+  items = (GLTANG_TypeRegistry **)gcu_allocator_calloc(alloc, total,
+      sizeof *items);
+  if (items == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  for (m = 0; m < n; m++) {
+    if (refs[m].decl->registry != NULL && refs[m].decl->ntypes > 0) {
+      items[at++] = gltang_type_registry_retain(refs[m].decl->registry);
     }
   }
   *out = items;

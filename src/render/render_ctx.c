@@ -35,11 +35,13 @@
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/cutil/fiber.h>
 #include <ghoti.io/lang-tang/execution.h>
+#include <ghoti.io/lang-tang/type.h>
 #include <ghoti.io/lang-tang/value.h>
 #include <ghoti.io/runtime-core/runtime-core.h>
 #include <ghoti.io/runtime-heap/runtime-heap.h>
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -57,6 +59,45 @@ struct GDEFCORE_RenderCtx {
   int running;
   uint64_t violations;
 };
+
+/*
+ * The tier a run starts in, for the tests that run a template in both
+ * (render_internal.h): -1 is the engine's own threshold, 0 never compiles, and
+ * any other value is the polls a function makes before it is compiled.
+ */
+static atomic_llong g_jit_threshold = -1;
+
+/* What the JIT did in the runs on this thread since the last take, summed
+ * counter by counter, for the same tests: a page is several runs. */
+static _Thread_local uint64_t g_jit_sum[sizeof(GLTANG_JitStats) / sizeof(uint64_t)];
+
+_Static_assert(sizeof(GLTANG_JitStats) % sizeof(uint64_t) == 0,
+    "GLTANG_JitStats is a run of uint64_t counters");
+
+void gdefcore_render_jit_threshold(int64_t threshold) {
+  atomic_store_explicit(&g_jit_threshold, (long long)threshold,
+      memory_order_relaxed);
+}
+
+void gdefcore_render_jit_take(GLTANG_JitStats * out) {
+  if (out != NULL) {
+    memcpy(out, g_jit_sum, sizeof *out);
+  }
+  memset(g_jit_sum, 0, sizeof g_jit_sum);
+}
+
+static void jit_add(const GLTANG_Execution * execution) {
+  GLTANG_JitStats stats;
+  uint64_t words[sizeof g_jit_sum / sizeof g_jit_sum[0]];
+  size_t i;
+  if (gltang_execution_jit_stats(execution, &stats) != GLTANG_OK) {
+    return;
+  }
+  memcpy(words, &stats, sizeof words);
+  for (i = 0; i < sizeof words / sizeof words[0]; i++) {
+    g_jit_sum[i] += words[i];
+  }
+}
 
 static int is_holder(const GDEFCORE_RenderCtx * ctx) {
   return ctx->holder == gcu_fiber_current() &&
@@ -118,12 +159,21 @@ GDEFCORE_Result gdefcore_render_ctx_open(uint64_t fuel,
 GDEFCORE_Result gdefcore_render_ctx_run(GDEFCORE_RenderCtx * ctx,
     GLTANG_Program * wrap, GLTANG_Library * library, char ** out_bytes,
     size_t * out_len) {
+  return gdefcore_render_ctx_run_types(ctx, wrap, library, NULL, 0, out_bytes,
+      out_len);
+}
+
+GDEFCORE_Result gdefcore_render_ctx_run_types(GDEFCORE_RenderCtx * ctx,
+    GLTANG_Program * wrap, GLTANG_Library * library,
+    GLTANG_TypeRegistry * const * types, size_t ntypes, char ** out_bytes,
+    size_t * out_len) {
   GLTANG_Execution * execution = NULL;
+  long long threshold;
   GRCORE_Outcome outcome = GRCORE_OUTCOME_FINISHED;
   GDEFCORE_Result rc = GDEFCORE_OK;
   size_t i;
   if (ctx == NULL || wrap == NULL || library == NULL || out_bytes == NULL ||
-      out_len == NULL) {
+      out_len == NULL || (ntypes > 0 && types == NULL)) {
     return GDEFCORE_ERR_INVALID;
   }
   if (gdefcore_render_ctx_check(ctx) != GDEFCORE_OK) {
@@ -138,6 +188,26 @@ GDEFCORE_Result gdefcore_render_ctx_run(GDEFCORE_RenderCtx * ctx,
   if (gltang_execution_create(ctx->context, wrap, &execution) != GLTANG_OK ||
       gltang_execution_set_libraries(execution, library) != GLTANG_OK ||
       gltang_execution_set_log_all_errors(execution, true) != GLTANG_OK) {
+    rc = GDEFCORE_ERR_OOM;
+    goto done;
+  }
+  /* The enabled modules' types; each registry is sealed by its first attach
+   * and retained by the execution. A refusal (two modules' types of one name
+   * and version with different tables, which the enable refuses) fails the
+   * render rather than run it with a type missing. */
+  for (i = 0; i < ntypes; i++) {
+    GLTANG_Result attached = gltang_execution_attach_types(execution, types[i]);
+    if (attached != GLTANG_OK) {
+      rc = attached == GLTANG_ERR_OOM ? GDEFCORE_ERR_OOM : GDEFCORE_ERR_INVALID;
+      goto done;
+    }
+  }
+  threshold = atomic_load_explicit(&g_jit_threshold, memory_order_relaxed);
+  if (threshold >= 0 && gltang_jit_built() &&
+      gltang_execution_set_jit_threshold(execution,
+          threshold > (long long)UINT32_MAX ? UINT32_MAX
+                                            : (uint32_t)threshold) !=
+          GLTANG_OK) {
     rc = GDEFCORE_ERR_OOM;
     goto done;
   }
@@ -166,6 +236,9 @@ GDEFCORE_Result gdefcore_render_ctx_run(GDEFCORE_RenderCtx * ctx,
     rc = GDEFCORE_ERR_OOM;
   }
 done:
+  if (execution != NULL) {
+    jit_add(execution);
+  }
   /* The execution lives as long as the context, which allows one. */
   ctx->running = 0;
   return rc;

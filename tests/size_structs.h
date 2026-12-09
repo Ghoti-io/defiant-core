@@ -86,6 +86,9 @@
   X(GDEFCORE_Contribution_Value, "tests/test_templates.cpp") \
   X(GDEFCORE_Module_Route_Handler, "tests/test_module.cpp") \
   X(GDEFCORE_Module_Variable_Provider, "tests/test_module.cpp") \
+  X(GDEFCORE_Module_Value_Provider, "tests/test_tangtypes.cpp") \
+  X(GDEFCORE_Module_Type, "tests/test_tangtypes.cpp") \
+  X(GDEFCORE_Module_Declared_Type, "tests/test_tangtypes.cpp") \
   X(GDEFCORE_Module_Route, "tests/test_module.cpp") \
   X(GDEFCORE_Module_Link, "tests/test_module.cpp") \
   X(GDEFCORE_Module_Setting, "tests/test_module.cpp") \

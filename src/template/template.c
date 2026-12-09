@@ -100,7 +100,8 @@ static int type_code(const char * s, size_t n) {
   } kTypes[] = {{"text", GDEFCORE_TEMPLATE_TEXT},
       {"markup", GDEFCORE_TEMPLATE_MARKUP}, {"number", GDEFCORE_TEMPLATE_NUMBER},
       {"list", GDEFCORE_TEMPLATE_LIST}, {"entity", GDEFCORE_TEMPLATE_ENTITY},
-      {"structure", GDEFCORE_TEMPLATE_STRUCTURE}};
+      {"structure", GDEFCORE_TEMPLATE_STRUCTURE},
+      {"value", GDEFCORE_TEMPLATE_VALUE}};
   size_t i;
   for (i = 0; i < sizeof kTypes / sizeof kTypes[0]; i++) {
     if (span_eq(s, n, kTypes[i].name, strlen(kTypes[i].name))) {
@@ -823,6 +824,17 @@ typedef struct Decl {
   size_t path_len;
   int is_fn;         /* a function the template declares */
   size_t arity;      /* of that function */
+  /* A value a module supplies: a `use` of a `value` variable, or the variable
+   * of a ranged `for` over one. Its methods are its type's, so a call of one
+   * (`account.can("edit")`) names what the module gives. */
+  int value_root;
+  /* The name is also bound some other way: assigned, `global`, a parameter,
+   * a `use` of anything else, a loop over anything else. Then what it holds
+   * at a call is not known, and no call through it is allowed. */
+  int plain;
+  /* A loop variable: the name of what it loops over, which must still be a
+   * module's value where the call is judged. NULL otherwise. */
+  char * from;
 } Decl;
 
 typedef struct Scope {
@@ -850,6 +862,7 @@ static void scope_free(Scope * s) {
   for (i = 0; i < s->n; i++) {
     free(s->v[i].name);
     free(s->v[i].path);
+    free(s->v[i].from);
   }
   free(s->v);
   s->v = NULL;
@@ -892,6 +905,9 @@ static void scope_add(Ctx * ctx, Scope * s, const char * name, size_t n,
   d->path_len = path_n;
   d->is_fn = is_fn;
   d->arity = arity;
+  d->value_root = 0;
+  d->plain = 0;
+  d->from = NULL;
   if (d->name == NULL || (path != NULL && d->path == NULL)) {
     free(d->name);
     free(d->path);
@@ -1184,6 +1200,64 @@ static size_t param_count(const GLTANG_Ast_Node_Function * f) {
   return f->parameters == NULL ? 0 : GLTANG_VECTORX_COUNT(f->parameters);
 }
 
+/* The identifier at the root of `a.b.c`, or NULL. */
+static const char * root_ident(GLTANG_Ast_Node * e) {
+  size_t depth = 0;
+  while (e != NULL && IS(e, PERIOD) && ++depth < TEMPLATE_MAX_ID) {
+    e = period_lhs(e);
+  }
+  return e != NULL && IS(e, IDENTIFIER) ? ident_of(e) : NULL;
+}
+
+static void mark_value_root(Scope * sc, const char * id) {
+  Decl * d = (Decl *)scope_find(sc, id, strlen(id));
+  if (d != NULL) {
+    d->value_root = 1;
+  }
+}
+
+/* Every binding of @p id in @p sc is plain. */
+static void mark_plain(Scope * sc, const char * id, size_t n) {
+  size_t i;
+  for (i = 0; i < sc->n; i++) {
+    if (span_eq(sc->v[i].name, sc->v[i].name_len, id, n)) {
+      sc->v[i].plain = 1;
+    }
+  }
+}
+
+/* Whether @p id names a module's value in @p sc at every binding it has:
+ * one binding is a value, none is plain, and a loop variable's source is a
+ * value too. Read once pass one is done, so a later assignment counts. */
+static int name_is_value(const Scope * sc, const char * id, size_t depth) {
+  size_t n = strlen(id);
+  size_t i;
+  int value = 0;
+  if (depth > 32) {
+    return 0;
+  }
+  for (i = 0; i < sc->n; i++) {
+    const Decl * d = &sc->v[i];
+    if (!span_eq(d->name, d->name_len, id, n)) {
+      continue;
+    }
+    if (d->plain) {
+      return 0;
+    }
+    if (d->from != NULL && !name_is_value(sc, d->from, depth + 1)) {
+      return 0;
+    }
+    value = value || d->value_root;
+  }
+  return value;
+}
+
+/* Whether @p e is rooted at a value a module supplies. */
+static int is_value_rooted(const Scope * sc, GLTANG_Ast_Node * e) {
+  const char * id = root_ident(e);
+  return id != NULL && name_is_value(sc, id, 0);
+}
+
 /* Pass one: what the scope declares. A function body is another scope. */
 static void collect(Walk * w, Scope * sc, GLTANG_Ast_Node * n) {
   Ctx * ctx = w->ctx;
@@ -1192,6 +1266,7 @@ static void collect(Walk * w, Scope * sc, GLTANG_Ast_Node * n) {
     if (lhs != NULL && IS(lhs, IDENTIFIER)) {
       const char * id = ident_of(lhs);
       scope_add(ctx, sc, id, strlen(id), NULL, 0, 0, 0);
+      mark_plain(sc, id, strlen(id));
     } else {
       walk_push(w, WALK_COLLECT, sc, lhs);
     }
@@ -1201,15 +1276,38 @@ static void collect(Walk * w, Scope * sc, GLTANG_Ast_Node * n) {
     char path[TEMPLATE_MAX_ID];
     size_t plen = 0;
     if (use->identifier != NULL && use_path(use->expression, path, sizeof path, &plen)) {
+      const GDEFCORE_CVar * v = cvar_find(ctx->contract, path, plen);
       scope_add(ctx, sc, use->identifier, strlen(use->identifier), path, plen, 0, 0);
+      if (v != NULL && v->type == GDEFCORE_TEMPLATE_VALUE) {
+        mark_value_root(sc, use->identifier);
+      } else {
+        mark_plain(sc, use->identifier, strlen(use->identifier));
+      }
     } else if (use->identifier != NULL) {
       scope_add(ctx, sc, use->identifier, strlen(use->identifier), "", 0, 0, 0);
+      mark_plain(sc, use->identifier, strlen(use->identifier));
     }
   } else if (IS(n, RANGED_FOR)) {
     GLTANG_Ast_Node_Ranged_For * rf = AS(GLTANG_Ast_Node_Ranged_For, n);
     if (rf->identifier != NULL && IS(rf->identifier, IDENTIFIER)) {
       const char * id = ident_of(rf->identifier);
+      const char * over = root_ident(rf->expression);
+      size_t before = sc->n;
       scope_add(ctx, sc, id, strlen(id), NULL, 0, 0, 0);
+      /* A loop over a module's value binds a value; the source is judged
+       * again when a call is, by name, so a later rebinding of it counts.
+       * A name the scope already held is now bound two ways. */
+      if (over != NULL && sc->n == before + 1) {
+        Decl * d = &sc->v[sc->n - 1];
+        d->from = dup_span(over, strlen(over));
+        if (d->from == NULL) {
+          ctx->rc = GDEFCORE_ERR_OOM;
+        } else {
+          d->value_root = 1;
+        }
+      } else {
+        mark_plain(sc, id, strlen(id));
+      }
     }
     walk_push(w, WALK_COLLECT, sc, rf->expression);
     walk_push(w, WALK_COLLECT, sc, rf->block);
@@ -1218,6 +1316,7 @@ static void collect(Walk * w, Scope * sc, GLTANG_Ast_Node * n) {
     if (g->identifier != NULL && IS(g->identifier, IDENTIFIER)) {
       const char * id = ident_of(g->identifier);
       scope_add(ctx, sc, id, strlen(id), NULL, 0, 0, 0);
+      mark_plain(sc, id, strlen(id));
     }
     walk_push(w, WALK_COLLECT, sc, g->assignment);
   } else if (IS(n, FUNCTION)) {
@@ -1261,6 +1360,7 @@ static void check_function(Walk * w, GLTANG_Ast_Node_Function * f) {
     if (p != NULL && IS(p, IDENTIFIER)) {
       const char * id = ident_of(p);
       scope_add(ctx, fs, id, strlen(id), NULL, 0, 0, 0);
+      mark_plain(fs, id, strlen(id));
     }
   }
   /* With the room reserved the free cannot fail to be pushed, so the walk
@@ -1362,7 +1462,9 @@ static void check_call(Ctx * ctx, Scope * sc, GLTANG_Ast_Node * n) {
         check_asset_call(ctx, n, call);
       }
     }
-  } else {
+  } else if (lhs == NULL || !IS(lhs, PERIOD) || !is_value_rooted(sc, lhs)) {
+    /* A method of a value a module supplies is its type's; anything else a
+     * template could call is not in the contract. */
     note(ctx, GDEFCORE_ISSUE_CALL, n, "", 0,
         "A call must name its function; calling the result of an expression is "
         "not allowed.");

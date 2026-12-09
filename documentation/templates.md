@@ -74,7 +74,7 @@ A module contributes a variable with `gdefcore_module_contribute()`:
 GDEFCORE_Module_Contribution c = {sizeof c};
 c.kind = "core.pane";      c.kind_len = 9;
 c.name = "m.count";        c.name_len = 7;       /* exactly <module>.<name> */
-c.type = "number";         c.type_len = 6;       /* text, markup or number */
+c.type = "number";         c.type_len = 6;       /* text, markup, number or value */
 c.description = "...";     c.description_len = 3;
 c.provider = my_provider;  c.user = my_state;
 c.principal_free = 1;      /* the answer ignores who is asking */
@@ -94,9 +94,11 @@ kind's base already declares is an error that names both, the module and the
 kind: `Template kind t.clash: module m cannot contribute m.count: the base of
 t.clash already declares it.` It is found when the contract is built, so a
 changeset that would enable such a module is refused at apply, and the
-refusal says it. A contribution is a `text`, `markup` or `number` because a
-Tang factory answers one scalar; a list, entity or structure cannot be
-contributed lazily.
+refusal says it. A `text`, `markup` or `number` contribution has a
+`provider` that answers one scalar. A `value` has a `value_provider` instead,
+which answers any lang-tang value: an instance of a type a module declares
+(modules.md, *Tang types*), an array, a bound native. A structure is
+contributed that way, as a value its module's type describes.
 
 `gdefcore_template_contract_open()` builds the effective contract. With a
 changeset as its second argument it builds the contract that changeset would
@@ -138,7 +140,14 @@ walks the tree through lang-tang's `ast/` headers. It finds:
   is a typo or a name used without `use` (the message says which);
 - every call, which must name a function declared by `use` that is in the
   contract, with the contract's argument count. A call through an expression
-  (`title.upper()`) is refused;
+  (`title.upper()`) is refused, with one exception: a method of a `value`
+  variable, called through an attribute of a name the template bound with
+  `use` to that variable, or of a loop variable over one
+  (`account.can("edit")`, `for (r : rows) { r.close(); }`). The module's type
+  decides what the method is. The name has to hold the value at every
+  binding it has: one that is also assigned, marked `global`, taken as a
+  function's parameter (the template cannot say what a caller passes), bound
+  by another `use`, or a loop variable over anything else, is refused;
 - every `.raw` and the marker it needs.
 
 A name the template assigns, loops over, declares as a function, takes as a
@@ -173,7 +182,7 @@ the template's plain text counts as well, since the rule is the lint's rule.
 
 Editing a template, a kind or a module's enabled state is not itself an item
 on AD-18's unsafe list (item 6 is Tang executing text it received as data
-at run time); see the note in the spine patch.
+at run time).
 
 ## When it runs
 

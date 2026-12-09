@@ -557,7 +557,7 @@ TEST_COMPILE_FLAGS := `PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --cf
 # coverage target does, because --coverage links the gcov runtime, whose
 # mangle_path check-symbols is right to reject in a shipping library and
 # wrong to reject in an instrumented one. Spelled as text's TEST_GATES is.
-TEST_GATES ?= check-symbols check-aliasing check-seams check-prefix check-labels check-noveto check-access check-account check-inst check-subject check-keystore check-keystores check-form check-render check-erasure check-oracle check-readpaths check-routes check-tenant check-renderkey check-wait check-contexts check-bus check-defects check-safeout check-templates check-tpermission check-menu check-menuedit check-layout check-assets check-region check-structure check-layoutedit check-view check-upload check-settings check-message check-manifest check-conditions check-grants check-admin check-can check-revisions check-paths check-listplan check-relations check-groups check-personal check-callbacks check-suspend check-sweep check-restore check-migration check-scale check-model check-sizes check-sanitizer-build
+TEST_GATES ?= check-symbols check-aliasing check-seams check-prefix check-labels check-noveto check-access check-account check-inst check-subject check-keystore check-keystores check-form check-render check-erasure check-oracle check-readpaths check-routes check-tenant check-renderkey check-wait check-contexts check-bus check-defects check-safeout check-templates check-tpermission check-menu check-menuedit check-layout check-assets check-region check-tangtypes check-structure check-layoutedit check-view check-upload check-settings check-message check-manifest check-conditions check-grants check-admin check-can check-revisions check-paths check-listplan check-relations check-groups check-personal check-callbacks check-suspend check-sweep check-restore check-migration check-scale check-model check-sizes check-sanitizer-build
 
 # Valgrind flags (exclude "still reachable" as it's not a leak)
 # --suppressions: see tests/valgrind.supp. It holds allocations that are
@@ -602,6 +602,10 @@ MODULE_EXAMPLE_DEF := -DGDEFCORE_MODULE_EXAMPLE=\"$(abspath $(APP_DIR))/libgdefc
 EFFECTIVE_DEF := -DGDEFCORE_EFFECTIVE_CONFIG=\"$(abspath $(APP_DIR))/examples/effective-config$(EXE_EXTENSION)\"
 EXAMPLE_RPATH := $(foreach d,$(DEP_LIB_DIRS),-Wl,-rpath,$(d))
 ASAN_MODULE_EXAMPLE_DEF = -DGDEFCORE_MODULE_EXAMPLE=\"$(abspath $(ASAN_APP_DIR))/libgdefcore-module-example.$(LIB_EXTENSION)\"
+# The bank module (tests/module_bank.c): Tang types a module defines, built as
+# the example module is, a .so for the native loader and a guest in the test.
+MODULE_BANK_DEF := -DGDEFCORE_MODULE_BANK=\"$(abspath $(APP_DIR))/libgdefcore-module-bank.$(LIB_EXTENSION)\"
+ASAN_MODULE_BANK_DEF = -DGDEFCORE_MODULE_BANK=\"$(abspath $(ASAN_APP_DIR))/libgdefcore-module-bank.$(LIB_EXTENSION)\"
 
 # Discover test sources and compute an executable name for each, as
 # "path|name" pairs. test_foo.cpp -> testFoo.
@@ -770,6 +774,8 @@ $(OBJ_DIR)/tests/%.o: tests/unit/%.cpp $(FLAGS_STAMP) | $(LIBVER_GEN)
 $(OBJ_DIR)/tests/test_module.o: TEST_OBJ_DEFS = $(MODULE_EXAMPLE_DEF)
 $(OBJ_DIR)/tests/test_module.o: $(EXAMPLE_STAMP)
 $(OBJ_DIR)/tests/test_inst.o: TEST_OBJ_DEFS = $(EFFECTIVE_DEF)
+$(OBJ_DIR)/tests/test_tangtypes.o: TEST_OBJ_DEFS = $(MODULE_BANK_DEF)
+$(OBJ_DIR)/tests/test_tangtypes.o: $(EXAMPLE_STAMP)
 $(OBJ_DIR)/tests/test_inst.o: $(EXAMPLE_STAMP)
 
 # Build rule for one test executable. $1 = source path, $2 = executable name.
@@ -796,13 +802,25 @@ $(foreach pair,$(TEST_PAIRS),\
 	$(eval $(call test-executable-rule,$(word 1,$(subst |, ,$(pair))),$(word 2,$(subst |, ,$(pair))))))
 
 # TODO(windows): the example is a .so here. A DLL name is untested.
+# The tree's own library is linked, and its directory put in the runpath,
+# ahead of LDFLAGS: a prefix holding an older installed copy would otherwise
+# be searched first, and a module calling a function newer than that copy
+# fails to open.
 $(APP_DIR)/libgdefcore-module-example.$(LIB_EXTENSION): tests/module_example.c \
 		$(APP_DIR)/$(TARGET) $(FLAGS_STAMP) $(EXAMPLE_STAMP)
 	@printf "\n### Linking example module ###\n"
 	@mkdir -p $(@D)
-	$(CC) $(CFLAGS) -fPIC -shared $(INCLUDE) -o $@ $< $(LDFLAGS) $(EXAMPLE_LINK)
+	$(CC) $(CFLAGS) -fPIC -shared $(INCLUDE) -o $@ $< $(EXAMPLE_LINK) $(LDFLAGS)
 
 $(APP_DIR)/testModule$(EXE_EXTENSION): $(APP_DIR)/libgdefcore-module-example.$(LIB_EXTENSION)
+
+$(APP_DIR)/libgdefcore-module-bank.$(LIB_EXTENSION): tests/module_bank.c \
+		$(APP_DIR)/$(TARGET) $(FLAGS_STAMP) $(EXAMPLE_STAMP)
+	@printf "\n### Linking bank module ###\n"
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -fPIC -shared $(INCLUDE) -o $@ $< $(EXAMPLE_LINK) $(LDFLAGS) $(LTANG_LIBS)
+
+$(APP_DIR)/testTangtypes$(EXE_EXTENSION): $(APP_DIR)/libgdefcore-module-bank.$(LIB_EXTENSION)
 $(APP_DIR)/testInst$(EXE_EXTENSION): $(APP_DIR)/examples/effective-config$(EXE_EXTENSION)
 
 ####################################################################
@@ -1329,12 +1347,12 @@ $(ASAN_APP_DIR)/$(ASAN_TARGET): $(ASAN_LIBOBJECTS)
 $(ASAN_OBJ_DIR)/tests/%.o: tests/%.cpp $(ASAN_FLAGS_STAMP) | $(LIBVER_GEN)
 	@printf "\n### Compiling ASan Test: $* ###\n"
 	@mkdir -p $(@D)
-	$(CXX) $(ASAN_CXXFLAGS) $(INCLUDE) $(TEST_COMPILE_FLAGS) -Itests -DGDEFCORE_TEST_DATA=\"$(TEST_DATA)\" $(ASAN_MODULE_EXAMPLE_DEF) $(EFFECTIVE_DEF) -c $< -MMD -MP -MF $(@:.o=.d) -o $@
+	$(CXX) $(ASAN_CXXFLAGS) $(INCLUDE) $(TEST_COMPILE_FLAGS) -Itests -DGDEFCORE_TEST_DATA=\"$(TEST_DATA)\" $(ASAN_MODULE_EXAMPLE_DEF) $(ASAN_MODULE_BANK_DEF) $(EFFECTIVE_DEF) -c $< -MMD -MP -MF $(@:.o=.d) -o $@
 
 $(ASAN_OBJ_DIR)/tests/%.o: tests/unit/%.cpp $(ASAN_FLAGS_STAMP) | $(LIBVER_GEN)
 	@printf "\n### Compiling ASan Test: $* ###\n"
 	@mkdir -p $(@D)
-	$(CXX) $(ASAN_CXXFLAGS) $(INCLUDE) $(TEST_COMPILE_FLAGS) -Itests -DGDEFCORE_TEST_DATA=\"$(TEST_DATA)\" $(ASAN_MODULE_EXAMPLE_DEF) $(EFFECTIVE_DEF) -c $< -MMD -MP -MF $(@:.o=.d) -o $@
+	$(CXX) $(ASAN_CXXFLAGS) $(INCLUDE) $(TEST_COMPILE_FLAGS) -Itests -DGDEFCORE_TEST_DATA=\"$(TEST_DATA)\" $(ASAN_MODULE_EXAMPLE_DEF) $(ASAN_MODULE_BANK_DEF) $(EFFECTIVE_DEF) -c $< -MMD -MP -MF $(@:.o=.d) -o $@
 
 define asan-test-executable-rule
 ASAN_TEST_OBJ_$1 := $(ASAN_OBJ_DIR)/tests/$(basename $(notdir $1)).o
@@ -1352,10 +1370,19 @@ $(ASAN_APP_DIR)/libgdefcore-module-example.$(LIB_EXTENSION): tests/module_exampl
 		$(ASAN_APP_DIR)/$(ASAN_TARGET) $(ASAN_FLAGS_STAMP)
 	@printf "\n### Linking ASan example module ###\n"
 	@mkdir -p $(@D)
-	$(CC) $(ASAN_CFLAGS) -shared $(INCLUDE) -o $@ $< $(ASAN_LDFLAGS) $(ASAN_EXAMPLE_LINK)
+	$(CC) $(ASAN_CFLAGS) -shared $(INCLUDE) -o $@ $< $(ASAN_EXAMPLE_LINK) $(ASAN_LDFLAGS)
 
 $(ASAN_APP_DIR)/testModule$(EXE_EXTENSION): \
 		$(ASAN_APP_DIR)/libgdefcore-module-example.$(LIB_EXTENSION)
+
+$(ASAN_APP_DIR)/libgdefcore-module-bank.$(LIB_EXTENSION): tests/module_bank.c \
+		$(ASAN_APP_DIR)/$(ASAN_TARGET) $(ASAN_FLAGS_STAMP)
+	@printf "\n### Linking ASan bank module ###\n"
+	@mkdir -p $(@D)
+	$(CC) $(ASAN_CFLAGS) -shared $(INCLUDE) -o $@ $< $(ASAN_EXAMPLE_LINK) $(ASAN_LDFLAGS) $(LTANG_LIBS)
+
+$(ASAN_APP_DIR)/testTangtypes$(EXE_EXTENSION): \
+		$(ASAN_APP_DIR)/libgdefcore-module-bank.$(LIB_EXTENSION)
 $(ASAN_APP_DIR)/testInst$(EXE_EXTENSION): $(APP_DIR)/examples/effective-config$(EXE_EXTENSION)
 
 ASAN_TEST_EXECUTABLES := $(addprefix $(ASAN_APP_DIR)/,$(addsuffix $(EXE_EXTENSION),$(TEST_NAMES)))
@@ -1707,12 +1734,12 @@ $(FLAGS_STAMP): force-flags
 # stamp so that a copy of the tree (a plant) rebuilds these and not the rest.
 $(EXAMPLE_STAMP): force-flags
 	@mkdir -p $(@D)
-	@printf '%s\n' '$(EXAMPLE_LINK) $(MODULE_EXAMPLE_DEF) $(EFFECTIVE_DEF)' > $@.new
+	@printf '%s\n' '$(EXAMPLE_LINK) $(MODULE_EXAMPLE_DEF) $(MODULE_BANK_DEF) $(EFFECTIVE_DEF)' > $@.new
 	@cmp -s $@.new $@ 2>/dev/null && rm -f $@.new || mv -f $@.new $@
 
 $(ASAN_FLAGS_STAMP): force-flags
 	@mkdir -p $(@D)
-	@printf '%s\n' '$(CC) $(CXX) $(ASAN_CFLAGS) $(ASAN_CXXFLAGS) $(ASAN_LDFLAGS) $(INCLUDE) $(TEST_DATA) $(ASAN_MODELLIBRARY) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS) $(PG_LIBS) $(TESTFLAGS) $(TEST_COMPILE_FLAGS) $(ASAN_EXAMPLE_LINK) $(ASAN_MODULE_EXAMPLE_DEF) $(EFFECTIVE_DEF)' > $@.new
+	@printf '%s\n' '$(CC) $(CXX) $(ASAN_CFLAGS) $(ASAN_CXXFLAGS) $(ASAN_LDFLAGS) $(INCLUDE) $(TEST_DATA) $(ASAN_MODELLIBRARY) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS) $(PG_LIBS) $(TESTFLAGS) $(TEST_COMPILE_FLAGS) $(ASAN_EXAMPLE_LINK) $(ASAN_MODULE_EXAMPLE_DEF) $(ASAN_MODULE_BANK_DEF) $(EFFECTIVE_DEF)' > $@.new
 	@cmp -s $@.new $@ 2>/dev/null && rm -f $@.new || mv -f $@.new $@
 
 $(FUZZ_FLAGS_STAMP): force-flags
@@ -1720,7 +1747,7 @@ $(FUZZ_FLAGS_STAMP): force-flags
 	@printf '%s\n' '$(FUZZ_CC) $(FUZZ_CXX) $(FUZZ_SAN) $(FUZZ_LIB_FLAGS) $(FUZZ_BIN_FLAGS) $(INCLUDE) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS)' > $@.new
 	@cmp -s $@.new $@ 2>/dev/null && rm -f $@.new || mv -f $@.new $@
 
-.PHONY: check-seams check-prefix check-labels check-noveto check-access check-account check-inst check-subject check-keystore check-keystores check-form check-render check-erasure check-oracle check-readpaths check-routes check-tenant check-renderkey check-wait check-contexts check-bus check-defects check-safeout check-templates check-tpermission check-menu check-menuedit check-layout check-assets check-region check-structure check-layoutedit check-view check-upload check-settings check-message check-manifest check-conditions check-grants check-admin check-can check-revisions check-paths check-listplan check-relations check-groups check-personal check-callbacks check-suspend check-sweep check-restore check-migration check-scale check-model check-sizes
+.PHONY: check-seams check-prefix check-labels check-noveto check-access check-account check-inst check-subject check-keystore check-keystores check-form check-render check-erasure check-oracle check-readpaths check-routes check-tenant check-renderkey check-wait check-contexts check-bus check-defects check-safeout check-templates check-tpermission check-menu check-menuedit check-layout check-assets check-region check-tangtypes check-structure check-layoutedit check-view check-upload check-settings check-message check-manifest check-conditions check-grants check-admin check-can check-revisions check-paths check-listplan check-relations check-groups check-personal check-callbacks check-suspend check-sweep check-restore check-migration check-scale check-model check-sizes
 check-seams: ## Fail if a subsystem includes another's private header
 	@tools/check-seams.sh .
 check-prefix: ## Fail if a derived Defiant prefix collides or a dependency is out of order
@@ -1765,6 +1792,8 @@ check-assets: $(APP_DIR)/testAssets$(EXE_EXTENSION) ## Files a module ships: typ
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-assets.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
 check-region: $(APP_DIR)/testRegion$(EXE_EXTENSION) ## Region descriptors and a layout's Not placed list: the three tiers, the permission, the vet; real-source plants
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-region.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
+check-tangtypes: $(APP_DIR)/testTangtypes$(EXE_EXTENSION) ## A module's Tang types: rendered in both tiers, refused by name at enable, found only from a render, value variables; real-source plants
+	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-tangtypes.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
 check-upload: $(APP_DIR)/testUpload$(EXE_EXTENSION) ## Staged files: policy before storage, expiry, promotion by a derived count, sweep, shared blobs, access to the bytes; real-source plants
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-upload.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
 

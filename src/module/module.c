@@ -1860,6 +1860,7 @@ GDEFCORE_Result gdefcore_module_contribute(GDEFCORE_Host * host,
   Contrib * slot;
   Mod * mod;
   size_t i;
+  int is_value;
   if (host == NULL || c == NULL) {
     return GDEFCORE_ERR_INVALID;
   }
@@ -1870,8 +1871,14 @@ GDEFCORE_Result gdefcore_module_contribute(GDEFCORE_Host * host,
     set_error(host, text);
     return GDEFCORE_ERR_INVALID;
   }
+  is_value = c->type != NULL && c->type_len == 5 &&
+      memcmp(c->type, "value", 5) == 0;
+  /* A `value` has a value provider and no other; every other type the
+   * reverse. */
   if (c->kind == NULL || c->name == NULL || c->type == NULL ||
-      c->provider == NULL || !name_ok(module, module_len)) {
+      (is_value ? (c->value_provider == NULL || c->provider != NULL)
+                : (c->provider == NULL || c->value_provider != NULL)) ||
+      !name_ok(module, module_len)) {
     return GDEFCORE_ERR_INVALID;
   }
   mod = find_mod(host, module, module_len);
@@ -1889,8 +1896,9 @@ GDEFCORE_Result gdefcore_module_contribute(GDEFCORE_Host * host,
   }
   if (!((c->type_len == 4 && memcmp(c->type, "text", 4) == 0) ||
           (c->type_len == 6 && memcmp(c->type, "markup", 6) == 0) ||
-          (c->type_len == 6 && memcmp(c->type, "number", 6) == 0))) {
-    set_error2(host, "A contributed variable is text, markup or number: ",
+          (c->type_len == 6 && memcmp(c->type, "number", 6) == 0) ||
+          is_value)) {
+    set_error2(host, "A contributed variable is text, markup, number or value: ",
         mod->name, "", "", "");
     return GDEFCORE_ERR_INVALID;
   }
@@ -1947,6 +1955,7 @@ GDEFCORE_Result gdefcore_module_contribute(GDEFCORE_Host * host,
   slot->pub.description = slot->description;
   slot->pub.description_len = c->description_len;
   slot->pub.provider = c->provider;
+  slot->pub.value_provider = c->value_provider;
   slot->pub.user = c->user;
   slot->pub.principal_free = c->principal_free != 0;
   host->ncontribs += 1;
@@ -2445,6 +2454,60 @@ GDEFCORE_Result gdefcore_module_assets(GDEFCORE_Host * host,
   rc = gdefcore_decl_assets(host->alloc, refs, n, out_items, out_count);
   gcu_allocator_free(host->alloc, refs);
   return rc;
+}
+
+GDEFCORE_Result gdefcore_module_types(GDEFCORE_Host * host,
+    const uint8_t * tenant, size_t tenant_len,
+    const GDEFCORE_Changeset * projection,
+    const GDEFCORE_Module_Declared_Type *** out_items, size_t * out_count) {
+  DeclRef * refs;
+  size_t n;
+  GDEFCORE_Result rc;
+  if (out_items == NULL || out_count == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  *out_items = NULL;
+  *out_count = 0;
+  rc = enumerate_refs(host, tenant, tenant_len, projection, &refs, &n);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = gdefcore_decl_types(host->alloc, refs, n, out_items, out_count);
+  gcu_allocator_free(host->alloc, refs);
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_module_type_registries(GDEFCORE_Host * host,
+    const uint8_t * tenant, size_t tenant_len,
+    const GDEFCORE_Changeset * projection, GLTANG_TypeRegistry *** out,
+    size_t * out_count) {
+  DeclRef * refs;
+  size_t n;
+  GDEFCORE_Result rc;
+  if (out == NULL || out_count == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  *out = NULL;
+  *out_count = 0;
+  rc = enumerate_refs(host, tenant, tenant_len, projection, &refs, &n);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = gdefcore_decl_registries(host->alloc, refs, n, out, out_count);
+  gcu_allocator_free(host->alloc, refs);
+  return rc;
+}
+
+void gdefcore_module_type_registries_free(GDEFCORE_Host * host,
+    GLTANG_TypeRegistry ** registries, size_t count) {
+  size_t i;
+  if (host == NULL || registries == NULL) {
+    return;
+  }
+  for (i = 0; i < count; i++) {
+    gltang_type_registry_release(registries[i]);
+  }
+  gcu_allocator_free(host->alloc, registries);
 }
 
 GDEFCORE_Result gdefcore_module_add_routes(GDEFCORE_Host * host,

@@ -61,12 +61,11 @@ plant library-hands-outside-names src/render/render.c testTemplates \
 # Plant 3: a contributed variable is computed when the library is built.
 plant contribution-evaluated-eagerly src/render/render.c testTemplates \
   'Templates.LazyProvider' \
-  '      if (gltang_library_add_factory(groups[g].lib, local, contrib_factory,
-              &adapters[used]) != GLTANG_OK) {' \
-  '      GLTANG_HostValue eager;
-      (void)contrib_factory(&adapters[used], &eager);
-      if (gltang_library_add_factory(groups[g].lib, local, contrib_factory,
-              &adapters[used]) != GLTANG_OK) {'
+  '                  : gltang_library_add_factory(groups[g].lib, local,
+                        contrib_factory, &adapters[used])) != GLTANG_OK) {' \
+  '                  : (contrib_factory(&adapters[used], &(GLTANG_HostValue){0}),
+                        gltang_library_add_factory(groups[g].lib, local,
+                        contrib_factory, &adapters[used]))) != GLTANG_OK) {'
 
 # Plant 4: a module's contributions stay in force after the module is disabled.
 plant contribution-outlives-disable src/module/module.c testTemplates \
@@ -77,8 +76,11 @@ plant contribution-outlives-disable src/module/module.c testTemplates \
 # Plant 5: reading a variable that is not principal_free marks nothing.
 plant principal-not-recorded src/render/render.c testTemplates \
   'Templates.PrincipalKey' \
-  '    gdefcore_request_mark_principal_dependent(a->request);' \
-  '    (void)a;'
+  '  if (!a->item->principal_free) {
+    gdefcore_request_mark_principal_dependent(a->request);
+  }
+  memset(&v, 0, sizeof v);' \
+  '  memset(&v, 0, sizeof v);'
 
 # Plant 5b: the mark is made, and the key derivation does not read it.
 plant key-ignores-observed-principal src/access/access.c testTemplates \

@@ -22,7 +22,8 @@ The name and the target are the ones in the manifest.
 
 A module can add variables to a template kind's contract with
 `gdefcore_module_contribute()`: a name `<module>.<name>`, a type (`text`,
-`markup` or `number`), a lazy provider and a `principal_free` flag. The
+`markup`, `number` or `value`), a lazy provider (a `value_provider` for a
+`value`) and a `principal_free` flag. The
 registration is code held by the host. A contribution is in force for a tenant
 while the module is enabled, and is ordered against other modules' as hooks
 are (before and after, then weight, then module name). Disabling the module
@@ -30,8 +31,8 @@ ends it. templates.md has the rest.
 
 ## Declared tables
 
-A manifest can declare eight tables (and grants, below) besides its hooks, services and permissions:
-**routes**, **menu links**, **settings**, **template variables**, **contributors**, **widget types**, **assets** and **region descriptors**. They are
+A manifest can declare nine tables (and grants, below) besides its hooks, services and permissions:
+**routes**, **menu links**, **settings**, **template variables**, **contributors**, **widget types**, **assets**, **region descriptors** and **Tang types**. They are
 members of `GDEFCORE_Module_Manifest`; a table a module does not use is NULL
 with a count of 0. The manifest and every entry have a `size` member that must
 be `sizeof` of its struct: any other size refuses the install, and the error
@@ -42,11 +43,12 @@ names the struct and both sizes.
 | routes | `GDEFCORE_Module_Route` | machine name, path pattern with named segments, weight, after, permission, title, kind (page, tab or action), parent, default flag, admin flag, handler |
 | menu links | `GDEFCORE_Module_Link` | machine name, menu name, label, target route, weight, parent link, link kind |
 | settings | `GDEFCORE_Module_Setting` | machine name, type (`text`, `number`, `boolean`), default (as text), label, description, environment-local flag, group, bounds (a number's minimum and maximum), a text's length limit, secret flag |
-| template variables | `GDEFCORE_Module_Variable` | template kind, name, type (`text`, `markup`, `number`), description, provider, principal-free flag |
+| template variables | `GDEFCORE_Module_Variable` | template kind, name, type (`text`, `markup`, `number`, `value`), description, provider, principal-free flag |
 | contributors | `GDEFCORE_Module_Contributor` | machine name, what it contributes (a kind such as `layout`), path pattern, exact flag, weight, handler |
 | widget types | `GDEFCORE_Module_Widget` | machine name, template kind, default template, the permission its source needs, description, provider |
 | assets | `GDEFCORE_Module_Asset` | file name, kind (stylesheet, script, image, font), media type (images and fonts), the bytes. assets.md |
 | region descriptors | `GDEFCORE_Module_Region` | region name, label, description: what an editor calls a region the module's widgets or templates use (layouts.md, *Region descriptors*) |
+| Tang types | `GDEFCORE_Module_Type` | a lang-tang `GLTANG_TypeDescriptor`: a value type the module's code makes and its templates use (*Tang types*, below) |
 
 This is declaration only: what a setting is worth, and how it is stored and
 edited, is settings.md; the menu is menus.md.
@@ -68,7 +70,9 @@ provider, by the name of a service the same module declares in its
 `GDEFCORE_Route_Call_Fn` and the route's data pointer, or a
 `GDEFCORE_Module_Variable_Provider` (version
 `GDEFCORE_MODULE_VARIABLE_PROVIDER_VERSION`) holding a
-`GDEFCORE_Contribution_Fn` and its state; a `GDEFCORE_Module_Contributor_Handler`
+`GDEFCORE_Contribution_Fn` and its state, or for a `value` variable a
+`GDEFCORE_Module_Value_Provider` (version
+`GDEFCORE_MODULE_VALUE_PROVIDER_VERSION`) holding a `GDEFCORE_Value_Fn`; a `GDEFCORE_Module_Contributor_Handler`
 (version `GDEFCORE_MODULE_CONTRIBUTOR_HANDLER_VERSION`) holding a
 `GDEFCORE_Contributor_Fn`, or a `GDEFCORE_Module_Widget_Provider` (version
 `GDEFCORE_MODULE_WIDGET_PROVIDER_VERSION`) holding a `GDEFCORE_Widget_Fn`.
@@ -108,7 +112,7 @@ variables by kind, then name). Enabling a module twice, or disabling and
 enabling it, leaves the same enumerations.
 
 **Enumeration.** `gdefcore_module_routes()`, `_links()`, `_settings()`,
-`_variables()`, `_contributors()` and `_widgets()` return what the modules enabled for a tenant declared, in that
+`_variables()`, `_contributors()`, `_widgets()` and `_types()` return what the modules enabled for a tenant declared, in that
 order. A changeset passed as the projection shows the site it would leave. The
 routes come as `GDEFCORE_Route_Spec`s with the handler resolved, ready for
 `gdefcore_route_add_spec()`; `gdefcore_module_add_routes()` adds them all to a
@@ -119,12 +123,62 @@ contract includes them while the module is enabled. A module that is
 quarantined declares nothing.
 
 **Limits.** At most 64 routes, 64 links, 64 settings, 32 variables, 32
-contributors and 32 widget types per manifest, and 16 services (it was 4: a module with a handler, a provider and a
+contributors, 32 widget types and 32 Tang types per manifest, and 16 services (it was 4: a module with a handler, a provider and a
 service of its own needs more). A string past 64 KiB, or a table with a count
 and no data, is refused when the module is installed. The other limits are
 checked when the module is enabled: 128 bytes for a machine name, 256 for a
 label or title or permission, 2048 for a path, 1024 for a description or a
 default value.
+
+## Tang types
+
+A module can give its templates values of its own: an account with a name and
+a `can()` method, a collection a template loops over, an amount of money that
+adds to a number. Each is a lang-tang custom type, declared in the manifest's
+`types` table as a `GDEFCORE_Module_Type` holding a `GLTANG_TypeDescriptor`
+(lang-tang's `type.h` describes the descriptor and every operation it can
+implement). The module's code makes the values; a template only reads them.
+
+- **Name.** `<module>_<name>`, the module's name with a hyphen spelled `_`
+  (lang-tang names are letters, digits and underscores), so two modules
+  cannot claim one name by accident. Modules `a-b` and `a` can both spell
+  `a_b_x`; two enabled modules declaring one name and version are refused,
+  naming both.
+- **`thread_safe`.** Required: a page is rendered on any thread, and a
+  registry holding a type that is not thread-safe binds to one context.
+- **lang-tang judges the descriptor.** Its size, name, slot and byte counts,
+  copy semantics, weak slots and continuations are lang-tang's rules, applied
+  by `gltang_type_registry_add()` when the module is installed. A descriptor
+  it refuses is reported at enable, as every other malformed entry is:
+  `Module m: Tang type 2 is refused by lang-tang: ...`.
+
+The descriptor is copied when the module is installed, into a registry of the
+module's own, which lives while the module does. Every render attaches the
+registries of the modules enabled for its tenant
+(`gltang_execution_attach_types()`), so a type is available to a page exactly
+while its module is enabled, and `gdefcore_module_types()` lists them in the
+same order as the other enumerations, with lang-tang's handle on each. A host
+that runs a lang-tang execution of its own over a module's values attaches the
+same registries, from `gdefcore_module_type_registries()`.
+
+**Values reach a template as `value` variables.** A template variable of type
+`value` names a service holding a `GDEFCORE_Module_Value_Provider`. Its
+`GDEFCORE_Value_Fn` is given the request and the lang-tang call, and answers
+with any handle (`gltang_call_return_handle()`): an instance of one of the
+module's types, an array of them, a bound native. A provider that fails, or
+answers nothing, gives the template null. It is lazy and marks the request
+principal-dependent unless the variable is `principal_free`, as a scalar
+variable does.
+
+**Finding a type while rendering.** The code that makes a value looks its type
+up with lang-tang's `gltang_call_find_type(call, name, version)`, which
+searches the registries attached to the execution the call belongs to: in a
+render, those of the modules enabled for its tenant.
+
+A module's types render identically interpreted and compiled: each operation
+lang-tang's compiled code makes on a host-defined value is dispatched to the
+same callbacks, and reading a variable or calling a method a type answers as
+a bound native (`account.can("edit")`) is made from compiled code too.
 
 ## Grants
 

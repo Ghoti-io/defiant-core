@@ -81,6 +81,9 @@ extern "C" {
 #define GDEFCORE_TEMPLATE_ENTITY 5
 /** A variable that is a structure. */
 #define GDEFCORE_TEMPLATE_STRUCTURE 6
+/** A variable that is any Tang value a module supplies: an instance of a type
+ * the module defines (GDEFCORE_Module_Type), a list of them, a map. */
+#define GDEFCORE_TEMPLATE_VALUE 7
 
 /** A function with any number of arguments. */
 #define GDEFCORE_TEMPLATE_ARITY_ANY (-1)

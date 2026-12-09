@@ -52,7 +52,9 @@
 #include <ghoti.io/lang-tang/compile.h>
 #include <ghoti.io/lang-tang/description.h>
 #include <ghoti.io/lang-tang/execution.h>
+#include <ghoti.io/lang-tang/handle.h>
 #include <ghoti.io/lang-tang/parse.h>
+#include <ghoti.io/lang-tang/type.h>
 #include <ghoti.io/lang-tang/value.h>
 #include <ghoti.io/runtime-core/runtime-core.h>
 #include <ghoti.io/runtime-heap/runtime-heap.h>
@@ -810,6 +812,21 @@ static bool contrib_factory(void * user, GLTANG_HostValue * out) {
   return false;
 }
 
+/*
+ * A `value` variable: the module makes any value in the factory's call, an
+ * instance of a type it defines included. As for the scalar factory above, a
+ * variable that is not principal_free marks the page principal-dependent, and
+ * any result but GDEFCORE_OK is "not available" (null).
+ */
+static bool value_factory(GLTANG_NativeCall * call, void * user) {
+  Adapter * a = (Adapter *)user;
+  if (!a->item->principal_free) {
+    gdefcore_request_mark_principal_dependent(a->request);
+  }
+  return a->item->value_provider(a->request, a->item->user, call) ==
+      GDEFCORE_OK;
+}
+
 typedef struct Group {
   char name[65];
   GLTANG_Library * lib;
@@ -959,8 +976,11 @@ static GDEFCORE_Result build_library(TangJob * job, GLTANG_Library ** out_lib,
       }
       memcpy(local, dot + 1, local_len);
       local[local_len] = '\0';
-      if (gltang_library_add_factory(groups[g].lib, local, contrib_factory,
-              &adapters[used]) != GLTANG_OK) {
+      if ((v.contributed->value_provider != NULL
+                  ? gltang_library_add_handle_factory(groups[g].lib, local,
+                        value_factory, &adapters[used])
+                  : gltang_library_add_factory(groups[g].lib, local,
+                        contrib_factory, &adapters[used])) != GLTANG_OK) {
         goto fail;
       }
     }
@@ -1009,6 +1029,9 @@ static GDEFCORE_Result tang_job_run(TangJob * job) {
   GLTANG_Library * plumbing = NULL;
   Adapter * adapters = NULL;
   GDEFCORE_RenderCtx * ctx = NULL;
+  GDEFCORE_Host * host = gdefcore_catalog_host(catalog);
+  GLTANG_TypeRegistry ** types = NULL;
+  size_t ntypes = 0;
   char * rendered = NULL;
   size_t rendered_len = 0;
   GDEFCORE_Result rc = GDEFCORE_ERR_INVALID;
@@ -1044,6 +1067,18 @@ static GDEFCORE_Result tang_job_run(TangJob * job) {
   if (rc != GDEFCORE_OK) {
     goto done;
   }
+  /* The Tang types of the modules enabled for the tenant: a render that has
+   * a contract may reach a module's values, and through them its types. */
+  if (host != NULL && job->contract != NULL) {
+    const uint8_t * tenant;
+    size_t tenant_len = 0;
+    tenant = gdefcore_catalog_tenant(catalog, &tenant_len);
+    rc = gdefcore_module_type_registries(host, tenant, tenant_len, NULL, &types,
+        &ntypes);
+    if (rc != GDEFCORE_OK) {
+      goto done;
+    }
+  }
   /*
    * The template that runs the body is plumbing, not part of the contract: it
    * lives in a layer of the wrapper program, which the body cannot reach.
@@ -1067,7 +1102,8 @@ static GDEFCORE_Result tang_job_run(TangJob * job) {
     goto done;
   }
   atomic_fetch_add_explicit(&g_runs, 1, memory_order_relaxed);
-  rc = gdefcore_render_ctx_run(ctx, wrap, lib, &rendered, &rendered_len);
+  rc = gdefcore_render_ctx_run_types(ctx, wrap, lib, types, ntypes,
+      &rendered, &rendered_len);
   if (rc != GDEFCORE_OK) {
     goto done;
   }
@@ -1078,6 +1114,7 @@ static GDEFCORE_Result tang_job_run(TangJob * job) {
 done:
   gltang_buffer_free(rendered);
   gdefcore_render_ctx_close(ctx);
+  gdefcore_module_type_registries_free(host, types, ntypes);
   gltang_library_release(lib);
   gltang_library_release(plumbing);
   free(adapters);

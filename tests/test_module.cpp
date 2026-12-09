@@ -3590,7 +3590,7 @@ TEST_F(Manifest, Hostile) {
       {"variable unprefixed", [](Guest * g) { g->vars[0].name = "x.v"; }, nullptr, "is not named", "stage"},
       {"variable extra dot", [](Guest * g) { g->vars[0].name = g->name + ".a.b"; }, nullptr, "is not named", "stage"},
       {"variable empty name", [](Guest * g) { g->vars[0].name = ""; }, nullptr, "has an empty name", "stage"},
-      {"variable type list", [](Guest * g) { g->vars[0].type = "list"; }, nullptr, "is not text, markup or number", "stage"},
+      {"variable type list", [](Guest * g) { g->vars[0].type = "list"; }, nullptr, "is not text, markup, number or value", "stage"},
       {"variable no provider", [](Guest * g) { g->vars[0].provider = ""; }, nullptr, "names no service", "stage"},
       {"variable unknown kind", [](Guest * g) { g->vars[0].kind = "no.such"; }, nullptr, "for kind no.such, which does not exist", "apply"},
   };

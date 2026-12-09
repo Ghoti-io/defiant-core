@@ -34,6 +34,7 @@
 #include <ghoti.io/lang-tang/execution.h>
 #include <ghoti.io/lang-tang/library.h>
 #include <ghoti.io/lang-tang/program.h>
+#include <ghoti.io/lang-tang/type.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -93,6 +94,30 @@ GDEFCORE_Result gdefcore_render_ctx_check(GDEFCORE_RenderCtx * ctx);
 GDEFCORE_Result gdefcore_render_ctx_run(GDEFCORE_RenderCtx * ctx,
     GLTANG_Program * wrap, GLTANG_Library * library, char ** out_bytes,
     size_t * out_len);
+
+/**
+ * gdefcore_render_ctx_run() with the registries of Tang types the run's values
+ * may be instances of, each attached to the execution, where a module's code
+ * finds them with gltang_call_find_type(). A registry the execution refuses
+ * fails the run with GDEFCORE_ERR_INVALID.
+ */
+GDEFCORE_Result gdefcore_render_ctx_run_types(GDEFCORE_RenderCtx * ctx,
+    GLTANG_Program * wrap, GLTANG_Library * library,
+    GLTANG_TypeRegistry * const * types, size_t ntypes, char ** out_bytes,
+    size_t * out_len);
+
+/*
+ * For the tests that run one template in both tiers (tests/test_tangtypes.cpp):
+ * the JIT threshold of every run that starts after this call, in any thread
+ * (-1, the default, is the engine's own; 0 never compiles; 1 compiles each
+ * function at its first poll), and what the JIT did in the runs on the calling
+ * thread since the last take, summed counter by counter (a page is several
+ * runs; a field that is not a count, such as `deepest_chain`, sums to nothing
+ * useful). The threshold is not set for a build of lang-tang without the JIT,
+ * whose counters are all zero.
+ */
+void gdefcore_render_jit_threshold(int64_t threshold);
+void gdefcore_render_jit_take(GLTANG_JitStats * out);
 
 /** Calls refused because the caller was not the holder, or a run was open. */
 uint64_t gdefcore_render_ctx_violations(const GDEFCORE_RenderCtx * ctx);

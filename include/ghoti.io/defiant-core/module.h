@@ -39,6 +39,8 @@
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/form.h>
 #include <ghoti.io/defiant-core/request.h>
+#include <ghoti.io/lang-tang/handle.h>
+#include <ghoti.io/lang-tang/type.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -620,6 +622,77 @@ typedef struct GDEFCORE_Module_Variable_Provider {
   void * user;                     ///< Passed back to @ref provider.
 } GDEFCORE_Module_Variable_Provider;
 
+/** The version of a value provider service table. */
+#define GDEFCORE_MODULE_VALUE_PROVIDER_VERSION 1
+
+/**
+ * @brief A lazy provider of one `value` template variable: any Tang value,
+ * an instance of a type the module defines included.
+ *
+ * Called as a contribution's provider is (GDEFCORE_Contribution_Fn): only
+ * when a template reaches the variable, with the request being rendered,
+ * which may be NULL. It makes what it answers with lang-tang's handle API
+ * (handle.h) in @p call and answers with ::gltang_call_return_handle (or any
+ * other `gltang_call_return_*`); an instance is made with
+ * ::gltang_handle_make_custom of a type found with ::gltang_call_find_type. A
+ * result other than ::GDEFCORE_OK means "not available": the template sees
+ * null. @p call is valid for this call only, and no handle outlives it.
+ */
+typedef GDEFCORE_Result (*GDEFCORE_Value_Fn)(GDEFCORE_Request * request,
+    void * user, GLTANG_NativeCall * call);
+
+/**
+ * @brief The table a `value` variable's provider service carries. Begins
+ * with @ref size; version ::GDEFCORE_MODULE_VALUE_PROVIDER_VERSION.
+ */
+typedef struct GDEFCORE_Module_Value_Provider {
+  size_t size;                  ///< `sizeof(GDEFCORE_Module_Value_Provider)`.
+  GDEFCORE_Value_Fn provider;   ///< The provider. Required.
+  void * user;                  ///< Passed back to @ref provider.
+} GDEFCORE_Module_Value_Provider;
+
+/** Most Tang types one manifest declares. */
+#define GDEFCORE_MODULE_TYPES_MAX 32
+
+/**
+ * @brief A Tang value type a module defines: an `account`, a `money`, a
+ * collection a template iterates. Begins with @ref size.
+ *
+ * The contract is lang-tang's own (type.h): @ref descriptor is a
+ * ::GLTANG_TypeDescriptor, the same size-prefixed table of C functions and
+ * immutable `user` whichever loader a module came through. The host reads it
+ * when the module is installed and adds it to a type registry of the
+ * module's own, which copies it, so the descriptor need not outlive the
+ * install. A registry is sealed when a render first attaches it and is
+ * shared, without a lock, by every render of every tenant that has the
+ * module enabled; so is `user`.
+ *
+ * What the enable checks, refusing the changeset in words that name the
+ * module and the type:
+ *  - the name is `<module>_<name>`, a hyphen of the module spelled `_`
+ *    (`blog-extra` defines `blog_extra_card`), so that what a snapshot or a
+ *    diagnostic calls a type says whose it is;
+ *  - `thread_safe` is set: renders run on any thread and on a runtime
+ *    context of their own each, so a type bound to one context could be used
+ *    by one render only;
+ *  - lang-tang accepts the descriptor (::gltang_type_registry_add: its size,
+ *    name, counts, copy semantics, weak slots and continuations);
+ *  - no other enabled module, and no other entry of this one, declares the
+ *    same name and version.
+ *
+ * A type is reached by a render of every tenant that has the module enabled,
+ * and only while it is: a render attaches the registries of the enabled
+ * modules that declare types, and a module's code finds a type by name and
+ * version among them with ::gltang_call_find_type, per call, so a
+ * descriptor's `user` holds only module data and never a registry. The host
+ * keeps the module's library loaded until it
+ * is destroyed, so no instance outlives its type's code.
+ */
+typedef struct GDEFCORE_Module_Type {
+  size_t size;                              ///< `sizeof(GDEFCORE_Module_Type)`.
+  const GLTANG_TypeDescriptor * descriptor; ///< The type. Required; read at install.
+} GDEFCORE_Module_Type;
+
 /**
  * @brief The table a contributor's service carries. Begins with @ref size.
  *
@@ -868,8 +941,10 @@ typedef struct GDEFCORE_Module_Setting {
  *
  * What gdefcore_module_contribute() takes as code is declared here as data:
  * @ref name is `<module>.<name>` (a hyphen of the module spelled `_`),
- * @ref type is `text`, `markup` or `number`, and the provider is a service
- * (see GDEFCORE_Module_Variable_Provider). The enumeration reports it as a
+ * @ref type is `text`, `markup`, `number` or `value`, and the provider is a
+ * service: a GDEFCORE_Module_Variable_Provider, or for `value` (any Tang value,
+ * an instance of a type the module defines included) a
+ * GDEFCORE_Module_Value_Provider. The enumeration reports it as a
  * GDEFCORE_Module_Contributed, and gdefcore_module_contributions() includes
  * it while the module is enabled.
  */
@@ -879,7 +954,7 @@ typedef struct GDEFCORE_Module_Variable {
   size_t kind_len;            ///< Length of @ref kind.
   const char * name;          ///< `<module>.<name>`.
   size_t name_len;            ///< Length of @ref name.
-  const char * type;          ///< `text`, `markup` or `number`.
+  const char * type;          ///< `text`, `markup`, `number` or `value`.
   size_t type_len;            ///< Length of @ref type.
   const char * description;   ///< Plain words for the editor. May be NULL.
   size_t description_len;     ///< Length of @ref description.
@@ -1044,6 +1119,8 @@ typedef struct GDEFCORE_Module_Manifest {
   size_t nassets;                           ///< How many assets.
   const GDEFCORE_Module_Region * regions;   ///< Region descriptors. May be NULL.
   size_t nregions;                          ///< How many region descriptors.
+  const GDEFCORE_Module_Type * types;       ///< Tang value types. May be NULL.
+  size_t ntypes;                            ///< How many types.
 } GDEFCORE_Module_Manifest;
 
 /**
@@ -1461,7 +1538,7 @@ GDEFCORE_API GDEFCORE_Result gdefcore_module_fire_write(GDEFCORE_Host * host,
  * Begins with @ref size. @ref name is exactly `<module>.<name>` (AD-35; a
  * hyphen in the module's name is an underscore here, because Tang cannot
  * spell it) and is used in a template as `use m.count as count;`. @ref type is `text`,
- * `markup` or `number`. `markup` is already-safe markup and is the one type
+ * `markup`, `number` or `value`. `markup` is already-safe markup and is the one type
  * a template prints unescaped: the module vouches for it. @ref principal_free
  * says the answer does not depend on who is asking; when it is not set, a page
  * that reads the variable is recorded as principal-dependent in the render key
@@ -1478,14 +1555,15 @@ typedef struct GDEFCORE_Module_Contribution {
   size_t type_len;              ///< Length of @ref type.
   const char * description;     ///< Plain words for the editor. May be NULL.
   size_t description_len;       ///< Length of @ref description.
-  GDEFCORE_Contribution_Fn provider; ///< Required.
-  void * user;                  ///< Passed back to @ref provider.
+  GDEFCORE_Contribution_Fn provider; ///< Required, except for a `value`, which has none.
+  void * user;                  ///< Passed back to @ref provider or @ref value_provider.
   int principal_free;           ///< Non-zero: the answer ignores the principal.
   int weight;                   ///< Tie break. Larger runs later.
   const char * before;          ///< Run before this module. NULL if none.
   size_t before_len;            ///< Length of @ref before.
   const char * after;           ///< Run after this module. NULL if none.
   size_t after_len;             ///< Length of @ref after.
+  GDEFCORE_Value_Fn value_provider; ///< For a `value`, and required; NULL otherwise.
 } GDEFCORE_Module_Contribution;
 
 /**
@@ -1500,13 +1578,14 @@ typedef struct GDEFCORE_Module_Contributed {
   size_t kind_len;              ///< Length of @ref kind.
   const char * name;            ///< `<module>.<name>`.
   size_t name_len;              ///< Length of @ref name.
-  const char * type;            ///< `text`, `markup` or `number`.
+  const char * type;            ///< `text`, `markup`, `number` or `value`.
   size_t type_len;              ///< Length of @ref type.
   const char * description;     ///< Never NULL; may be empty.
   size_t description_len;       ///< Length of @ref description.
-  GDEFCORE_Contribution_Fn provider; ///< The lazy provider.
+  GDEFCORE_Contribution_Fn provider; ///< The lazy provider; NULL for a `value`.
   void * user;                  ///< Its state.
   int principal_free;           ///< As contributed.
+  GDEFCORE_Value_Fn value_provider; ///< A `value`'s lazy provider; NULL otherwise.
 } GDEFCORE_Module_Contributed;
 
 /**
@@ -1713,6 +1792,19 @@ typedef struct GDEFCORE_Module_Declared_Region {
   size_t description_len;     ///< Length of @ref description.
 } GDEFCORE_Module_Declared_Region;
 
+/** @brief A Tang type as the enumeration reports it. Borrowed from the host. */
+typedef struct GDEFCORE_Module_Declared_Type {
+  size_t size;                ///< `sizeof(GDEFCORE_Module_Declared_Type)`.
+  const char * module;        ///< The declaring module.
+  size_t module_len;          ///< Length of @ref module.
+  const char * name;          ///< The type's name, `<module>_<name>`.
+  size_t name_len;            ///< Length of @ref name.
+  uint32_t version;           ///< Its version.
+  uint32_t slot_count;        ///< Value slots per instance.
+  uint32_t byte_count;        ///< Raw bytes per instance.
+  const GLTANG_Type * type;   ///< The type in the module's registry.
+} GDEFCORE_Module_Declared_Type;
+
 /** @brief An asset as the enumeration reports it. Borrowed from the host. */
 typedef struct GDEFCORE_Module_Declared_Asset {
   size_t size;                ///< `sizeof(GDEFCORE_Module_Declared_Asset)`.
@@ -1871,9 +1963,45 @@ GDEFCORE_API GDEFCORE_Result gdefcore_module_assets(GDEFCORE_Host * host,
     const GDEFCORE_Module_Declared_Asset *** out_items, size_t * out_count);
 
 /**
+ * @brief The Tang types of the enabled modules, in module order and then by
+ * name and version. A type is reached by a render only while its module is
+ * enabled (GDEFCORE_Module_Type).
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_module_types(GDEFCORE_Host * host,
+    const uint8_t * tenant, size_t tenant_len,
+    const GDEFCORE_Changeset * projection,
+    const GDEFCORE_Module_Declared_Type *** out_items, size_t * out_count);
+
+/**
+ * @brief The type registries of the modules enabled for a tenant, one for each
+ * module that declares a type, in module order, each retained for the caller.
+ *
+ * What a render attaches to its execution (gltang_execution_attach_types()); a
+ * host that runs a lang-tang execution of its own over a module's values
+ * attaches the same. A registry is sealed by its first attach. Free the array
+ * with gdefcore_module_type_registries_free(), which releases each.
+ *
+ * @param projection A changeset whose staged enables and disables are taken
+ *   as done, or NULL.
+ * @return GDEFCORE_OK; GDEFCORE_ERR_INVALID for a NULL host or output;
+ *   GDEFCORE_ERR_OOM.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_module_type_registries(
+    GDEFCORE_Host * host, const uint8_t * tenant, size_t tenant_len,
+    const GDEFCORE_Changeset * projection, GLTANG_TypeRegistry *** out,
+    size_t * out_count);
+
+/**
+ * @brief Release each registry and free the array from
+ * gdefcore_module_type_registries(). A NULL array is ignored.
+ */
+GDEFCORE_API void gdefcore_module_type_registries_free(GDEFCORE_Host * host,
+    GLTANG_TypeRegistry ** registries, size_t count);
+
+/**
  * @brief Free an array from gdefcore_module_routes(), _links(), _settings(),
  * _variables(), _grants(), _relations(), _callbacks(), _contributors(),
- * _widgets(), _regions() or _assets(). NULL is ignored.
+ * _widgets(), _regions(), _assets() or _types(). NULL is ignored.
  */
 GDEFCORE_API void gdefcore_module_declared_free(GDEFCORE_Host * host,
     const void * items);
