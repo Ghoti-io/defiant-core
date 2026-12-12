@@ -86,10 +86,10 @@ plant name-not-under-module src/module/decl.c testTangtypes "$T_REFUSE" \
   '      if (0 && !type_name_under(t->name, t->pub.name_len, d->module,
               d->module_len)) {'
 
-# A type that is not thread_safe is taken.
+# A type whose header lacks the thread-safe flag is taken.
 plant thread-safe-unchecked src/module/decl.c testTangtypes "$T_REFUSE" \
-  '    if (!t.descriptor->thread_safe) {' \
-  '    if (0 && !t.descriptor->thread_safe) {'
+  '    if ((t.descriptor->header.flags & GRCORE_HOST_TYPE_THREAD_SAFE) == 0) {' \
+  '    if (0 && (t.descriptor->header.flags & GRCORE_HOST_TYPE_THREAD_SAFE) == 0) {'
 
 # Two enabled modules may declare one type.
 plant type-twice-across-modules src/module/decl.c testTangtypes "$T_TWICE" \

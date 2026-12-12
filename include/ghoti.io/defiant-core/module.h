@@ -672,7 +672,7 @@ typedef struct GDEFCORE_Module_Value_Provider {
  *  - the name is `<module>_<name>`, a hyphen of the module spelled `_`
  *    (`blog-extra` defines `blog_extra_card`), so that what a snapshot or a
  *    diagnostic calls a type says whose it is;
- *  - `thread_safe` is set: renders run on any thread and on a runtime
+ *  - the header's `GRCORE_HOST_TYPE_THREAD_SAFE` flag is set: renders run on any thread and on a runtime
  *    context of their own each, so a type bound to one context could be used
  *    by one render only;
  *  - lang-tang accepts the descriptor (::gltang_type_registry_add: its size,

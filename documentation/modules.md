@@ -144,7 +144,7 @@ implement). The module's code makes the values; a template only reads them.
   cannot claim one name by accident. Modules `a-b` and `a` can both spell
   `a_b_x`; two enabled modules declaring one name and version are refused,
   naming both.
-- **`thread_safe`.** Required: a page is rendered on any thread, and a
+- **`header.flags` has `GRCORE_HOST_TYPE_THREAD_SAFE`.** Required: a page is rendered on any thread, and a
   registry holding a type that is not thread-safe binds to one context.
 - **lang-tang judges the descriptor.** Its size, name, slot and byte counts,
   copy semantics, weak slots and continuations are lang-tang's rules, applied

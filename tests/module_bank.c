@@ -455,36 +455,36 @@ static GDEFCORE_Module_Manifest g_bank;
 /* Filled at each call, to the same values: C has no designated initialiser
  * C++ accepts for these, and a positional one of every member is unreadable. */
 BANK_EXPORT const GDEFCORE_Module_Manifest * gdefcore_module_manifest(void) {
-  g_money.name = "bank_money";
-  g_money.version = 1;
-  g_money.byte_count = sizeof(int64_t);
-  g_money.thread_safe = true;
-  g_money.add = money_add;
-  g_money.less = money_less;
-  g_money.equal = money_equal;
-  g_money.truthy = money_truthy;
-  g_money.to_string = money_to_string;
+  g_money.header.name = "bank_money";
+  g_money.header.version = 1;
+  g_money.header.byte_count = sizeof(int64_t);
+  g_money.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  g_money.table.add = money_add;
+  g_money.table.less = money_less;
+  g_money.table.equal = money_equal;
+  g_money.table.truthy = money_truthy;
+  g_money.table.to_string = money_to_string;
 
-  g_account.name = "bank_account";
-  g_account.version = 1;
-  g_account.slot_count = 3;
-  g_account.thread_safe = true;
-  g_account.attribute_get = account_get;
-  g_account.to_string = account_to_string;
+  g_account.header.name = "bank_account";
+  g_account.header.version = 1;
+  g_account.header.slot_count = 3;
+  g_account.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  g_account.table.attribute_get = account_get;
+  g_account.table.to_string = account_to_string;
 
-  g_rows.name = "bank_rows";
-  g_rows.version = 1;
-  g_rows.slot_count = 1;
-  g_rows.thread_safe = true;
-  g_rows.attribute_get = rows_get;
-  g_rows.iterator_begin = rows_begin;
+  g_rows.header.name = "bank_rows";
+  g_rows.header.version = 1;
+  g_rows.header.slot_count = 1;
+  g_rows.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  g_rows.table.attribute_get = rows_get;
+  g_rows.table.iterator_begin = rows_begin;
 
-  g_cursor.name = "bank_cursor";
-  g_cursor.version = 1;
-  g_cursor.slot_count = 1;
-  g_cursor.byte_count = sizeof(uint64_t);
-  g_cursor.thread_safe = true;
-  g_cursor.iterator_next = cursor_next;
+  g_cursor.header.name = "bank_cursor";
+  g_cursor.header.version = 1;
+  g_cursor.header.slot_count = 1;
+  g_cursor.header.byte_count = sizeof(uint64_t);
+  g_cursor.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  g_cursor.table.iterator_next = cursor_next;
 
   g_types[0].size = sizeof g_types[0];
   g_types[0].descriptor = &g_money;

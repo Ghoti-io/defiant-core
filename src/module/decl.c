@@ -744,7 +744,7 @@ static int cmp_type(const void * a, const void * b) {
  * lang-tang's, versioned by a prefix of its size, which this library never
  * reads itself), its name and every count. So each is first added to a
  * registry of its own; only a descriptor lang-tang took is read here, and
- * then only for what lang-tang leaves to its host (thread_safe), with the
+ * then only for what lang-tang leaves to its host (the header's thread-safe flag), with the
  * name and version taken from the type lang-tang made.
  */
 static void build_types(Build * b, const GDEFCORE_Module_Manifest * m) {
@@ -802,7 +802,7 @@ static void build_types(Build * b, const GDEFCORE_Module_Manifest * m) {
     dt->version_len = (size_t)snprintf(dt->version, sizeof dt->version, "%u",
         (unsigned)dt->pub.version);
     gltang_type_registry_release(alone);
-    if (!t.descriptor->thread_safe) {
+    if ((t.descriptor->header.flags & GRCORE_HOST_TYPE_THREAD_SAFE) == 0) {
       dt->problem = kTypeNotShared;
       continue;
     }

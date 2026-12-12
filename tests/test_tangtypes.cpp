@@ -164,10 +164,10 @@ class TangTypes : public ::testing::Test {
   /* A well-formed type of the other module. */
   static GLTANG_TypeDescriptor Desc(const char * name) {
     GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = name;
-    d.version = 1;
-    d.slot_count = 1;
-    d.thread_safe = true;
+    d.header.name = name;
+    d.header.version = 1;
+    d.header.slot_count = 1;
+    d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
     return d;
   }
 
@@ -479,22 +479,22 @@ TEST_F(TangTypes, AnEnableRefusesATypeThatIsNotOneAndSaysWhich) {
   const std::vector<Case> cases = {
       {"no descriptor", [](const std::string &) { g_other_types[0].descriptor = NULL; },
           [](const std::string &) { return std::string("Tang type 1 has no descriptor"); }},
-      {"too small", [](const std::string &) { g_other_desc[0].size = 8; },
+      {"too small", [](const std::string &) { g_other_desc[0].header.size = 8; },
           [](const std::string &) { return std::string("Tang type 1 is refused by lang-tang"); }},
-      {"bad name", [](const std::string &) { g_other_desc[0].name = "x-y"; },
+      {"bad name", [](const std::string &) { g_other_desc[0].header.name = "x-y"; },
           [](const std::string &) { return std::string("Tang type 1 is refused by lang-tang"); }},
-      {"not under the module", [](const std::string &) { g_other_desc[0].name = "zz_x"; },
+      {"not under the module", [](const std::string &) { g_other_desc[0].header.name = "zz_x"; },
           [](const std::string & m) { return "Tang type 'zz_x' is not named " + m + "_<name>"; }},
       {"only the module's name",
           [&](const std::string & m) {
             spare[slot] = m + "_";
-            g_other_desc[0].name = spare[slot].c_str();
+            g_other_desc[0].header.name = spare[slot].c_str();
           },
           [](const std::string & m) { return "is not named " + m + "_<name>"; }},
-      {"not thread safe", [](const std::string &) { g_other_desc[0].thread_safe = false; },
+      {"not thread safe", [](const std::string &) { g_other_desc[0].header.flags &= ~(uint32_t)GRCORE_HOST_TYPE_THREAD_SAFE; },
           [](const std::string & m) { return "'" + m + "_x' is not thread_safe"; }},
       {"refused by lang-tang",
-          [](const std::string &) { g_other_desc[0].slot_count = GLTANG_TYPE_SLOTS_MAX + 1; },
+          [](const std::string &) { g_other_desc[0].header.slot_count = GLTANG_TYPE_SLOTS_MAX + 1; },
           [](const std::string &) { return std::string("Tang type 1 is refused by lang-tang"); }},
       {"twice",
           [](const std::string &) {

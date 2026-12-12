@@ -140,7 +140,7 @@ enum {
   kTypeNoDescriptor = 1,  /* the entry's descriptor is NULL */
   kTypeRefused = 2,       /* gltang_type_registry_add refused it: lang-tang
                            * judges its size, name and every count */
-  kTypeNotShared = 3,     /* thread_safe is not set */
+  kTypeNotShared = 3,     /* the thread-safe flag is not set */
   kTypeTwice = 4          /* the same name and version earlier in the table */
 };
 
