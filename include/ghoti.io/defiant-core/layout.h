@@ -24,9 +24,9 @@
  * @stability free
  *
  * A **widget type** is a template kind and the source of the variables its
- * template reads. The catalog has eight built in (site name, page title, page
- * content, menu, tabs, breadcrumbs, messages, recent posts) and an enabled
- * module adds more through its manifest (GDEFCORE_Module_Widget), with no
+ * template reads. The catalog has nine built in (site name, page title, page
+ * content, menu, tabs, breadcrumbs, messages, recent posts, a stored view) and
+ * an enabled module adds more through its manifest (GDEFCORE_Module_Widget), with no
  * change to the kernel.
  *
  * A **layout** is a `core.display`: the page template it uses (which declares
@@ -140,7 +140,7 @@ typedef struct GDEFCORE_Layout_Widget {
   size_t permission_len;      ///< Length of @ref permission.
   const char * module;        ///< The declaring module, or "" for a built-in.
   size_t module_len;          ///< Length of @ref module.
-  int builtin;                ///< 1 to 8 for a built-in type, else 0.
+  int builtin;                ///< 1 to 9 for a built-in type, else 0.
   GDEFCORE_Widget_Fn fn;      ///< A module's provider, else NULL.
   void * user;                ///< Its user pointer.
 } GDEFCORE_Layout_Widget;
