@@ -50,12 +50,14 @@ overwritten in place and unset.
 
 The only settings read outside the database are `DEFIANT_ROLES`,
 `DEFIANT_STORE`, `DEFIANT_LISTEN`, `DEFIANT_TRUSTED_PROXIES`,
-`DEFIANT_SECRET` and `DEFIANT_SECRET_FILE`. `DEFIANT_CONFIG` is an
+`DEFIANT_SECRET`, `DEFIANT_SECRET_FILE` and `DEFIANT_SITE_HOSTS`. `DEFIANT_CONFIG` is an
 optional TOML file. Its keys are the same names without the `DEFIANT_`
 prefix. The environment wins over the file. A missing setting is the
 default.
 
 `DEFIANT_LISTEN` is recorded and reported. Nothing here binds a socket.
+`DEFIANT_SITE_HOSTS`, the names the default tenant's site answers to, is
+recorded and reported the same way.
 
 The effective configuration is one line per setting,
 `name=value source=env|file|default`. The secret line names its source

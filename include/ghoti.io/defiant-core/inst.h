@@ -61,7 +61,9 @@ typedef struct GDEFCORE_Inst GDEFCORE_Inst;
  * @brief Read bootstrap settings. Nothing else is read outside the database.
  *
  * The names are `DEFIANT_ROLES`, `DEFIANT_STORE`, `DEFIANT_LISTEN`,
- * `DEFIANT_TRUSTED_PROXIES`, `DEFIANT_SECRET` and `DEFIANT_SECRET_FILE`.
+ * `DEFIANT_TRUSTED_PROXIES`, `DEFIANT_SECRET`, `DEFIANT_SECRET_FILE` and
+ * `DEFIANT_SITE_HOSTS`, the host names the default tenant's site answers to.
+ * The names are recorded as given; the program that serves them reads them.
  * `DEFIANT_CONFIG` is an optional TOML file whose keys are those names
  * without the `DEFIANT_` prefix. The environment wins. A missing setting
  * is the default.

@@ -58,6 +58,7 @@ void ClearEnv() {
   unsetenv("DEFIANT_TRUSTED_PROXIES");
   unsetenv("DEFIANT_SECRET");
   unsetenv("DEFIANT_SECRET_FILE");
+  unsetenv("DEFIANT_SITE_HOSTS");
   unsetenv("DEFIANT_CONFIG");
 }
 
@@ -564,7 +565,8 @@ TEST_F(Inst, SecretEnv) {
       "DEFIANT_LISTEN= source=default\n"
       "DEFIANT_TRUSTED_PROXIES= source=default\n"
       "DEFIANT_SECRET= source=env\n"
-      "DEFIANT_SECRET_FILE=/no/such/defiant-secret-file source=env\n"),
+      "DEFIANT_SECRET_FILE=/no/such/defiant-secret-file source=env\n"
+      "DEFIANT_SITE_HOSTS= source=default\n"),
       body);
   gdefcore_inst_config_free(config, text);
   gdefcore_inst_config_destroy(config);
@@ -602,7 +604,8 @@ TEST_F(Inst, Effective) {
                 "DEFIANT_LISTEN=10.1.2.3:4242 source=env\n"
                 "DEFIANT_TRUSTED_PROXIES= source=default\n"
                 "DEFIANT_SECRET= source=file\n"
-                "DEFIANT_SECRET_FILE=" + path + " source=env\n"),
+                "DEFIANT_SECRET_FILE=" + path + " source=env\n"
+                "DEFIANT_SITE_HOSTS= source=default\n"),
       out);
   EXPECT_EQ(out.find(hex), std::string::npos);
   EXPECT_EQ(out.find("\xab"), std::string::npos);
@@ -626,7 +629,8 @@ TEST_F(Inst, FileWins) {
                 "DEFIANT_LISTEN=127.0.0.1:7 source=file\n"
                 "DEFIANT_TRUSTED_PROXIES= source=default\n"
                 "DEFIANT_SECRET= source=default\n"
-                "DEFIANT_SECRET_FILE= source=default\n"),
+                "DEFIANT_SECRET_FILE= source=default\n"
+                "DEFIANT_SITE_HOSTS= source=default\n"),
       body);
   gdefcore_inst_config_free(config, text);
   gdefcore_inst_config_destroy(config);
@@ -642,9 +646,34 @@ TEST_F(Inst, FileWins) {
                 "DEFIANT_LISTEN=127.0.0.1:7 source=file\n"
                 "DEFIANT_TRUSTED_PROXIES= source=default\n"
                 "DEFIANT_SECRET= source=default\n"
-                "DEFIANT_SECRET_FILE= source=default\n"),
+                "DEFIANT_SECRET_FILE= source=default\n"
+                "DEFIANT_SITE_HOSTS= source=default\n"),
       body);
   gdefcore_inst_config_free(config, text);
+  gdefcore_inst_config_destroy(config);
+}
+
+TEST_F(Inst, SiteHostsFromFileAndEnvironment) {
+  GDEFCORE_Inst_Config * config = NULL;
+  const char * value = NULL;
+  const char * source = NULL;
+  size_t n = 0;
+  std::string path = Tmp("hosts.toml");
+  ASSERT_TRUE(WriteText(path, "SITE_HOSTS = \"a.example, b.example\"\n"));
+  ASSERT_EQ(0, setenv("DEFIANT_CONFIG", path.c_str(), 1));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_config_load(NULL, &config));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_config_setting(config,
+      "DEFIANT_SITE_HOSTS", 18, &value, &n, &source));
+  EXPECT_EQ(std::string("a.example, b.example"), std::string(value, n));
+  EXPECT_STREQ("file", source);
+  gdefcore_inst_config_destroy(config);
+  config = NULL;
+  ASSERT_EQ(0, setenv("DEFIANT_SITE_HOSTS", "c.example", 1));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_config_load(NULL, &config));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_config_setting(config,
+      "DEFIANT_SITE_HOSTS", 18, &value, &n, &source));
+  EXPECT_EQ(std::string("c.example"), std::string(value, n));
+  EXPECT_STREQ("env", source);
   gdefcore_inst_config_destroy(config);
 }
 
@@ -672,7 +701,8 @@ TEST_F(Inst, TomlSecret) {
                 "DEFIANT_LISTEN= source=default\n"
                 "DEFIANT_TRUSTED_PROXIES= source=default\n"
                 "DEFIANT_SECRET= source=file\n"
-                "DEFIANT_SECRET_FILE= source=default\n"),
+                "DEFIANT_SECRET_FILE= source=default\n"
+                "DEFIANT_SITE_HOSTS= source=default\n"),
       body);
   EXPECT_EQ(body.find(hex), std::string::npos);
   gdefcore_inst_config_free(config, text);

@@ -55,6 +55,7 @@ enum {
   kProxies,
   kSecret,
   kSecretFile,
+  kSiteHosts,
   kSettingCount,
   kSrcDefault = 0,
   kSrcEnv = 1,
@@ -72,9 +73,11 @@ static const char kRegistryNs[] = "core.tenant";
 static const char kActive[] = "active";
 static const char * kEnvNames[kSettingCount] = {
     "DEFIANT_ROLES", "DEFIANT_STORE", "DEFIANT_LISTEN",
-    "DEFIANT_TRUSTED_PROXIES", "DEFIANT_SECRET", "DEFIANT_SECRET_FILE"};
+    "DEFIANT_TRUSTED_PROXIES", "DEFIANT_SECRET", "DEFIANT_SECRET_FILE",
+    "DEFIANT_SITE_HOSTS"};
 static const char * kTomlNames[kSettingCount] = {
-    "ROLES", "STORE", "LISTEN", "TRUSTED_PROXIES", "SECRET", "SECRET_FILE"};
+    "ROLES", "STORE", "LISTEN", "TRUSTED_PROXIES", "SECRET", "SECRET_FILE",
+    "SITE_HOSTS"};
 static const char * kSrcNames[] = {"default", "env", "file"};
 
 struct LimitField {
