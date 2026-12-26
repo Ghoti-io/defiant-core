@@ -330,6 +330,11 @@ static GDEFCORE_Result read_exact(const char * path, uint8_t * out, size_t n) {
   if (fp == NULL) {
     return GDEFCORE_ERR_IO;
   }
+  /* No stream buffer: it would be freed still holding the secret. */
+  if (setvbuf(fp, NULL, _IONBF, 0) != 0) {
+    fclose(fp);
+    return GDEFCORE_ERR_IO;
+  }
   if (fseek(fp, 0, SEEK_END) != 0) {
     fclose(fp);
     return GDEFCORE_ERR_IO;
@@ -392,6 +397,7 @@ static GDEFCORE_Result take_value(GDEFCORE_Inst_Config * config, int index,
   if (copy == NULL) {
     return GDEFCORE_ERR_OOM;
   }
+  wipe(config->values[index], config->lens[index]);
   gcu_allocator_free(config->alloc, config->values[index]);
   config->values[index] = copy;
   config->lens[index] = n;
@@ -414,10 +420,14 @@ static GDEFCORE_Result load_toml(GDEFCORE_Inst_Config * config,
   GTEXT_TOML_Parse_Options opts = gtext_toml_parse_options_default();
   GTEXT_TOML_Error err;
   GTEXT_TOML_Value * root;
+  GCU_Allocator wiping;
   size_t n;
   size_t i;
   GDEFCORE_Result rc = GDEFCORE_OK;
   opts.max_total_bytes = kTomlMax;
+  /* The file and its tree may hold the root secret. */
+  wiping = gcu_allocator_wiping_over(config->alloc);
+  opts.allocator = &wiping;
   memset(&err, 0, sizeof err);
   root = gtext_toml_parse_file(path, &opts, &err);
   if (root == NULL) {
@@ -571,6 +581,10 @@ void gdefcore_inst_config_destroy(GDEFCORE_Inst_Config * config) {
     return;
   }
   for (i = 0; i < kSettingCount; i++) {
+    /* A setting may hold a password, as a store's address can. */
+    if (config->values[i] != NULL) {
+      wipe(config->values[i], config->lens[i]);
+    }
     gcu_allocator_free(config->alloc, config->values[i]);
   }
   wipe(config->root, sizeof config->root);

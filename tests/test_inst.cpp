@@ -40,7 +40,9 @@
 #include "portable.h"
 #include <unistd.h>
 
+#include <map>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -257,6 +259,52 @@ class Inst : public ::testing::Test {
     }
     gdefcore_text_free(catalog, token);
     return out;
+  }
+};
+
+// An allocator that looks at what is handed back to it for secrets that were
+// left in it.
+struct Left {
+  std::map<void *, size_t> live;
+  std::vector<std::string> secrets;
+  int found = 0;
+
+  static void * Malloc(void * ctx, size_t n) {
+    void * p = malloc(n ? n : 1);
+    if (p != NULL) {
+      static_cast<Left *>(ctx)->live[p] = n;
+    }
+    return p;
+  }
+  static void * Calloc(void * ctx, size_t items, size_t n) {
+    void * p = calloc(items ? items : 1, n ? n : 1);
+    if (p != NULL) {
+      static_cast<Left *>(ctx)->live[p] = items * n;
+    }
+    return p;
+  }
+  static void Free(void * ctx, void * p) {
+    Left * l = static_cast<Left *>(ctx);
+    if (p == NULL) {
+      return;
+    }
+    std::string held(static_cast<char *>(p), l->live[p]);
+    for (const std::string & s : l->secrets) {
+      if (held.find(s) != std::string::npos) {
+        l->found++;
+      }
+    }
+    l->live.erase(p);
+    free(p);
+  }
+  static void * Realloc(void * ctx, void * p, size_t n) {
+    void * q = Malloc(ctx, n);
+    if (q != NULL && p != NULL) {
+      size_t old = static_cast<Left *>(ctx)->live[p];
+      memcpy(q, p, old < n ? old : n);
+      Free(ctx, p);
+    }
+    return q;
   }
 };
 
@@ -707,6 +755,26 @@ TEST_F(Inst, TomlSecret) {
   EXPECT_EQ(body.find(hex), std::string::npos);
   gdefcore_inst_config_free(config, text);
   gdefcore_inst_config_destroy(config);
+}
+
+TEST_F(Inst, NoSecretOfTheFileIsLeftInAFreedBlock) {
+  GDEFCORE_Inst_Config * config = NULL;
+  std::string path = Tmp("secret.toml");
+  const std::string hex =
+      "5ec12e75ec12e75ec12e75ec12e75ec12e75ec12e75ec12e75ec12e75ec12e70";
+  const std::string store = "password=not-to-be-left-behind";
+  ASSERT_EQ(64u, hex.size());
+  ASSERT_TRUE(WriteText(path,
+      "SECRET = \"" + hex + "\"\nSTORE = \"" + store + "\"\n"));
+  ASSERT_EQ(0, setenv("DEFIANT_CONFIG", path.c_str(), 1));
+  Left left;
+  left.secrets = {hex, "not-to-be-left-behind"};
+  GDEFCORE_Allocator alloc = {
+      &left, Left::Malloc, Left::Calloc, Left::Realloc, Left::Free};
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_config_load(&alloc, &config));
+  gdefcore_inst_config_destroy(config);
+  EXPECT_EQ(0, left.found);
+  EXPECT_TRUE(left.live.empty());
 }
 
 TEST_F(Inst, Gate) {
