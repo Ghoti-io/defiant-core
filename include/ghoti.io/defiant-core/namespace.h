@@ -896,6 +896,10 @@
   GHOTIIO_DEFCORE(gdefcore_ent_tree_set_list_lang)
 #define gdefcore_ent_resolved_tree GHOTIIO_DEFCORE(gdefcore_ent_resolved_tree)
 #define gdefcore_ent_tree_values GHOTIIO_DEFCORE(gdefcore_ent_tree_values)
+#define gdefcore_ent_values_resolved                                           \
+  GHOTIIO_DEFCORE(gdefcore_ent_values_resolved)
+#define gdefcore_ent_compose_chain GHOTIIO_DEFCORE(gdefcore_ent_compose_chain)
+#define gdefcore_plan_read_source GHOTIIO_DEFCORE(gdefcore_plan_read_source)
 #define GDEFCORE_Chain GHOTIIO_DEFCORE(GDEFCORE_Chain)
 #define gdefcore_ent_tree_value_lang                                           \
   GHOTIIO_DEFCORE(gdefcore_ent_tree_value_lang)

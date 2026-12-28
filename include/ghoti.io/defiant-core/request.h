@@ -504,6 +504,10 @@ GDEFCORE_API void * gdefcore_request_attached(const GDEFCORE_Request * request,
  * its one spelling. NULL with a length of 0 unsets it, and a request with none
  * reads in the site's default.
  *
+ * Set it before any read of the request: what a read has already answered is
+ * not read again, and the request's render key and cacheability are judged
+ * against this language.
+ *
  * ::GDEFCORE_ERR_INVALID, with the request unchanged, for a text that is not a
  * language tag.
  */

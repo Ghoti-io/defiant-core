@@ -33,6 +33,7 @@
 
 #include <gtest/gtest.h>
 
+#include "declare_languages.h"
 #include "grants_fixture.h"
 #include "size_structs.h"
 
@@ -256,7 +257,8 @@ class Views : public GrantsFixture {
   };
 
   Out Run(const std::string & who, const char * name,
-      std::vector<std::pair<std::string, std::string>> params = {}, uint64_t offset = 0) {
+      std::vector<std::pair<std::string, std::string>> params = {}, uint64_t offset = 0,
+      const char * lang = NULL) {
     Out out;
     std::vector<GDEFCORE_View_Param> ps(params.size());
     for (size_t i = 0; i < params.size(); i++) {
@@ -268,7 +270,11 @@ class Views : public GrantsFixture {
       ps[i].value_len = params[i].second.size();
     }
     GDEFCORE_View_Result * r = NULL;
-    out.rc = gdefcore_view_run(catalog_, Req(who), name, strlen(name), ps.data(), ps.size(),
+    GDEFCORE_Request * request = Req(who);
+    if (lang != NULL) {
+      EXPECT_EQ(GDEFCORE_OK, gdefcore_request_set_language(request, lang, strlen(lang)));
+    }
+    out.rc = gdefcore_view_run(catalog_, request, name, strlen(name), ps.data(), ps.size(),
         offset, &r);
     if (out.rc != GDEFCORE_OK) {
       return out;
@@ -586,6 +592,49 @@ TEST_F(Views, ARunGivesTheRowsInOrderWithEachColumnFormatted) {
   EXPECT_EQ(3u, p2.total);
   EXPECT_NE(p1.ids[0], p2.ids[0]);
   EXPECT_NE(p1.ids[1], p2.ids[0]);
+}
+
+TEST_F(Views, ARunInAnotherLanguageShowsAndOrdersByItsValues) {
+  const char * const kDish = "site.dish";
+  GDEFCORE_Field f = Field("title");
+  f.translatable = 1;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog_, kDish, strlen(kDish),
+      GDEFCORE_TYPE_CONTENT, &f, 1));
+  Declare(Perm("Read dishes", "read", GDEFCORE_ACCESS_ANY, kDish));
+  admin_ = Admin();
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr"));
+  Role("diner");
+  Grant("diner", "Read dishes");
+  const std::string who = Principal("diner");
+  const char * const rows[][2] = {{"alpha", "zebre"}, {"bravo", "ananas"}, {"charlie", NULL}};
+  for (const auto & row : rows) {
+    char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_create(catalog_, kDish, strlen(kDish), id, NULL));
+    for (int k = 0; k < 2 && row[k] != NULL; k++) {
+      GDEFCORE_Value v;
+      memset(&v, 0, sizeof v);
+      v.size = sizeof v;
+      v.field = "title";
+      v.field_len = 5;
+      const size_t len = strlen(row[k]);
+      v.texts = &row[k];
+      v.text_lens = &len;
+      v.count = 1;
+      GDEFCORE_Changeset * cs = NULL;
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, admin_.data(), admin_.size(), &cs));
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_save(cs, id, strlen(id), k == 0 ? "en" : "fr", 2, &v, 1));
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+      gdefcore_changeset_destroy(cs);
+    }
+  }
+  Spec s;
+  s.name = "dishes";
+  s.type = kDish;
+  s.sort = "title";
+  Save(s);
+  Out o = Run(who, "dishes", {}, 0, "fr");
+  ASSERT_EQ(GDEFCORE_OK, o.rc);
+  EXPECT_EQ(std::vector<std::string>({"ananas", "charlie", "zebre"}), Col0(o));
 }
 
 TEST_F(Views, TheConditionTreeAndItsArgumentsNarrowTheRows) {

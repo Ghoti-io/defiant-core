@@ -5775,6 +5775,8 @@ GDEFCORE_Result gdefcore_access_render_key(GDEFCORE_Catalog * catalog,
     /* What the request's reads fall back through: another language, or
      * another declaration, is another key. */
     ADD_KEY("\nlanguages:", 11);
+    ADD_KEY(chain.asked, chain.asked_len);
+    ADD_KEY(";", 1);
     for (i = 0; i < chain.n; i++) {
       if (i > 0) {
         ADD_KEY(",", 1);

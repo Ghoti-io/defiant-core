@@ -4050,9 +4050,8 @@ GDEFCORE_Result gdefcore_ent_resolved_tree(GDEFCORE_Catalog * catalog,
     if (rc == GDEFCORE_OK && (!look.exists || seq > look.revision)) {
       return GDEFCORE_ERR_INVALID;
     }
-    if (rc == GDEFCORE_OK &&
-        gdefcore_ent_read_doc(catalog, canon, seq, 0, &doc) != GDEFCORE_OK) {
-      return GDEFCORE_ERR_INVALID;
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_ent_read_doc(catalog, canon, seq, 0, &doc);
     }
   }
   if (rc != GDEFCORE_OK) {
@@ -7132,10 +7131,15 @@ static GDEFCORE_Result stage_parsed_lang(GDEFCORE_Changeset * cs,
 }
 
 /* The language tags a patch spells for one entity, each once. */
+typedef struct Spelling {
+  char raw[GDEFCORE_LANGUAGE_TAG_SIZE];
+  char canon[GDEFCORE_LANGUAGE_TAG_SIZE];
+} Spelling;
+
 typedef struct Spellings {
-  char raw[64][GDEFCORE_LANGUAGE_TAG_SIZE];
-  char canon[64][GDEFCORE_LANGUAGE_TAG_SIZE];
+  Spelling * v;
   size_t n;
+  size_t cap;
 } Spellings;
 
 static GDEFCORE_Result spelling_add(Spellings * s, const char * tag,
@@ -7146,34 +7150,41 @@ static GDEFCORE_Result spelling_add(Spellings * s, const char * tag,
     return GDEFCORE_ERR_CORRUPT;
   }
   for (i = 0; i < s->n; i++) {
-    if (strcmp(s->canon[i], canon) == 0) {
+    if (strcmp(s->v[i].canon, canon) == 0) {
       /* One language, two spellings: which file speaks for it? */
-      return strlen(s->raw[i]) == len && memcmp(s->raw[i], tag, len) == 0
+      return strlen(s->v[i].raw) == len && memcmp(s->v[i].raw, tag, len) == 0
                  ? GDEFCORE_OK
                  : GDEFCORE_ERR_CORRUPT;
     }
   }
-  if (s->n == 64) {
+  if (s->n == s->cap) {
     return GDEFCORE_ERR_LIMIT;
   }
-  memcpy(s->raw[s->n], tag, len);
-  s->raw[s->n][len] = '\0';
-  memcpy(s->canon[s->n], canon, len + 1);
+  memcpy(s->v[s->n].raw, tag, len);
+  s->v[s->n].raw[len] = '\0';
+  memcpy(s->v[s->n].canon, canon, len + 1);
   s->n += 1;
   return GDEFCORE_OK;
 }
 
 static GDEFCORE_Result one_spelling(const GDEFCORE_Allocator * alloc,
     const GDEFCORE_Patch * files, size_t count, const char * canon,
-    const GDEFCORE_Patch * source) {
-  Spellings * s = (Spellings *)mem0(alloc, sizeof *s);
+    const GDEFCORE_Patch * source, size_t max_languages) {
+  Spellings s = {NULL, 0, 0};
   GDEFCORE_Result rc = GDEFCORE_OK;
   size_t f;
-  if (s == NULL) {
+  /* A patch names at most each language the entity ends with and each one it
+   * clears, and never more than one for each of its files and the source. */
+  s.cap = count + 1;
+  if (max_languages < s.cap / 2) {
+    s.cap = 2 * max_languages;
+  }
+  s.v = (Spelling *)mem0(alloc, (s.cap == 0 ? 1 : s.cap) * sizeof *s.v);
+  if (s.v == NULL) {
     return GDEFCORE_ERR_OOM;
   }
   if (source != NULL) {
-    rc = spelling_add(s, (const char *)source->bytes, source->len);
+    rc = spelling_add(&s, (const char *)source->bytes, source->len);
   }
   for (f = 0; rc == GDEFCORE_OK && f < count; f++) {
     char got[GDEFCORE_PUBLIC_ID_LEN + 1];
@@ -7191,14 +7202,14 @@ static GDEFCORE_Result one_spelling(const GDEFCORE_Allocator * alloc,
     if (tail_len > 6 && memcmp(tail, "/item/", 6) == 0) {
       const char * slash = span_chr(tail + 6, tail_len - 6, '/');
       if (slash != NULL) {
-        rc = spelling_add(s, tail + 6, (size_t)(slash - (tail + 6)));
+        rc = spelling_add(&s, tail + 6, (size_t)(slash - (tail + 6)));
       }
     } else if (patch_lang(tail, tail_len, &lang, &lang_len, &field,
                    &field_len)) {
-      rc = spelling_add(s, lang, lang_len);
+      rc = spelling_add(&s, lang, lang_len);
     }
   }
-  gcu_allocator_free(alloc, s);
+  gcu_allocator_free(alloc, s.v);
   return rc;
 }
 
@@ -7209,7 +7220,8 @@ static GDEFCORE_Result stage_parsed_saves(GDEFCORE_Changeset * cs,
       find_entity_tail(files, count, canon, "/source", 7);
   GDEFCORE_Result rc;
   size_t f;
-  rc = one_spelling(cs->catalog->alloc, files, count, canon, source);
+  rc = one_spelling(cs->catalog->alloc, files, count, canon, source,
+      cap->max_languages);
   /* The source's first: a new record's source is the first language staged. */
   if (rc == GDEFCORE_OK && source != NULL) {
     rc = stage_parsed_lang(cs, files, count, canon, cap,

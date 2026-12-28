@@ -708,8 +708,9 @@ GDEFCORE_API GDEFCORE_Result gdefcore_access_read(GDEFCORE_Catalog * catalog,
  * and a length of 0 the request's: each value and per-language list from the
  * first language of the chain that has it, as gdefcore_tree_value_language()
  * and gdefcore_tree_list_language() tell. Such a tree cannot be saved. An
- * entity of a built-in type with no content in the language is
- * ::GDEFCORE_ERR_INVALID. Free @p out_tree with gdefcore_tree_free().
+ * entity of a built-in type is read whole in one language: the one asked for
+ * if it has content in it, else its source. Free @p out_tree with
+ * gdefcore_tree_free().
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_access_tree(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * id, size_t id_len,

@@ -221,7 +221,10 @@ static GDEFCORE_Result declared(GDEFCORE_Catalog * catalog,
   }
   rc = gdefcore_settings_get(catalog, GDEFCORE_SETTING_LANGUAGES,
       sizeof GDEFCORE_SETTING_LANGUAGES - 1, &value, &len, NULL);
-  if (rc == GDEFCORE_ERR_OOM) {
+  /* The default stands for a value that is not there (INVALID) or does not
+   * parse. Any other failure is the caller's: a default kept on the request
+   * would outlive it. */
+  if (rc != GDEFCORE_OK && rc != GDEFCORE_ERR_INVALID) {
     return rc;
   }
   if (rc != GDEFCORE_OK ||
@@ -327,7 +330,9 @@ GDEFCORE_Result gdefcore_lang_read_chain(GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  same = own.n == out->n;
+  /* The tag asked for counts as well as the chain: a type of the system's own
+   * is read in it whether or not it is declared. */
+  same = own.n == out->n && strcmp(own.asked, out->asked) == 0;
   for (i = 0; same && i < own.n; i++) {
     same = strcmp(own.text[i], out->text[i]) == 0;
   }
