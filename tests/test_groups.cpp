@@ -49,6 +49,9 @@
 
 #include <gtest/gtest.h>
 
+#define BUSY_STR2(x) #x
+#define BUSY_STR(x) BUSY_STR2(x)
+
 #include "keystore_rig.h"
 #include "size_structs.h"
 
@@ -2229,6 +2232,157 @@ TEST(Targets, TheDeclarationIsChecked) {
       t.Redefine("site.case", {To(F("who", kRef), "site.page")}, &why));
   EXPECT_EQ(GDEFCORE_OK,
       t.Redefine("site.case", {F("who", kRef)}, &why)) << why;
+}
+
+namespace {
+
+/* A SQLite backend that can say another writer won, from a commit or from the
+ * read the commit's check makes. */
+GDEFSTOR_ModelBackend g_busy_real;
+bool g_busy_commit = false;
+bool g_busy_check = false;
+
+GDEFSTOR_Result BusyCommit(void * ctx, void * txn) {
+  if (g_busy_commit) {
+    g_busy_commit = false;
+    g_busy_real.abort(ctx, txn);
+    return GDEFSTOR_ERR_BUSY;
+  }
+  return g_busy_real.commit(ctx, txn);
+}
+
+GDEFSTOR_Result BusyReferenceValues(void * ctx, void * txn,
+    const char * tenant, size_t tenant_len, const GDEFSTOR_Type * type,
+    size_t field, GDEFSTOR_Result (*visit)(void *,
+        const GDEFSTOR_ModelReference *), void * visit_ctx) {
+  if (g_busy_check) {
+    g_busy_check = false;
+    return GDEFSTOR_ERR_BUSY;
+  }
+  return g_busy_real.reference_values(ctx, txn, tenant, tenant_len, type,
+      field, visit, visit_ctx);
+}
+
+const char kBusyToken[] = BUSY_STR(GHOTIIO_DEFCORE_NAME);
+
+const GDEFCORE_Module_Manifest * BusyModule() {
+  static GDEFCORE_Module_Manifest m;
+  memset(&m, 0, sizeof m);
+  m.size = sizeof m;
+  m.core_token = kBusyToken;
+  m.core_token_len = strlen(kBusyToken);
+  m.name = "busy";
+  m.name_len = 4;
+  m.schema_version = 1;
+  return &m;
+}
+
+}  // namespace
+
+TEST(Targets, ABusyStoreIsAConflictToTryAgain) {
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() /
+      ("gdefcore-busy-" + std::to_string((unsigned)getpid()));
+  std::filesystem::create_directory(dir);
+  GDEFSSQLITE_ModelOptions o;
+  gdefssqlite_model_options_default(&o);
+  o.synchronous = GDEFSSQLITE_SYNC_OFF;
+  GDEFSTOR_ModelBackend mb;
+  ASSERT_EQ(GDEFSSQLITE_OK,
+      gdefssqlite_model_backend(dir.string().c_str(), &o, NULL, &mb));
+  g_busy_real = mb;
+  mb.commit = BusyCommit;
+  mb.reference_values = BusyReferenceValues;
+  GDEFSTOR_Store * store = NULL;
+  GDEFCORE_Catalog * catalog = NULL;
+  GDEFCORE_Host * host = NULL;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_store_open(&mb, NULL, NULL, &store));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(store,
+      (const uint8_t *)kTenant, 1, NULL, NULL, &catalog));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_host_open(store, NULL, &host));
+  gdefcore_catalog_bind_host(catalog, host);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_module_install_guest(host, BusyModule));
+
+  const int T = GDEFSTOR_FIELD_TEXT;
+  Fields page, wide, narrow;
+  const std::vector<Def> title = {F("title", T)};
+  const std::vector<Def> both = {F("title", T),
+      To(F("r", kRef), "site.page,site.post")};
+  const std::vector<Def> one = {F("title", T),
+      To(F("r", kRef), "site.post")};
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog, "site.page", 9,
+      GDEFCORE_TYPE_CONTENT, page.Make(title), 1));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog, "site.post", 9,
+      GDEFCORE_TYPE_CONTENT, wide.Make(both), 2));
+
+  /* A module's enable and a save, the commit lost. */
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_create(catalog, "site.post", 9, id, NULL));
+  const char * text = "hello";
+  const size_t text_len = 5;
+  GDEFCORE_Value v;
+  memset(&v, 0, sizeof v);
+  v.size = sizeof v;
+  v.field = "title";
+  v.field_len = 5;
+  v.texts = &text;
+  v.text_lens = &text_len;
+  v.count = 1;
+  auto lost = [&](GDEFCORE_Changeset * cs, const char * confirm,
+                  bool * flag, const std::string & named) {
+    *flag = true;
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_changeset_apply(cs, confirm, strlen(confirm)));
+    EXPECT_FALSE(*flag) << "the backend was not asked";
+    size_t n = 0;
+    const char * names = gdefcore_changeset_conflict(cs, &n);
+    ASSERT_NE(nullptr, names);
+    EXPECT_NE(0u, n);
+    EXPECT_NE(std::string::npos, std::string(names, n).find(named))
+        << std::string(names, n);
+    EXPECT_EQ(nullptr, gdefcore_changeset_refusal(cs, &n));
+  };
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_module_enable(host, cs, "busy", 4));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_save(cs, id,
+      GDEFCORE_PUBLIC_ID_LEN, "en", 2, &v, 1));
+  lost(cs, "busy", &g_busy_commit, id);
+  uint64_t rev = 0;
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_changeset_revision(cs, id, GDEFCORE_PUBLIC_ID_LEN, &rev));
+  GDEFCORE_Request * request = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_request_create((const uint8_t *)kTenant, 1,
+      0, 0, NULL, &request));
+  int on = -1;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_module_enabled(host, request, "busy", 4, &on));
+  EXPECT_EQ(0, on);
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "busy", 4));
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_revision(cs, id, GDEFCORE_PUBLIC_ID_LEN, &rev));
+  EXPECT_EQ(1u, rev);
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_module_enabled(host, request, "busy", 4, &on));
+  EXPECT_EQ(1, on);
+  gdefcore_request_destroy(request);
+  gdefcore_changeset_destroy(cs);
+
+  /* A narrowing, the check's read lost. */
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_define(cs, "site.post", 9,
+      GDEFCORE_TYPE_CONTENT, narrow.Make(one), 2));
+  /* A definition is named by the id the changeset gave it. */
+  lost(cs, "site.post", &g_busy_check, "");
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "site.post", 9));
+  gdefcore_changeset_destroy(cs);
+
+  gdefcore_host_destroy(host);
+  gdefcore_catalog_destroy(catalog);
+  gdefstor_store_destroy(store);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
 TEST(Targets, APatchCarriesEveryTargetBack) {

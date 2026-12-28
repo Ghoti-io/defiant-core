@@ -52,13 +52,18 @@ holds a subject id. A declaration that gets this wrong is
 
 - **Targets exist.** Each is a type defined already or in the same changeset,
   the type itself included. `core.entity_type` and `core.changeset` are never
-  targets. `core.account` and `core.file` are ordinary targets, declared
-  before use.
+  targets. `core.account` and `core.file` are ordinary targets, but they are
+  made lazily: `core.account` by the account operations
+  (`gdefcore_account_bind()`, `gdefcore_account_create()`,
+  `gdefcore_account_login()`), `core.file` by `gdefcore_upload_declare()`
+  (which staging an upload calls). Until then a declaration that names one is
+  refused like any undefined target.
 - **Values fit.** Each current and draft value of such a field, in every
   language and group item, of a record that is not deleted, is the public id
   of a record or reserved id of a listed type. The storage port checks this
-  before a write commits; core reports it in
-  `gdefcore_changeset_refusal()`.
+  before a write commits; `gdefcore_changeset_apply()` reports it in
+  `gdefcore_changeset_refusal()`. A migration step's values are checked when
+  the migration commits, which refuses without text.
 - **Liveness is not checked.** An unpublished, unsaved or deleted target is
   accepted, and deleting a target never fails or edits what refers to it.
 - **Narrowing** a list is refused while a value or draft still points outside

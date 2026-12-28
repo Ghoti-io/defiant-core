@@ -262,7 +262,9 @@ with `(related "blog.group-editor" (principal field.group))` (conditions.md).
   enable stages nothing when one is not. A column that names none holds any
   id, a principal's included, and a view cannot follow it.
 - **Values.** `gdefcore_relation_add()` refuses a value of a column with types
-  that is not the id of a record or reserved id of a listed type.
+  that is not the id of a record or reserved id of a listed type. That is the
+  only time it is checked: a reserved id removed or retyped later, or while the
+  row is being added, is not caught.
   `gdefcore_relation_remove()` checks none, so a row that no longer fits can
   be removed. A module update is never refused over the rows it has.
 - **Enumeration.** `gdefcore_module_relations()` returns the relations of the

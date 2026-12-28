@@ -338,7 +338,7 @@ TEST(Result, StringCoversEveryCode) {
     EXPECT_STRNE(text, "Unknown error");
   }
   EXPECT_STREQ(gdefcore_result_string(GDEFCORE_RESULT_COUNT), "Unknown error");
-  EXPECT_STREQ(gdefcore_result_string(GDEFCORE_ERR_BUSY), "Offload queue full");
+  EXPECT_STREQ(gdefcore_result_string(GDEFCORE_ERR_BUSY), "Busy; try again");
   EXPECT_STREQ(gdefcore_result_string(GDEFCORE_ERR_STALE),
       "Key set older than its data set");
   EXPECT_STREQ(gdefcore_result_string(GDEFCORE_ERR_LIMIT), "Limit exceeded");

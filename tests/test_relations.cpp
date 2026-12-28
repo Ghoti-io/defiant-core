@@ -308,6 +308,10 @@ TEST_F(Relations, ABadDeclarationRefusesTheInstallOrTheEnable) {
       {"an empty type name", "m.empty", {{"who", 1, "site.post,"}}},
       {"nine types", "m.nine",
           {{"who", 1, "m.a,m.b,m.c,m.d,m.e,m.f,m.g,m.h,m.i"}}},
+      /* The module's own namespace would excuse it from being defined. */
+      {"a type that is not a type name", "m.shape", {{"who", 1, "m.a.b"}}},
+      {"the type of types", "m.types", {{"who", 1, "core.entity_type"}}},
+      {"the type of changesets", "m.sets", {{"who", 1, "core.changeset"}}},
   };
   for (const Case & c : cases) {
     Close();
@@ -351,6 +355,14 @@ TEST_F(Relations, AnEntityColumnNamesATypeThatIsDefinedOrTheModulesOwn) {
   EXPECT_NE(std::string::npos, last_error_.find("site.post")) << last_error_;
   DefinePost();
   EXPECT_EQ(GDEFCORE_OK, Enable("t", {})) << last_error_;
+  /* Every type of a list is asked, not only the first. */
+  Defs().clear();
+  ModDef * two = NewMod("v");
+  two->Relation("v.ref",
+      {{"post", GDEFCORE_RELATION_ENTITY, "site.post,site.ghost"}});
+  ASSERT_EQ(GDEFCORE_OK, Install(two));
+  EXPECT_NE(GDEFCORE_OK, Enable("v", {}));
+  EXPECT_NE(std::string::npos, last_error_.find("site.ghost")) << last_error_;
   /* A type in the module's own namespace is allowed before it is defined. */
   Defs().clear();
   ModDef * own = NewMod("u");
@@ -394,6 +406,30 @@ TEST_F(Relations, AColumnWithTargetsHoldsOnlyRecordsOfThoseTypes) {
   EXPECT_EQ(0u, removed);
   EXPECT_EQ(GDEFCORE_OK, Remove("t.ref", {post, "*"}, &removed));
   EXPECT_EQ(1u, removed);
+}
+
+TEST_F(Relations, ARowThatIsThereIsAddedAgainAfterItsReservationIsGone) {
+  DefinePost();
+  ModDef * m = NewMod("t");
+  m->Relation("t.ref", {{"post", GDEFCORE_RELATION_ENTITY, "site.post"}});
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK, Enable("t", {})) << last_error_;
+  char reserved[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_create(catalog_, kPost, strlen(kPost), reserved, NULL));
+  ASSERT_EQ(GDEFCORE_OK, Add("t.ref", {reserved}));
+  size_t tenant_len = 0;
+  const uint8_t * tenant = gdefcore_catalog_tenant(catalog_, &tenant_len);
+  GDEFSTOR_Write * w = NULL;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_write_begin(store_,
+      (const char *)tenant, tenant_len, NULL, &w));
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_draft_delete(w, reserved, GDEFCORE_PUBLIC_ID_LEN));
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_write_commit(w));
+  const uint64_t version = Version("t.ref");
+  EXPECT_EQ(GDEFCORE_OK, Add("t.ref", {reserved}));
+  EXPECT_EQ(version, Version("t.ref"));
+  EXPECT_EQ(1u, Rows());
 }
 
 /* ---- the language -------------------------------------------------------- */

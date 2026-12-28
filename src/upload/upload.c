@@ -688,9 +688,10 @@ GDEFCORE_Result gdefcore_upload_field_ok(GDEFCORE_Catalog * catalog, const char 
       return GDEFCORE_ERR_INTERNAL;
     }
     if (info.path_len == field_len && memcmp(info.path, field, field_len) == 0) {
-      return file_field(catalog, type, type_len, i, &info, out_ok) ==
-                     GDEFCORE_OK
-                 ? GDEFCORE_OK
+      GDEFCORE_Result rc =
+          file_field(catalog, type, type_len, i, &info, out_ok);
+      return rc == GDEFCORE_OK || rc == GDEFCORE_ERR_OOM
+                 ? rc
                  : GDEFCORE_ERR_INTERNAL;
     }
   }

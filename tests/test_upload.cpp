@@ -686,6 +686,41 @@ TEST_F(Uploads, AFileIsNeverAttachedThroughAPersonalFieldOrAFieldThatIsNotARefer
       gdefcore_upload_field_ok(catalog_, "site.missing", 12, "photo", 5, &ok));
 }
 
+TEST_F(Uploads, AFieldThatNamesAnotherTypeBesideTheUploadTypeIsAFileField) {
+  const char kEither[] = "site.either";
+  static const char * const targets[] = {kGallery, GDEFCORE_UPLOAD_TYPE};
+  static const size_t lens[] = {sizeof kGallery - 1,
+      sizeof(GDEFCORE_UPLOAD_TYPE) - 1};
+  GDEFCORE_Field f = Field("item");
+  f.type = GDEFSTOR_FIELD_REFERENCE;
+  f.targets = targets;
+  f.target_lens = lens;
+  f.target_count = 2;
+  f.required = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog_, kEither,
+      strlen(kEither), GDEFCORE_TYPE_CONTENT, &f, 1));
+  int ok = -1;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_upload_field_ok(catalog_, kEither,
+      strlen(kEither), "item", 4, &ok));
+  EXPECT_EQ(1, ok);
+  const std::string file = Stage(editor_, "a.png", "image/png", "x");
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  GDEFCORE_Changeset * cs = NULL;
+  GDEFCORE_Tree * tree = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_create(catalog_, kEither,
+      strlen(kEither), id, NULL));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_create(catalog_, &tree));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_tree_set(tree, 0, "item", 4, file.data(), file.size()));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_tree_save(cs, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, tree));
+  gdefcore_tree_free(tree);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  EXPECT_EQ(1u, Refs(file));
+}
+
 /* ---- the structs ------------------------------------------------------------------ */
 
 TEST_F(Uploads, TheStructsOfAnUploadAreAcceptedAtOnlyTheirOwnSize) {

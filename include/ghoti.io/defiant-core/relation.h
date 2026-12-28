@@ -102,7 +102,9 @@ GDEFCORE_API const char * gdefcore_relation_number_field(size_t index);
  * reserved id of one of them, and a column that names none takes any),
  * an integer column `-?[0-9]{1,18}` (stored without leading zeros), a text
  * column UTF-8 of at most 256 bytes. The row, and the bump of the relation's
- * version, are one changeset.
+ * version, are one changeset. Targets are checked only here, when a row is
+ * added: a reserved id removed or retyped later, or while the row is being
+ * added, is not caught.
  *
  * @param catalog A catalog with a host bound (gdefcore_catalog_bind_host()).
  * @param module The module that declares the relation.

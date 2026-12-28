@@ -424,6 +424,10 @@ static int builtin_name(const char * s, size_t n) {
          span_eq(s, n, "core.changeset", 14);
 }
 
+int gdefcore_ent_target_name_ok(const char * s, size_t n) {
+  return machine_ok(s, n) && !builtin_name(s, n);
+}
+
 static void op_free(const GDEFCORE_Allocator * alloc, GDEFCORE_Op * op) {
   text_clear(alloc, &op->id);
   text_clear(alloc, &op->type_name);
@@ -1098,7 +1102,7 @@ static GDEFCORE_Result check_targets(const GDEFCORE_Field * field, int type) {
   for (i = 0; i < field->target_count; i++) {
     const char * name = field->targets[i];
     size_t n = field->target_lens[i];
-    if (name == NULL || !machine_ok(name, n) || builtin_name(name, n)) {
+    if (name == NULL || !gdefcore_ent_target_name_ok(name, n)) {
       return GDEFCORE_ERR_INVALID;
     }
     for (j = 0; j < i; j++) {

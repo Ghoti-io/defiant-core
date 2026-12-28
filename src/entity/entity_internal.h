@@ -363,6 +363,10 @@ GDEFCORE_Result gdefcore_ent_doc_source(const GDEFCORE_Allocator * alloc,
 
 const GDEFCORE_Allocator * gdefcore_ent_alloc(const GDEFCORE_Allocator * a);
 GDEFCORE_Result gdefcore_ent_map(GDEFSTOR_Result rc);
+
+/* Whether a reference field or a relation column may name @p s as a target
+ * type: a machine name, not one of the kernel's two that hold no records. */
+int gdefcore_ent_target_name_ok(const char * s, size_t n);
 void gdefcore_ent_text_clear(const GDEFCORE_Allocator * alloc, GDEFCORE_Text * t);
 GDEFCORE_Result gdefcore_ent_text_set(const GDEFCORE_Allocator * alloc,
     GDEFCORE_Text * t, const char * p, size_t n);

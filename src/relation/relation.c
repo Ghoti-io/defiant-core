@@ -543,11 +543,6 @@ GDEFCORE_Result gdefcore_relation_add(GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  /* Removing checks none, so that a row that no longer fits can go. */
-  rc = check_column_targets(catalog, stored, count, &decl);
-  if (rc != GDEFCORE_OK) {
-    return rc;
-  }
   rc = ensure_types(catalog);
   if (rc != GDEFCORE_OK) {
     return rc;
@@ -560,6 +555,12 @@ GDEFCORE_Result gdefcore_relation_add(GDEFCORE_Catalog * catalog,
   gdefcore_ids_free(catalog, ids, n);
   if (n > 0) {
     return GDEFCORE_OK; /* already there */
+  }
+  /* Only a row that is added is checked: one that is there stays, and can be
+   * removed, whatever its values have become. */
+  rc = check_column_targets(catalog, stored, count, &decl);
+  if (rc != GDEFCORE_OK) {
+    return rc;
   }
   rc = state_entity(catalog, relation, relation_len, state_id);
   if (rc == GDEFCORE_OK) {

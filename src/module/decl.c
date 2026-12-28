@@ -33,6 +33,7 @@
 
 #include "../core/size.h"
 #include "module_internal.h"
+#include "../entity/entity_internal.h"
 
 #include <ghoti.io/defiant-core/region.h>
 #include <ghoti.io/defiant-core/settings.h>
@@ -1896,10 +1897,12 @@ static int check_relations(const DeclRef * refs, size_t n, Say * say) {
           }
           if (j < k || col->target_lens[k] == 0 ||
               col->target_lens[k] > kTargetNameMax ||
-              !text_ok(col->targets[k], col->target_lens[k], 0)) {
+              !gdefcore_ent_target_name_ok(col->targets[k],
+                  col->target_lens[k])) {
             SAY(say,
                 "Module %s: relation '%s' column '%s' names a type that is "
-                "empty, over %d bytes, unreadable or named twice.",
+                "not a type name, over %d bytes, never a target or named "
+                "twice.",
                 d->module, show(a, r->name, r->name_len),
                 show(b, col->name, col->name_len), kTargetNameMax);
             return 1;

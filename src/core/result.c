@@ -48,7 +48,7 @@ const char * gdefcore_result_string(GDEFCORE_Result result) {
     case GDEFCORE_ERR_INTERNAL:
       return "Internal error";
     case GDEFCORE_ERR_BUSY:
-      return "Offload queue full";
+      return "Busy; try again";
     case GDEFCORE_ERR_STALE:
       return "Key set older than its data set";
     case GDEFCORE_ERR_MAINTENANCE:
