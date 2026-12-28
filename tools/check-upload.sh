@@ -33,6 +33,9 @@
 #   drafts-not-counted          Uploads.ADraftThatNamesAFileHoldsItAsAPublishedRevisionDoes
 #   shared-reference-counted-per-language
 #                               Uploads.ASharedReferenceIsCountedOnceAndATranslatedOnePerLanguage
+#   principal-walk-reads-the-chain
+#                               Uploads.AFileOnlyAnUndeclaredTranslationNamesIsKeptAndServed
+#   reference-paths-capped      Uploads.EveryReferenceFieldOfATypeHoldsItsFile
 #   policy-struct-size-unchecked Uploads.TheStructsOfAnUploadAreAcceptedAtOnlyTheirOwnSize
 #   blob-store-size-unchecked   Uploads.TheStructsOfAnUploadAreAcceptedAtOnlyTheirOwnSize
 #
@@ -186,5 +189,26 @@ plant shared-reference-counted-per-language $U testUpload \
   'Uploads.ASharedReferenceIsCountedOnceAndATranslatedOnePerLanguage' \
   '    int own_only = source != NULL && (' \
   '    int own_only = 0 && source != NULL && ('
+
+# The principal's walk reads each language over the site's declared chain, so a
+# file only an undeclared translation names is not served.
+plant principal-walk-reads-the-chain $U testUpload \
+  'Uploads.AFileOnlyAnUndeclaredTranslationNamesIsKeptAndServed' \
+  '            ? gdefcore_access_layer_tree(catalog, request, id,' \
+  '            ? gdefcore_access_tree(catalog, request, id,'
+
+# Reference fields past a fixed number are not looked at, so their files are swept.
+plant reference-paths-capped $U testUpload \
+  'Uploads.EveryReferenceFieldOfATypeHoldsItsFile' \
+  '  for (i = 0; i < count; i++) {
+    GDEFCORE_FieldInfo info;
+    memset(&info, 0, sizeof info);
+    info.size = sizeof info;
+    got = ' \
+  '  for (i = 0; i < count && ps->n < 64; i++) {
+    GDEFCORE_FieldInfo info;
+    memset(&info, 0, sizeof info);
+    info.size = sizeof info;
+    got = '
 
 plant_finish

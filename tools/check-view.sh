@@ -80,16 +80,16 @@ plant list-unfiltered $V testView "$T_HID" \
 # A row is read as the system, not through the field filter.
 plant cells-read-unfiltered $V testView "$T_FIELD" \
   '    GDEFCORE_Result rr = gdefcore_access_tree(catalog, request, ids[row], strlen(ids[row]),
-        kLang, 2, &tree);' \
+        NULL, 0, &tree);' \
   '    GDEFCORE_Result rr = gdefcore_entity_tree(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, ids[row],
-        strlen(ids[row]), kLang, 2, &tree);'
+        strlen(ids[row]), "en", 2, &tree);'
 
 # The same, seen in the fields of the items of a group.
 plant nested-cells-read-unfiltered $V testView "$T_GHID" \
   '    GDEFCORE_Result rr = gdefcore_access_tree(catalog, request, ids[row], strlen(ids[row]),
-        kLang, 2, &tree);' \
+        NULL, 0, &tree);' \
   '    GDEFCORE_Result rr = gdefcore_entity_tree(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, ids[row],
-        strlen(ids[row]), kLang, 2, &tree);'
+        strlen(ids[row]), "en", 2, &tree);'
 
 # An argument value is put in as it came: a quote or backslash in it ends the
 # constant.

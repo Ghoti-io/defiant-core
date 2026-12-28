@@ -216,8 +216,8 @@ plant path-checks-post-change-value $FORM testEntrypaths \
 # should read the one in force.
 plant path-checks-head-not-current src/condition/condition_eval.c testEntrypaths \
   'EntryPath.TheCheckIsOnTheCurrentRevisionNotTheNewestDraft' \
-  '  rc = gdefcore_entity_values(ctx->catalog, NULL, GDEFCORE_VIEW_CURRENT,' \
-  '  rc = gdefcore_entity_values(ctx->catalog, NULL, GDEFCORE_VIEW_DRAFT,'
+  '  rc = gdefcore_ent_values_resolved(ctx->catalog, GDEFCORE_VIEW_CURRENT,' \
+  '  rc = gdefcore_ent_values_resolved(ctx->catalog, GDEFCORE_VIEW_DRAFT,'
 
 # Plant 11: `own` is whoever the stored author field names, which a body can
 # set, and not the entity's creator.

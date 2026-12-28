@@ -1104,14 +1104,15 @@ struct Rng {
 }  // namespace
 
 /*
- * A relation's rows are kept in English, and a grant reads a field in English,
- * so a grant that compares a field with a relation's text column decides the
+ * A relation's rows are read in their source, and a grant reads a field in the
+ * record's source, so a grant that compares a field with a relation's text column decides the
  * same whatever language the list is asked in. Here the post's `group` is "g1"
  * in English for one post and in French for the other; the editor's row names
  * "g1".
  */
 TEST_F(Relations, AGrantThatComparesAFieldWithARelationColumnIgnoresTheListsLanguage) {
   Boot();
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr"));
   std::string person = Principal();
   ASSERT_EQ(GDEFCORE_OK, Add(kEditor, {person, "g1"}));
   std::string a = Save("", "a", "g1");

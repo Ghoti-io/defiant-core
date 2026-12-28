@@ -277,8 +277,10 @@ plant parse-takes-personal src/entity/entity.c testErasure Erasure.ParsePersonal
 
 # 12. A revision view shows a personal field as it is stored, the ciphertext.
 plant revision-view-shows-ciphertext src/access/access.c testErasure Erasure.RevisionViewsAndARestoredOldRevisionOfAnErasedSubject \
-  '  if (field_is_personal(catalog, type_name, type_len, field, field_len)) {' \
-  '  if (0 && field_is_personal(catalog, type_name, type_len, field, field_len)) {'
+  '    int personal = field_is_personal(catalog, type_name, type_len, field,
+        field_len);' \
+  '    int personal = 0 && field_is_personal(catalog, type_name, type_len, field,
+        field_len);'
 
 # 13. The erased marker is never shown: a view of an erased person's history
 #     says "a personal value is here" as it does for everyone.

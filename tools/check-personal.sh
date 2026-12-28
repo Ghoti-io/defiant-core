@@ -126,10 +126,10 @@ plant own-subject-not-kept $ENT testPersonal \
 # 8. A read that shows a personal value as it is stored, the ciphertext.
 plant read-shows-the-stored-text $ACC testPersonal \
   'Personal.AnAllowedReaderSeesThePlaintextAndAnErasedSubjectReadsErased' \
-  '  if (personal) {
-    /* Only now, the field allowed, is a personal value decrypted (AD-19,' \
-  '  if (0 && personal) {
-    /* Only now, the field allowed, is a personal value decrypted (AD-19,'
+  '       * story S7): never its ciphertext. */
+      rc = personal ? personal_texts(' \
+  '       * story S7): never its ciphertext. */
+      rc = 0 && personal ? personal_texts('
 
 # 9. A revision view of an erased subject'"'"'s value that says it is shown.
 plant revision-view-erased-as-shown $ACC testPersonal \

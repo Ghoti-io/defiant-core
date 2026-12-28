@@ -34,6 +34,7 @@
  * test here to fail.
  */
 
+#include "declare_languages.h"
 #include "grants_fixture.h"
 #include "size_structs.h"
 
@@ -353,6 +354,7 @@ TEST_F(Callbacks, APrincipalWhoHasNotPaidSeesTheTitleAndLockedNeverTheBody) {
   EXPECT_EQ("Tides", Body(Req(reader_), a, "title"));
   EXPECT_EQ("<locked>", Body(Req(reader_), a));
   /* A value only the source has is locked from any language. */
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr fr-CA"));
   EXPECT_EQ("<locked>", Body(Req(reader_), a, "body", "fr-CA"));
   EXPECT_EQ("the secret of the tides", Body(Req(payer_), a));
   /* Locked says a value is there: a body with none is plain absent. */

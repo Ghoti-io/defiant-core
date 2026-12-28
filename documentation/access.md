@@ -129,8 +129,8 @@ type, ANDed with the access filter: it narrows and never widens) and `flags`.
 A member the list does not use is zero or NULL: a single equality filter, a
 single ascending sort, every row.
 
-Order is the sort keys (the first value of the field in the call's language,
-none before any value, compared as bytes), and last the order the entities
+Order is the sort keys (the first value of the field as the call's language
+shows it, none before any value, compared as bytes), and last the order the entities
 were created in; so a page is always a slice of one total order. The old list
 sorted with `qsort`, whose order for equal keys was not defined; it is now
 stable. A key containing a NUL byte used to be compared up to the NUL; it is
@@ -139,14 +139,14 @@ now compared in full. `limit` 0 is every row; a larger `limit` than
 
 ### The language of a grant
 
-A grant's condition reads a field in English (`en`) always, whatever language
+A grant's condition reads each record's **source** language, whatever language
 a list, a count or a read is asked in. So whether a principal may see an entity
 does not depend on the language of the request: a `de` list, an `en` list and a
-direct decision agree. What the list itself asks is read in the list's
-language: its filter, its sort keys and its own `condition`. The storage query
-binds one language, so a list in another language than `en` is answered by the
-store only when no grant that could apply carries a condition; with one, it is
-decided entity by entity, which gives the same answer more slowly.
+direct decision agree. What the list itself asks is read as the list's
+language shows the record, falling back value by value
+([entities.md](entities.md), "Reading across languages"): its filter, its sort
+keys and its own `condition`. One storage query does both, since it marks the
+grant's operands to read the source.
 
 ### Compiled, and the fallback
 
@@ -158,8 +158,9 @@ the condition hold. Each grant is its base (`any` is true, `own` is "the
 record's creator is the principal", an expression is `plan.h` compiling it)
 and, for an agent, one of the acting principal's grants for the same permission
 with its base. Since story S6b this is the port's query over the type's
-current tables (defiant-storage `query.h`), in the list's
-language: a field is a typed operand of the entity's newest revision;
+current tables (defiant-storage `query.h`), with the list's
+fallback order of languages: a field is a typed operand of the entity's newest
+revision;
 `creator`, the published fact and `revision.creator` (the newest revision's
 author) are the entity record's; a relation is an EXISTS over its rows; `now`
 and `principal` are constants of the request. A draft, and an older revision,

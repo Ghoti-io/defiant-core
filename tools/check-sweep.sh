@@ -145,8 +145,8 @@ plant form-field-filter-skipped $FORM testSweep 'Sweep.FormCarriesNoCanary' \
 # The recent-posts summary is built from a body read without the access filter.
 plant summary-built-from-an-unfiltered-body $RENDER testSweep \
   'Sweep.RecentPostsSummaryCarriesNoCanary' \
-  '  rc = gdefcore_access_read(catalog, request, id, id_len, "en", 2, field,
-      strlen(field), &texts, &lens, &count, NULL);
+  '  rc = gdefcore_access_read(catalog, request, id, id_len, NULL, 0, field,
+      strlen(field), &texts, &lens, &count, NULL, NULL);
   if (rc == GDEFCORE_ERR_INVALID) {
     *missing = 1;' \
   '  (void)request;
@@ -158,13 +158,12 @@ plant summary-built-from-an-unfiltered-body $RENDER testSweep \
 # An entity rendered through a template is read without the access filter.
 plant render-reads-an-unfiltered-entity $RENDER testSweep \
   'Sweep.RenderCarriesNoCanary' \
-  '  rc = gdefcore_access_tree(catalog, request, id, id_len, lang, lang_len,
-      &tree);
+  '  rc = gdefcore_access_tree(catalog, request, id, id_len, NULL, 0, &tree);
   if (rc == GDEFCORE_OK) {
     rc = describe_entity(tree, &value);' \
   '  (void)request;
   rc = gdefcore_entity_tree(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, id, id_len,
-      lang, lang_len, &tree);
+      "en", 2, &tree);
   if (rc == GDEFCORE_OK) {
     rc = describe_entity(tree, &value);'
 

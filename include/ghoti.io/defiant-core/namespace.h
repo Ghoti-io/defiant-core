@@ -97,6 +97,7 @@
 #define gdefcore_access_delete_role GHOTIIO_DEFCORE(gdefcore_access_delete_role)
 #define gdefcore_access_free GHOTIIO_DEFCORE(gdefcore_access_free)
 #define gdefcore_access_grant GHOTIIO_DEFCORE(gdefcore_access_grant)
+#define gdefcore_access_layer_tree GHOTIIO_DEFCORE(gdefcore_access_layer_tree)
 #define gdefcore_access_list GHOTIIO_DEFCORE(gdefcore_access_list)
 #define gdefcore_access_list_page GHOTIIO_DEFCORE(gdefcore_access_list_page)
 #define gdefcore_access_count GHOTIIO_DEFCORE(gdefcore_access_count)

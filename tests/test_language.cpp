@@ -1122,6 +1122,11 @@ TEST_F(Fallback, NothingDeclaredReadsAsEnglishOnly) {
   ASSERT_EQ(GDEFCORE_OK, Save(id, "en", {{"title", {"T"}}}));
   ASSERT_EQ(GDEFCORE_OK, Save(id, "fr", {{"title", {"T-fr"}}}));
   EXPECT_EQ((Shown{"T@en"}), Get(In("fr"), id, "title"));
+  /* The language of new records is English too. */
+  char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
+  size_t n = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_language_default(catalog_, tag, &n));
+  EXPECT_STREQ("en", tag);
 }
 
 TEST_F(Fallback, TheSourceStopsTheChain) {

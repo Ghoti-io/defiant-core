@@ -59,7 +59,8 @@
  *
  * **Reading the bytes.** gdefcore_upload_read() gives the bytes to the
  * uploader of a staged file, and, for a kept one, to a principal who may read
- * the referencing field of an entity that references it. There is no other way
+ * the referencing field of an entity that references it, in any language the
+ * entity has, declared in `core.languages` or not. There is no other way
  * to the bytes: no address anyone may guess. The principal's access filter is
  * the authority; this adds no grant of its own.
  */

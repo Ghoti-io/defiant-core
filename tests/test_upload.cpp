@@ -33,6 +33,7 @@
 
 #include <gtest/gtest.h>
 
+#include "declare_languages.h"
 #include "fail_nth.h"
 
 #include "grants_fixture.h"
@@ -127,7 +128,7 @@ class Uploads : public GrantsFixture {
   void DefineGallery() {
     GDEFCORE_Field image = Field("image");
     image.type = GDEFSTOR_FIELD_REFERENCE;
-    GDEFCORE_Field f[6];
+    GDEFCORE_Field f[7];
     f[0] = Field("title");
     f[0].translatable = 1;
     f[1] = Field("photo");
@@ -147,13 +148,17 @@ class Uploads : public GrantsFixture {
     f[5].type = GDEFSTOR_FIELD_REFERENCE;
     f[5].subject = "who";
     f[5].subject_len = 3;
-    for (int i : {1, 2, 4}) {
+    f[6] = Field("attachments");
+    f[6].type = GDEFSTOR_FIELD_REFERENCE;
+    f[6].many = 1;
+    f[6].per_language = 1;
+    for (int i : {1, 2, 4, 6}) {
       f[i].required = 0;
     }
     f[3].required = 0;
     f[5].required = 0;
     ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog_, kGallery, strlen(kGallery),
-        GDEFCORE_TYPE_CONTENT, f, 6));
+        GDEFCORE_TYPE_CONTENT, f, 7));
     Declare(Perm("Read galleries", "read", GDEFCORE_ACCESS_ANY, kGallery));
   }
 
@@ -221,6 +226,37 @@ class Uploads : public GrantsFixture {
     size_t n = 99;
     EXPECT_EQ(GDEFCORE_OK, gdefcore_upload_references(catalog_, file.data(), file.size(), &n));
     return n;
+  }
+
+  /* Save @p file as the only item of @p field of gallery @p id in @p lang. */
+  void Translate(const std::string & id, const char * lang, const char * field,
+      const std::string & file) {
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, admin_.data(), admin_.size(), &cs));
+    const char * text = file.c_str();
+    size_t len = file.size();
+    GDEFCORE_Value v;
+    memset(&v, 0, sizeof v);
+    v.size = sizeof v;
+    v.field = field;
+    v.field_len = strlen(field);
+    v.texts = &text;
+    v.text_lens = &len;
+    v.count = 1;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_save(cs, id.data(), id.size(), lang, strlen(lang), &v, 1));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+  }
+
+  bool Served(const std::string & who, const std::string & file) {
+    GDEFCORE_Upload_File * f = NULL;
+    GDEFCORE_Result rc = gdefcore_upload_read(catalog_, Req(who), &blobs_, file.data(),
+        file.size(), &f);
+    gdefcore_upload_file_free(f);
+    EXPECT_TRUE(rc == GDEFCORE_OK || rc == GDEFCORE_ERR_INVALID) << rc;
+    return rc == GDEFCORE_OK;
   }
 
   std::string Field1(const std::string & id, const char * field) {
@@ -391,6 +427,113 @@ TEST_F(Uploads, AReferenceInAnyLanguageOfAnEntityHoldsTheFile) {
   EXPECT_EQ(1u, s.removed) << "only the stray file went";
   EXPECT_TRUE(Exists(only_fr));
   EXPECT_FALSE(Exists(stray));
+}
+
+/* The site declares only the default language. A reference a stored
+ * translation holds is one all the same: it keeps the file from the sweep,
+ * and a principal who may read the field there is served it. */
+TEST_F(Uploads, AFileOnlyAnUndeclaredTranslationNamesIsKeptAndServed) {
+  std::string value = Stage(editor_, "v.png", "image/png", "value");
+  std::string listed = Stage(editor_, "l.png", "image/png", "listed");
+  std::string g = Gallery("");
+  Translate(g, "de", "photo", value);
+  Translate(g, "de", "attachments", listed);
+  EXPECT_EQ(1u, Refs(value));
+  EXPECT_EQ(1u, Refs(listed));
+  Swept s = Sweep(100000);
+  EXPECT_EQ(2u, s.promoted);
+  EXPECT_EQ(0u, s.removed);
+  Role("viewer");
+  Grant("viewer", "Read galleries");
+  std::string viewer = Principal("viewer");
+  EXPECT_TRUE(Served(viewer, value));
+  EXPECT_TRUE(Served(viewer, listed));
+  std::string stranger = Principal();
+  EXPECT_FALSE(Served(stranger, value));
+  EXPECT_FALSE(Served(stranger, listed));
+  /* Declaring the language changes nothing about who is served. */
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en de"));
+  EXPECT_TRUE(Served(viewer, value));
+  EXPECT_TRUE(Served(viewer, listed));
+}
+
+/* A file only a translation names is refused to a principal who may not read
+ * the field that names it. */
+TEST_F(Uploads, AFileInATranslationOfAHiddenFieldIsNotServed) {
+  std::string listed = Stage(editor_, "l.png", "image/png", "listed");
+  std::string g = Gallery("");
+  Translate(g, "de", "attachments", listed);
+  Sweep(2000);
+  GDEFCORE_Permission see = Perm("See attachments", "read", GDEFCORE_ACCESS_ANY, kGallery);
+  see.field = "attachments";
+  see.field_len = 11;
+  Declare(see);
+  Role("viewer");
+  Grant("viewer", "Read galleries");
+  std::string viewer = Principal("viewer");
+  EXPECT_FALSE(Served(viewer, listed));
+  Grant("viewer", "See attachments");
+  EXPECT_TRUE(Served(viewer, listed));
+}
+
+/* However many fields of a type can name a file, each is looked at, also in a
+ * catalog whose limits allow a type more than the default. */
+TEST_F(Uploads, EveryReferenceFieldOfATypeHoldsItsFile) {
+  const char kWide[] = "site.wide";
+  GDEFCORE_Limits limits;
+  gdefcore_limits_default(&limits);
+  limits.max_fields = 128;
+  GDEFCORE_Catalog * wide = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(store_, (const uint8_t *)kTenant, 1, &limits,
+      NULL, &wide));
+  /* A level holds at most 64 fields, so eighty reference fields are forty at
+   * the root and forty in a group. */
+  std::vector<std::string> names;
+  for (int i = 0; i < 40; i++) {
+    names.push_back("ref" + std::to_string(i));
+  }
+  std::vector<GDEFCORE_Field> refs;
+  for (const std::string & n : names) {
+    GDEFCORE_Field f = Field(n.c_str());
+    f.type = GDEFSTOR_FIELD_REFERENCE;
+    f.required = 0;
+    refs.push_back(f);
+  }
+  std::vector<GDEFCORE_Field> fields = refs;
+  GDEFCORE_Field group = Field("more");
+  group.type = GDEFSTOR_FIELD_GROUP;
+  group.required = 0;
+  group.many = 1;
+  group.children = refs.data();
+  group.child_count = refs.size();
+  fields.push_back(group);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(wide, kWide, strlen(kWide),
+      GDEFCORE_TYPE_CONTENT, fields.data(), fields.size()));
+  std::string last = Stage(editor_, "last.png", "image/png", "last");
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_create(wide, kWide, strlen(kWide), id, NULL));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(wide, NULL, 0, &cs));
+  GDEFCORE_Tree * tree = NULL;
+  size_t item = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_create(wide, &tree));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_add(tree, 0, "more", 4, 0, &item));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_tree_set(tree, item, "ref39", 5, last.data(), last.size()));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_tree_save(cs, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, tree));
+  gdefcore_tree_free(tree);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  size_t n = 99;
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_upload_references(wide, last.data(), last.size(), &n));
+  EXPECT_EQ(1u, n);
+  size_t promoted = 0, demoted = 0, removed = 0;
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_upload_sweep(wide, &blobs_, &policy_, 100000, &promoted,
+      &demoted, &removed));
+  EXPECT_EQ(1u, promoted);
+  EXPECT_EQ(0u, removed);
+  gdefcore_catalog_destroy(wide);
 }
 
 TEST_F(Uploads, ADraftThatNamesAFileHoldsItAsAPublishedRevisionDoes) {

@@ -65,47 +65,42 @@ plant unpublished-listed-evaluated src/access/access.c testListplan \
   '    if ((0 && !reader_sees(catalog, ids[i], ev)) ||
         !entity_visible(ev, grants, ngrants, local->type_name,'
 
-# A grant's condition reads fields in "en", whatever language the list is
-# asked in (decision of 2026-11-10): the grant decided in the list's language.
-plant grant-read-in-list-language src/access/access.c testListplan \
-  'ListPlan.AGrantReadsFieldsInEnglishWhateverTheListsLanguage' \
-  '  ev->lang = kLang;
-  ev->lang_len = strlen(kLang);' \
-  '  ev->lang = lang == NULL ? kLang : lang;
-  ev->lang_len = lang == NULL ? strlen(kLang) : lang_len;'
+# A grant's condition reads fields in each record's source, whatever language
+# the list is asked in: the grant decided in the list's language, on each path.
+plant grant-read-in-list-language-evaluated src/access/access.c testListplan \
+  'ListPlan.AGrantReadsTheSourceWhateverTheListsLanguage' \
+  '  subject.lang = NULL;
+  subject.lang_len = 0;' \
+  '  subject.lang = ev->chain.n > 0 ? ev->chain.asked : NULL;
+  subject.lang_len = ev->chain.n > 0 ? ev->chain.asked_len : 0;'
 
-# The store asked one question in one language when the grants and the list
-# read in two: the guard that sends such a list to the entity-by-entity path.
-plant two-languages-planned src/access/access.c testListplan \
-  'ListPlan.AGrantReadsFieldsInEnglishWhateverTheListsLanguage' \
-  '  if (!same(ev->lang, ev->lang_len, ev->list_lang, ev->list_lang_len)) {' \
-  '  if (0 && !same(ev->lang, ev->lang_len, ev->list_lang, ev->list_lang_len)) {'
+plant grant-read-in-list-language-compiled src/access/access.c testListplan \
+  'ListPlan.AGrantReadsTheSourceWhateverTheListsLanguage' \
+  '  gdefcore_plan_read_source(plan, 1);' \
+  '  gdefcore_plan_read_source(plan, 0);'
 
 # The list's own filter, sort and written condition read in the list's
-# language: the query bound to "en", and the entity-by-entity reads and
-# condition in "en".
-plant list-query-bound-to-grant-language src/access/access.c testListplan \
-  'ListPlan.AGrantReadsFieldsInEnglishWhateverTheListsLanguage' \
-  '  sq.language = ev->list_lang;
-  sq.language_len = ev->list_lang_len;' \
-  '  sq.language = ev->lang;
-  sq.language_len = ev->lang_len;'
+# language: the planned query and the entity-by-entity reads in the source.
+plant list-query-read-in-the-source src/access/access.c testListplan \
+  'ListPlan.AGrantReadsTheSourceWhateverTheListsLanguage' \
+  '  if (ev->chain.n > 0) {
+    sq.languages = ev->chain.tags;' \
+  '  if (0) {
+    sq.languages = ev->chain.tags;'
 
-plant list-filter-read-in-grant-language src/access/access.c testListplan \
-  'ListPlan.AGrantReadsFieldsInEnglishWhateverTheListsLanguage' \
+plant list-filter-read-in-the-source src/access/access.c testListplan \
+  'ListPlan.AGrantReadsTheSourceWhateverTheListsLanguage' \
   "      field_name[local->filter_field_len] = '\\0';
-      rc = read_lang(catalog, ids[i], ev->list_lang, ev->list_lang_len, field_name," \
+      rc = read_resolved(catalog, ids[i], &ev->chain, field_name," \
   "      field_name[local->filter_field_len] = '\\0';
-      rc = read_lang(catalog, ids[i], ev->lang, ev->lang_len, field_name,"
+      rc = read_resolved(catalog, ids[i], NULL, field_name,"
 
-plant list-condition-read-in-grant-language src/access/access.c testListplan \
-  'ListPlan.AGrantReadsFieldsInEnglishWhateverTheListsLanguage' \
-  '      subject.lang = ev->list_lang;
-      subject.lang_len = ev->list_lang_len;
-      holds =' \
-  '      subject.lang = ev->lang;
-      subject.lang_len = ev->lang_len;
-      holds ='
+plant list-condition-read-in-the-source src/access/access.c testListplan \
+  'ListPlan.AGrantReadsTheSourceWhateverTheListsLanguage' \
+  '      subject.lang = ev->chain.asked;
+      subject.lang_len = ev->chain.asked_len;' \
+  '      subject.lang = NULL;
+      subject.lang_len = 0;'
 
 # The cap on a page removed.
 plant limit-cap-removed src/access/access.c testListplan \
@@ -206,5 +201,21 @@ plant draft-content-listed src/access/access.c testListplan \
   '  rc = gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_DRAFT, id,
       GDEFCORE_PUBLIC_ID_LEN, lang, lang_len, field, strlen(field), out_texts,
       out_lens, out_count);'
+
+# Fallback reads: the source stops the chain, and a resolved tree is never
+# saved back.
+plant_control testLanguage 'Fallback.*'
+
+plant source-does-not-stop-the-chain src/entity/store.c testLanguage \
+  'Fallback.TheSourceStopsTheChain' \
+  '    if (span_eq(chain[i].tag, chain[i].len, doc->source.p, doc->source.n)) {' \
+  '    if (0 && span_eq(chain[i].tag, chain[i].len, doc->source.p, doc->source.n)) {'
+
+plant resolved-tree-accepted-by-save src/entity/entity.c testLanguage \
+  'Fallback.AResolvedTreeIsNeverSaved' \
+  '  if (tree->resolved) {
+    static const char why[] =' \
+  '  if (0 && tree->resolved) {
+    static const char why[] ='
 
 plant_finish

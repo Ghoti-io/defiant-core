@@ -41,10 +41,10 @@ plant sort-unreadable-field src/access/access.c testOracle 'Oracle.Fields' \
 # Alias resolution: a hidden entity's alias resolves, so the path answers
 # differently from a path nobody owns.
 plant alias-resolves-unfiltered src/form/form.c testOracle 'Oracle.Entities' \
-  '    rc = gdefcore_access_read(catalog, request, target, target_len, lang, lang_len,
-        field, field_len, &texts, &lens, &n, NULL);' \
+  '    rc = gdefcore_access_read(catalog, request, target, target_len, NULL, 0,
+        field, field_len, &texts, &lens, &n, NULL, NULL);' \
   '    (void)request;
-    rc = gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, target, target_len, lang, lang_len,
+    rc = gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, target, target_len, "en", 2,
         field, field_len, &texts, &lens, &n);'
 
 # A list that shows rows the principal may not read: count and order differ.
@@ -110,7 +110,7 @@ plant revision-view-tells-a-hidden-field-from-a-missing-one src/access/access.c 
      * read, or one with no value in that revision: absent. */
     gdefcore_text_free(catalog, type_name);
     return revision_answer(out_status, GDEFCORE_REVISION_ABSENT, out_texts,
-        out_lens, out_count);' \
+        out_lens, out_count, out_languages);' \
   '    gdefcore_text_free(catalog, type_name);
     return GDEFCORE_ERR_INVALID;'
 

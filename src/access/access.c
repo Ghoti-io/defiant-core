@@ -41,6 +41,7 @@
 #include <ghoti.io/defiant-core/subject.h>
 
 #include "access_internal.h"
+#include "../entity/layers.h"
 #include "../condition/condition_internal.h"
 #include "../entity/entity_internal.h"
 #include "../language/language_internal.h"
@@ -3867,6 +3868,9 @@ typedef struct TreeFilter {
   GDEFCORE_Request * request;
   char (*personal)[GDEFCORE_FIELD_PATH_MAX + 1];
   size_t npersonal;
+  /* A walk that only looks for references leaves personal values out rather
+   * than open them. */
+  int omit_personal;
 } TreeFilter;
 
 /* The paths of the type's personal fields, at every depth, into @p f. */
@@ -4059,6 +4063,9 @@ static GDEFCORE_Result filter_tree(GDEFCORE_Catalog * catalog, TreeFilter * f,
         continue;
       }
       if (personal_path(f, path, pn)) {
+        if (f->omit_personal) {
+          continue;
+        }
         /* Allowed, so only now opened (AD-19, story S7): the plaintext, or
          * the erased marker, never the ciphertext. */
         const char * sub = NULL;
@@ -4122,9 +4129,12 @@ static GDEFCORE_Result filter_tree(GDEFCORE_Catalog * catalog, TreeFilter * f,
   return GDEFCORE_OK;
 }
 
-GDEFCORE_Result gdefcore_access_tree(GDEFCORE_Catalog * catalog,
+/* The tree of entity @p id as the principal may read it: read in the chain of
+ * the asked language, or, with @p layer, exactly what that stored language
+ * holds (layers.h). */
+static GDEFCORE_Result principal_tree(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * id, size_t id_len,
-    const char * lang, size_t lang_len, GDEFCORE_Tree ** out_tree) {
+    const char * lang, size_t lang_len, int layer, GDEFCORE_Tree ** out_tree) {
   char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
   char * type_name = NULL;
   size_t type_len = 0;
@@ -4153,9 +4163,11 @@ GDEFCORE_Result gdefcore_access_tree(GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = gdefcore_lang_read_chain(catalog, request, lang, lang_len, &chain);
-  if (rc != GDEFCORE_OK) {
-    return rc;
+  if (!layer) {
+    rc = gdefcore_lang_read_chain(catalog, request, lang, lang_len, &chain);
+    if (rc != GDEFCORE_OK) {
+      return rc;
+    }
   }
   rc = gdefcore_entity_type(catalog, canon, GDEFCORE_PUBLIC_ID_LEN, &type_name,
       &type_len);
@@ -4190,11 +4202,14 @@ GDEFCORE_Result gdefcore_access_tree(GDEFCORE_Catalog * catalog,
     visible = entity_visible(&ev, grants, ngrants, type_name, type_len, actor,
         actor_len, principal, principal_len);
   }
-  if (visible) {
+  if (!visible) {
+    rc = GDEFCORE_ERR_INVALID;
+  } else if (layer) {
+    rc = gdefcore_entity_tree(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, canon,
+        GDEFCORE_PUBLIC_ID_LEN, lang, lang_len, &full);
+  } else {
     rc = gdefcore_ent_resolved_tree(catalog, GDEFCORE_VIEW_PUBLISHED, 0, canon,
         GDEFCORE_PUBLIC_ID_LEN, &chain, &full);
-  } else {
-    rc = GDEFCORE_ERR_INVALID;
   }
   if (rc == GDEFCORE_OK) {
     filter = (TreeFilter *)gcu_allocator_calloc(alloc_default(), 1,
@@ -4216,6 +4231,7 @@ GDEFCORE_Result gdefcore_access_tree(GDEFCORE_Catalog * catalog,
     filter->principal = principal;
     filter->principal_len = principal_len;
     filter->request = request;
+    filter->omit_personal = layer;
     rc = personal_paths(catalog, type_name, type_len, filter);
     if (rc == GDEFCORE_OK) {
       rc = filter_tree(catalog, filter, full, out_tree);
@@ -4232,6 +4248,20 @@ GDEFCORE_Result gdefcore_access_tree(GDEFCORE_Catalog * catalog,
   gdefcore_text_free(catalog, type_name);
   gdefcore_text_free(catalog, actor);
   return rc;
+}
+
+GDEFCORE_Result gdefcore_access_tree(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * id, size_t id_len,
+    const char * lang, size_t lang_len, GDEFCORE_Tree ** out_tree) {
+  return principal_tree(catalog, request, id, id_len, lang, lang_len, 0,
+      out_tree);
+}
+
+GDEFCORE_Result gdefcore_access_layer_tree(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * id, size_t id_len,
+    const char * lang, size_t lang_len, GDEFCORE_Tree ** out_tree) {
+  return principal_tree(catalog, request, id, id_len, lang, lang_len, 1,
+      out_tree);
 }
 
 /* 1 when the type's field is personal (AD-19). A field the type lacks is not. */

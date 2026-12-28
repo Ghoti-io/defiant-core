@@ -109,6 +109,12 @@ export. A resolved tree cannot be saved, or every value it borrowed would
 become a translation. Grants and the columns a relation reads are decided on
 the source, so a decision is the same in every language.
 
+A download is the one read that looks past the chain: a file is given to a
+principal who may read a reference field naming it in **any** stored language,
+declared or not, and the upload sweep keeps a file for as long as one does
+(upload.h). Those reads are exact, one language at a time, so no fallback can
+hide a reference.
+
 ## The entity record
 
 An entity is a record plus append-only revisions (SPEC decisions 9-11, as
@@ -257,7 +263,8 @@ now (saved, and not cleared) and the predicate the caller hands it, and
 returns the public ids in the query's order, with the total. The predicate is
 of the port's form: typed field operands, the entity's facts (published,
 deleted, creator, the newest revision and its author) and EXISTS over
-another type. The query binds one language (the caller's, `en` by default).
+another type. The query takes a fallback order of languages; with none it reads
+each record's source.
 The fields a declaration indexes are indexed by the store, so an equality, an
 `in`, a range or a sort on one reads its answer and not the table.
 

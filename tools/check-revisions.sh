@@ -438,15 +438,17 @@ plant revision-view-skips-field-filter $ACC testActions \
 # Plant 33: a personal field is shown as it is stored.
 plant revision-view-shows-personal $ACC testActions \
   'Actions.RevisionViewNeverShowsAPersonalFieldAsStored' \
-  '  if (field_is_personal(catalog, type_name, type_len, field, field_len)) {' \
-  '  if (0 && field_is_personal(catalog, type_name, type_len, field, field_len)) {'
+  '    int personal = field_is_personal(catalog, type_name, type_len, field,
+        field_len);' \
+  '    int personal = 0 && field_is_personal(catalog, type_name, type_len, field,
+        field_len);'
 
 # Plant 34: a condition reads the draft, where the permission to view history
 # is asked of the entity as it is stored: its newest revision.
 plant condition-reads-draft src/condition/condition_eval.c testActions \
   'Actions.RevisionViewAsksTheCurrentStateNotTheViewedRevision' \
-  '  rc = gdefcore_entity_values(ctx->catalog, NULL, GDEFCORE_VIEW_CURRENT,' \
-  '  rc = gdefcore_entity_values(ctx->catalog, NULL, GDEFCORE_VIEW_DRAFT,'
+  '  rc = gdefcore_ent_values_resolved(ctx->catalog, GDEFCORE_VIEW_CURRENT,' \
+  '  rc = gdefcore_ent_values_resolved(ctx->catalog, GDEFCORE_VIEW_DRAFT,'
 
 # Scheduled publish (story S6c) ------------------------------------------------
 

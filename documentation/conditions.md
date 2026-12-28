@@ -79,7 +79,7 @@ Every operand is a set of texts.
 | `revision.creator` | the author of the newest revision (whoever wrote that revision), or none |
 | `principal` | the request principal's public id, or none (an anonymous request) |
 | `now` | the request clock in seconds since the epoch, as decimal text |
-| `field.f` | the field's values in the language of the call, each the canonical text of the field's logical type (entities.md), or the single empty text when the field has none |
+| `field.f` | the field's values as the language of the call shows them, or the record's source with no language, each the canonical text of the field's logical type (entities.md), or the single empty text when the field has none |
 | a constant | itself |
 
 `creator`, `revision.creator` and `principal` are *none*, not the empty text,
@@ -98,8 +98,10 @@ not implied by `read` and not needed in it. A grant on `update` over group a
 therefore holds for an unpublished group a entity, and its author can edit it
 before anyone can see it. An entity with no revision (nothing saved but a
 draft) or a cleared one has no fields: a field condition cannot hold on it. Values are read
-in the language of the call, with no fallback to another language, as the
-filter reads them. A many-valued field is all its values (at most 64).
+as the language of the call shows the record, falling back value by value to
+the record's source ([entities.md](entities.md), "Reading across languages"),
+as the filter reads them; with no language, and always for a grant, they are
+the source's. A many-valued field is all its values (at most 64).
 
 One function reads a value that is not stored. `gdefcore_condition_eval_with()`
 takes a few `GDEFCORE_Condition_Value`s (a field and its one text) and reads each
@@ -135,13 +137,13 @@ that is an operand with no text at all (`creator` of an entity with no creator,
   another type than text and reference. Errors are at the byte offset of the clause
   (no such relation, wrong number) or of the operand.
 - **Reading** is as the system. The evaluator and the list compiler read
-  `core.relation_row` through the port's query of its current rows (its rows
-  are kept in their own language, `en`, whatever the list's is; a grant
-  reads the entity's fields in `en` too, so a grant that compares a field with
-  a relation's text column decides the same in every language. A list's own
-  written `condition` that does the same reads the field in the list's
-  language and the column in `en`, which can differ: write such a condition for
-  a field that is not translated), only for a relation an
+  `core.relation_row` through the port's query of its current rows (a row's
+  columns are read in the row's source language, whatever the list's is; a
+  grant reads the entity's fields in the source too, so a grant that compares a
+  field with a relation's text column decides the same in every language. A
+  list's own written `condition` that does the same reads the field as the
+  list's language shows it and the column in its source, which can differ:
+  write such a condition for a field that is not translated), only for a relation an
   enabled module declares with this many columns and only its declared columns;
   there is no call that returns rows (relation.h). A relation that is not
   declared now (its module is disabled), or declared with another number of
@@ -154,7 +156,7 @@ that is an operand with no text at all (`creator` of an entity with no creator,
   the render key's `reads:` digest moves with the rows and a fragment that used
   the relation is invalid after a change.
 - **Compiled.** In a list, `related` is an EXISTS over
-  `core.relation_row`'s current rows, read in the rows' language, with the
+  `core.relation_row`'s current rows, read in the rows' source, with the
   entity being decided as the outer row. The compiled list equals the evaluated one (access.md).
 - **Explain and rating.** "there is a row of blog.group-editor listing the
   person and the group field". The matrix and the module's confirmation add
@@ -323,10 +325,9 @@ the same way. Everything the evaluator decides, it decides:
   not capture it (A6).
 - `creator` is the entity record's creator, `revision.creator` the newest
   revision's author; each is *none*, not the empty text, when absent. A field
-  is read from the entity's current tables in the call's language, as a typed
-  operand (as a read in
-  that language shows it, falling back as [entities.md](entities.md) says, for a
-  list; the source's value for a grant); a text or reference field with no value is the single empty text
+  is read from the entity's current tables as a typed operand (for a list, as a
+  read in its language shows it, falling back as [entities.md](entities.md)
+  says; for a grant, the source's value); a text or reference field with no value is the single empty text
   (the port's EMPTY_IF_NONE), and a reference is compared as text with texts
   and identifiers (AS_TEXT).
 - `state` is compared through the record's published flag: "published" when

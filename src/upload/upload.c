@@ -345,21 +345,24 @@ static int refs_add(struct Refs * r, const char * file, const char * referrer) {
   return 0;
 }
 
-#define PATHS_MAX 64
+struct Path {
+  int own; /* each language holds its own (layers.h) */
+  char p[GDEFCORE_FIELD_PATH_MAX + 1];
+  size_t len;
+};
 
 struct Paths {
   size_t n;
-  int own[PATHS_MAX]; /* each language holds its own (layers.h) */
-  char p[PATHS_MAX][GDEFCORE_FIELD_PATH_MAX + 1];
-  size_t len[PATHS_MAX];
+  size_t cap;
+  struct Path * v;
 };
 
 static int path_wanted(const struct Paths * ps, const char * path, size_t len,
     int own_only) {
   size_t i;
   for (i = 0; i < ps->n; i++) {
-    if (ps->len[i] == len && memcmp(ps->p[i], path, len) == 0) {
-      return !own_only || ps->own[i];
+    if (ps->v[i].len == len && memcmp(ps->v[i].p, path, len) == 0) {
+      return !own_only || ps->v[i].own;
     }
   }
   return 0;
@@ -377,7 +380,7 @@ static GDEFCORE_Result paths_of(GDEFCORE_Catalog * catalog, const char * type, s
   if (got != GDEFCORE_OK) {
     return got;
   }
-  for (i = 0; i < count && ps->n < PATHS_MAX; i++) {
+  for (i = 0; i < count; i++) {
     GDEFCORE_FieldInfo info;
     memset(&info, 0, sizeof info);
     info.size = sizeof info;
@@ -386,10 +389,19 @@ static GDEFCORE_Result paths_of(GDEFCORE_Catalog * catalog, const char * type, s
       return got == GDEFCORE_ERR_OOM ? got : GDEFCORE_ERR_INTERNAL;
     }
     if (info.type == GDEFSTOR_FIELD_REFERENCE && !info.personal) {
-      memcpy(ps->p[ps->n], info.path, info.path_len + 1);
-      ps->len[ps->n] = info.path_len;
+      if (ps->n == ps->cap) {
+        size_t cap = ps->cap == 0 ? 8 : ps->cap * 2;
+        struct Path * v = (struct Path *)realloc(ps->v, cap * sizeof *v);
+        if (v == NULL) {
+          return GDEFCORE_ERR_OOM;
+        }
+        ps->v = v;
+        ps->cap = cap;
+      }
+      memcpy(ps->v[ps->n].p, info.path, info.path_len + 1);
+      ps->v[ps->n].len = info.path_len;
       GDEFCORE_Result rc = gdefcore_ent_own_layer(catalog, type, type_len,
-          info.path, info.path_len, &ps->own[ps->n]);
+          info.path, info.path_len, &ps->v[ps->n].own);
       if (rc != GDEFCORE_OK) {
         return rc;
       }
@@ -519,7 +531,7 @@ static GDEFCORE_Result entity_refs(GDEFCORE_Catalog * catalog,
         memcmp(langs[l], source, source_len) != 0);
     got =
         request != NULL
-            ? gdefcore_access_tree(catalog, request, id,
+            ? gdefcore_access_layer_tree(catalog, request, id,
                   GDEFCORE_PUBLIC_ID_LEN, langs[l], llens[l], &tree)
             : gdefcore_entity_tree(catalog, NULL, view, id,
                   GDEFCORE_PUBLIC_ID_LEN, langs[l], llens[l], &tree);
@@ -562,37 +574,19 @@ static GDEFCORE_Result scan(GDEFCORE_Catalog * catalog, GDEFCORE_Request * reque
       return listed;
     }
     for (t = 0; t < ntypes; t++) {
-      struct Paths * ps;
+      struct Paths ps = {0, 0, NULL};
       char ** ids = NULL;
       size_t nids = 0;
       size_t e;
+      GDEFCORE_Result rr;
       if (nlens[t] == TYPE_LEN && memcmp(names[t], kType, TYPE_LEN) == 0) {
         continue;
       }
-      ps = (struct Paths *)malloc(sizeof *ps);
-      if (ps == NULL) {
-        gdefcore_values_free(catalog, names, nlens, ntypes);
-        return GDEFCORE_ERR_OOM;
+      rr = paths_of(catalog, names[t], nlens[t], &ps);
+      if (rr == GDEFCORE_OK && ps.n > 0) {
+        rr = gdefcore_entity_ids(catalog, names[t], nlens[t], &ids, &nids);
       }
-      GDEFCORE_Result looked = paths_of(catalog, names[t], nlens[t], ps);
-      if (looked != GDEFCORE_OK) {
-        free(ps);
-        gdefcore_values_free(catalog, names, nlens, ntypes);
-        return looked;
-      }
-      if (ps->n > 0) {
-        looked = gdefcore_entity_ids(catalog, names[t], nlens[t], &ids, &nids);
-      }
-      if (ps->n == 0 || looked != GDEFCORE_OK) {
-        free(ps);
-        if (looked != GDEFCORE_OK) {
-          gdefcore_values_free(catalog, names, nlens, ntypes);
-          return looked;
-        }
-        continue;
-      }
-      for (e = 0; e < nids; e++) {
-        GDEFCORE_Result rr = GDEFCORE_OK;
+      for (e = 0; e < nids && rr == GDEFCORE_OK; e++) {
         int pass;
         if (strlen(ids[e]) != GDEFCORE_PUBLIC_ID_LEN) {
           continue;
@@ -603,17 +597,15 @@ static GDEFCORE_Result scan(GDEFCORE_Catalog * catalog, GDEFCORE_Request * reque
              rr == GDEFCORE_OK; pass++) {
           rr = entity_refs(catalog, request,
               pass == 1 ? GDEFCORE_VIEW_DRAFT : GDEFCORE_VIEW_PUBLISHED,
-              ids[e], ps, out);
-        }
-        if (rr != GDEFCORE_OK) {
-          gdefcore_ids_free(catalog, ids, nids);
-          free(ps);
-          gdefcore_values_free(catalog, names, nlens, ntypes);
-          return rr;
+              ids[e], &ps, out);
         }
       }
       gdefcore_ids_free(catalog, ids, nids);
-      free(ps);
+      free(ps.v);
+      if (rr != GDEFCORE_OK) {
+        gdefcore_values_free(catalog, names, nlens, ntypes);
+        return rr;
+      }
     }
     gdefcore_values_free(catalog, names, nlens, ntypes);
   }

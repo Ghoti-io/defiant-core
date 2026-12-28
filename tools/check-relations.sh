@@ -152,21 +152,19 @@ plant relation-grant-rated-low $ACCESS testRelations \
   }
   if (has_field) {'
 
-# 13. A relation's rows are kept in English and read in English, whatever the
-# language a list is asked in: the evaluator and the compiled list each read
-# them in another language.
-plant relation-rows-read-in-another-language-evaluated $EVAL testRelations \
+# 13. A grant compares a record's source value with a relation's column,
+# whatever language a list is asked in: the evaluator and the compiled list
+# each decide it in the list's language.
+plant relation-grant-read-in-list-language-evaluated src/access/access.c testRelations \
   'Relations.AGrantThatComparesAFieldWithARelationColumnIgnoresTheListsLanguage' \
-  '      q.language = GDEFCORE_RELATION_LANG;
-      q.language_len = strlen(GDEFCORE_RELATION_LANG);' \
-  '      q.language = "fr";
-      q.language_len = 2;'
+  '  subject.lang = NULL;
+  subject.lang_len = 0;' \
+  '  subject.lang = ev->chain.n > 0 ? ev->chain.asked : NULL;
+  subject.lang_len = ev->chain.n > 0 ? ev->chain.asked_len : 0;'
 
-plant relation-rows-read-in-another-language-compiled $PLAN testRelations \
+plant relation-grant-read-in-list-language-compiled src/access/access.c testRelations \
   'Relations.AGrantThatComparesAFieldWithARelationColumnIgnoresTheListsLanguage' \
-  '  exists->exists_language = GDEFCORE_RELATION_LANG;
-  exists->exists_language_len = strlen(GDEFCORE_RELATION_LANG);' \
-  '  exists->exists_language = "fr";
-  exists->exists_language_len = 2;'
+  '  gdefcore_plan_read_source(plan, 1);' \
+  '  gdefcore_plan_read_source(plan, 0);'
 
 plant_finish
