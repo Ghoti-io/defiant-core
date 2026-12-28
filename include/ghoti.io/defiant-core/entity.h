@@ -1024,10 +1024,12 @@ GDEFCORE_API GDEFCORE_Result gdefcore_changeset_revert_to(
 /**
  * @brief Ordered relative paths and UTF-8 bytes, `defiant-changeset/1`.
  *
- * The format has no file for a group field or a group item (story S6d): a
- * changeset that defines a type with a group, or stages an entity that has
- * group items in any language, is ::GDEFCORE_ERR_UNSUPPORTED and nothing is
- * returned. Free the list with gdefcore_patch_free().
+ * A definition writes a file per field, named by the field's path
+ * (`lines.taxes.rate`), a group as a field of type `group`. The format has no
+ * file for a group item (story S6d): a changeset that stages an entity that
+ * has group items in any language is ::GDEFCORE_ERR_UNSUPPORTED and nothing is
+ * returned. A path too long for a patch path is ::GDEFCORE_ERR_LIMIT. Free
+ * the list with gdefcore_patch_free().
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_changeset_serialize(
     const GDEFCORE_Changeset * changeset, GDEFCORE_Patch ** out_files,

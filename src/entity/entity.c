@@ -769,10 +769,10 @@ static int decl_constrained(const GDEFCORE_Decl * decl) {
 /* A logical type's word in a patch's field line (text is the default and is
  * not written). */
 static const char * const kTypeWords[] = {NULL, "text", "integer", "decimal",
-    "float", "boolean", "date", "datetime", "reference"};
+    "float", "boolean", "date", "datetime", "reference", "group"};
 
 static const char * type_word(int type) {
-  return type > GDEFSTOR_FIELD_TEXT && type <= GDEFSTOR_FIELD_REFERENCE
+  return type > GDEFSTOR_FIELD_TEXT && type <= GDEFSTOR_FIELD_GROUP
              ? kTypeWords[type]
              : NULL;
 }
@@ -6481,15 +6481,11 @@ GDEFCORE_Result gdefcore_changeset_serialize(const GDEFCORE_Changeset * changese
     size_t bn = 0;
     int kn;
     {
-      /* The patch form has no file for a group or its items yet (story S6d
+      /* The patch form has no file for a group's items yet (story S6d
        * leaves it to the site-admin stories, with forms for groups): such a
-       * changeset is refused, never written without them. */
+       * changeset is refused, never written without them. A definition with
+       * groups is written: each field by its path, a group as type `group`. */
       size_t k;
-      for (k = 0; k < op->ndecls && op->kind == GDEFCORE_OP_DEFINE; k++) {
-        if (!gdefcore_ent_decl_flat(&op->decls[k])) {
-          rc = GDEFCORE_ERR_UNSUPPORTED;
-        }
-      }
       for (k = 0; k < op->staged.nlangs; k++) {
         if (gdefcore_tree_item_count(op->staged.langs[k].groups) > 1) {
           rc = GDEFCORE_ERR_UNSUPPORTED;
@@ -7268,6 +7264,120 @@ static GDEFCORE_Result stage_parsed_saves(GDEFCORE_Changeset * cs,
   return rc;
 }
 
+/* A patch's field path: names joined by `.`, no deeper than a type may be. */
+static GDEFCORE_Result field_path_check(const char * path, size_t n) {
+  size_t start = 0;
+  size_t parts = 0;
+  size_t i;
+  for (i = 0; i <= n; i++) {
+    if (i == n || path[i] == '.') {
+      if (!field_name_ok(path + start, i - start)) {
+        return GDEFCORE_ERR_CORRUPT;
+      }
+      parts += 1;
+      if (parts > GDEFSTOR_MODEL_MAX_DEPTH + 1) {
+        return GDEFCORE_ERR_LIMIT;
+      }
+      start = i + 1;
+    }
+  }
+  return GDEFCORE_OK;
+}
+
+/* The fields a patch's field files gave, each named by its path, with what
+ * they own. */
+static void patch_fields_free(const GDEFCORE_Allocator * alloc,
+    GDEFCORE_Field * fields, size_t count) {
+  size_t i;
+  for (i = 0; i < count; i++) {
+    gcu_allocator_free(alloc, (void *)fields[i].pattern);
+  }
+  gcu_allocator_free(alloc, fields);
+}
+
+/* The field tree of @p flat, in whatever order its paths came: each level's
+ * fields together, the root group's first. A field whose group has no line of
+ * its own is ::GDEFCORE_ERR_CORRUPT; what a group may be and hold is the
+ * definition's to check. The names of @p out are the fields' own. */
+static GDEFCORE_Result patch_fields_nest(const GDEFCORE_Allocator * alloc,
+    const GDEFCORE_Field * flat, size_t count, GDEFCORE_Field ** out,
+    size_t * out_roots) {
+  GDEFCORE_Field * tree;
+  size_t * up;
+  size_t * order;
+  size_t placed = 0;
+  size_t roots = 0;
+  size_t i;
+  size_t j;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  *out = NULL;
+  *out_roots = 0;
+  if (count == 0) {
+    return GDEFCORE_OK;
+  }
+  tree = (GDEFCORE_Field *)mem0(alloc, count * sizeof *tree);
+  up = (size_t *)mem(alloc, count * sizeof *up);
+  order = (size_t *)mem(alloc, count * sizeof *order);
+  if (tree == NULL || up == NULL || order == NULL) {
+    rc = GDEFCORE_ERR_OOM;
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < count; i++) {
+    size_t dot = flat[i].name_len;
+    while (dot > 0 && flat[i].name[dot - 1] != '.') {
+      dot -= 1;
+    }
+    up[i] = SIZE_MAX;
+    if (dot == 0) {
+      order[placed++] = i;
+      roots += 1;
+      continue;
+    }
+    for (j = 0; j < count; j++) {
+      if (flat[j].type == GDEFSTOR_FIELD_GROUP &&
+          span_eq(flat[j].name, flat[j].name_len, flat[i].name, dot - 1)) {
+        up[i] = j;
+        break;
+      }
+    }
+    if (up[i] == SIZE_MAX) {
+      rc = GDEFCORE_ERR_CORRUPT;
+    }
+  }
+  /* Breadth first, so that one group's fields are next to each other. */
+  for (i = 0; rc == GDEFCORE_OK && i < placed; i++) {
+    const GDEFCORE_Field * f = &flat[order[i]];
+    size_t dot = f->name_len;
+    size_t first = placed;
+    while (dot > 0 && f->name[dot - 1] != '.') {
+      dot -= 1;
+    }
+    tree[i] = *f;
+    tree[i].name = f->name + dot;
+    tree[i].name_len = f->name_len - dot;
+    if (f->type != GDEFSTOR_FIELD_GROUP) {
+      continue;
+    }
+    for (j = 0; j < count; j++) {
+      if (up[j] == order[i]) {
+        order[placed++] = j;
+      }
+    }
+    if (placed > first) {
+      tree[i].children = &tree[first];
+      tree[i].child_count = placed - first;
+    }
+  }
+  gcu_allocator_free(alloc, up);
+  gcu_allocator_free(alloc, order);
+  if (rc != GDEFCORE_OK) {
+    gcu_allocator_free(alloc, tree);
+    return rc;
+  }
+  *out = tree;
+  *out_roots = roots;
+  return GDEFCORE_OK;
+}
+
 GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
     const GDEFCORE_Patch * files, size_t count, const GDEFCORE_Limits * limits,
     GDEFCORE_Changeset ** out_changeset) {
@@ -7408,11 +7518,10 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
       const char * name = files[i].path + 5;
       size_t name_len = files[i].path_len - 10;
       int kind;
-      GDEFCORE_Field stack[64];
+      GDEFCORE_Field * flat = NULL;
       size_t nfields = 0;
-      size_t nsubjects = 0;
+      size_t fields_cap = 0;
       size_t f;
-      GDEFCORE_Op * op;
       if (!machine_ok(name, name_len)) {
         gdefcore_changeset_destroy(cs);
         return GDEFCORE_ERR_CORRUPT;
@@ -7459,10 +7568,25 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
           const uint8_t * pipe = NULL;
           size_t flag_len;
           GDEFCORE_Decl extra;
-          if (!field_name_ok(fname, flen) || nfields >= cap.max_fields ||
-              nfields >= 64) {
+          rc = field_path_check(fname, flen);
+          if (rc == GDEFCORE_OK && nfields >= cap.max_fields) {
+            rc = GDEFCORE_ERR_LIMIT;
+          }
+          if (rc == GDEFCORE_OK && nfields == fields_cap) {
+            size_t want = fields_cap == 0 ? 16 : fields_cap * 2;
+            GDEFCORE_Field * grown = (GDEFCORE_Field *)gcu_allocator_realloc(
+                catalog->alloc, flat, want * sizeof *grown);
+            if (grown == NULL) {
+              rc = GDEFCORE_ERR_OOM;
+            } else {
+              flat = grown;
+              fields_cap = want;
+            }
+          }
+          if (rc != GDEFCORE_OK) {
+            patch_fields_free(catalog->alloc, flat, nfields);
             gdefcore_changeset_destroy(cs);
-            return GDEFCORE_ERR_CORRUPT;
+            return rc;
           }
           memset(&extra, 0, sizeof extra);
           pipe = memchr(body, '|', body_len);
@@ -7472,6 +7596,7 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
                 (const char *)pipe + 1, body_len - flag_len - 1, &extra);
             if (crc != GDEFCORE_OK) {
               text_clear(catalog->alloc, &extra.pattern);
+              patch_fields_free(catalog->alloc, flat, nfields);
               gdefcore_changeset_destroy(cs);
               return crc;
             }
@@ -7497,6 +7622,8 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
                 }
                 body_len = sp - 1;
                 if (!strip_word(body, &body_len, "decimal")) {
+                  text_clear(catalog->alloc, &extra.pattern);
+                  patch_fields_free(catalog->alloc, flat, nfields);
                   gdefcore_changeset_destroy(cs);
                   return GDEFCORE_ERR_CORRUPT;
                 }
@@ -7504,7 +7631,7 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
                 fscale = scale;
               }
             }
-            for (t = GDEFSTOR_FIELD_INTEGER; ftype == 0 && t <= GDEFSTOR_FIELD_REFERENCE;
+            for (t = GDEFSTOR_FIELD_INTEGER; ftype == 0 && t <= GDEFSTOR_FIELD_GROUP;
                  t++) {
               if (t != GDEFSTOR_FIELD_DECIMAL && strip_word(body, &body_len, kTypeWords[t])) {
                 ftype = (int)t;
@@ -7523,13 +7650,9 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
             if (at > 0 && body_len - at > 9 &&
                 memcmp(body + at, "personal:", 9) == 0) {
               if (!field_name_ok((const char *)body + at + 9,
-                      body_len - at - 9) ||
-                  nsubjects >= 64) {
-                size_t z;
+                      body_len - at - 9)) {
                 text_clear(catalog->alloc, &extra.pattern);
-                for (z = 0; z < nfields; z++) {
-                  gcu_allocator_free(catalog->alloc, (void *)stack[z].pattern);
-                }
+                patch_fields_free(catalog->alloc, flat, nfields);
                 gdefcore_changeset_destroy(cs);
                 return GDEFCORE_ERR_CORRUPT;
               }
@@ -7550,53 +7673,53 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
                          13)) {
             many = 1;
           } else {
-            size_t z;
             text_clear(catalog->alloc, &extra.pattern);
-            for (z = 0; z < nfields; z++) {
-              gcu_allocator_free(catalog->alloc, (void *)stack[z].pattern);
-            }
+            patch_fields_free(catalog->alloc, flat, nfields);
             gdefcore_changeset_destroy(cs);
             return GDEFCORE_ERR_CORRUPT;
           }
-          memset(&stack[nfields], 0, sizeof stack[nfields]);
-          stack[nfields].size = sizeof stack[nfields];
-          stack[nfields].name = fname;
-          stack[nfields].name_len = flen;
-          stack[nfields].required = required;
-          stack[nfields].many = many;
-          stack[nfields].personal = personal;
-          stack[nfields].min_len = extra.min_len;
-          stack[nfields].max_len = extra.max_len;
-          stack[nfields].has_range = extra.has_range;
-          stack[nfields].range_min = extra.range_min;
-          stack[nfields].range_max = extra.range_max;
-          stack[nfields].pattern = extra.pattern.p;
-          stack[nfields].pattern_len = extra.pattern.n;
-          stack[nfields].type = ftype;
-          stack[nfields].scale = fscale;
-          stack[nfields].indexed = indexed;
-          stack[nfields].translatable = translatable;
-          stack[nfields].per_language = per_language;
+          memset(&flat[nfields], 0, sizeof flat[nfields]);
+          flat[nfields].size = sizeof flat[nfields];
+          flat[nfields].name = fname;
+          flat[nfields].name_len = flen;
+          flat[nfields].required = required;
+          flat[nfields].many = many;
+          flat[nfields].personal = personal;
+          flat[nfields].min_len = extra.min_len;
+          flat[nfields].max_len = extra.max_len;
+          flat[nfields].has_range = extra.has_range;
+          flat[nfields].range_min = extra.range_min;
+          flat[nfields].range_max = extra.range_max;
+          flat[nfields].pattern = extra.pattern.p;
+          flat[nfields].pattern_len = extra.pattern.n;
+          flat[nfields].type = ftype;
+          flat[nfields].scale = fscale;
+          flat[nfields].indexed = indexed;
+          flat[nfields].translatable = translatable;
+          flat[nfields].per_language = per_language;
           if (subject_at != NULL) {
             /* Borrowed from the patch file, which outlives the define. */
-            stack[nfields].subject = subject_at;
-            stack[nfields].subject_len = subject_len;
-            nsubjects += 1;
+            flat[nfields].subject = subject_at;
+            flat[nfields].subject_len = subject_len;
           }
           nfields += 1;
         }
       }
-      rc = gdefcore_changeset_define(cs, name, name_len, kind, stack, nfields);
-      for (f = 0; f < nfields; f++) {
-        gcu_allocator_free(catalog->alloc, (void *)stack[f].pattern);
-        stack[f].pattern = NULL;
+      {
+        GDEFCORE_Field * tree = NULL;
+        size_t roots = 0;
+        rc = patch_fields_nest(catalog->alloc, flat, nfields, &tree, &roots);
+        if (rc == GDEFCORE_OK) {
+          rc = gdefcore_changeset_define(cs, name, name_len, kind, tree,
+              roots);
+        }
+        gcu_allocator_free(catalog->alloc, tree);
       }
+      patch_fields_free(catalog->alloc, flat, nfields);
       if (rc != GDEFCORE_OK) {
         gdefcore_changeset_destroy(cs);
         return rc;
       }
-      op = find_op_machine(cs, name, name_len);
-      (void)op;
     }
   }
   for (i = 0; i < count; i++) {

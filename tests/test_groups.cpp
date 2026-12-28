@@ -779,6 +779,125 @@ TEST(GroupsDeclare, AGroupOrAFieldInOneThatIsWrongIsRefused) {
   }
 }
 
+/* ---- the declaration through a changeset patch -------------------------- */
+
+typedef std::vector<std::pair<std::string, std::string>> PatchText;
+
+PatchText Serialized(GDEFCORE_Catalog * cat, const GDEFCORE_Changeset * cs) {
+  GDEFCORE_Patch * files = NULL;
+  size_t count = 0;
+  PatchText out;
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_serialize(cs, &files, &count));
+  for (size_t i = 0; i < count; i++) {
+    out.push_back(std::make_pair(std::string(files[i].path, files[i].path_len),
+        std::string(reinterpret_cast<const char *>(files[i].bytes),
+            files[i].len)));
+  }
+  gdefcore_patch_free(cat, files, count);
+  return out;
+}
+
+/* Parse @p text; the changeset is the caller's when the result is OK. */
+GDEFCORE_Result Parsed(GDEFCORE_Catalog * cat, const PatchText & text,
+    GDEFCORE_Changeset ** out) {
+  std::vector<GDEFCORE_Patch> files(text.size());
+  *out = NULL;
+  for (size_t i = 0; i < text.size(); i++) {
+    memset(&files[i], 0, sizeof files[i]);
+    files[i].size = sizeof files[i];
+    files[i].path = const_cast<char *>(text[i].first.data());
+    files[i].path_len = text[i].first.size();
+    files[i].bytes = reinterpret_cast<uint8_t *>(
+        const_cast<char *>(text[i].second.data()));
+    files[i].len = text[i].second.size();
+  }
+  return gdefcore_changeset_parse(cat, files.data(), files.size(), NULL, out);
+}
+
+TEST(GroupsPatch, ADefinitionWithGroupsIsTheSameAfterSerializeAndParse) {
+  Site s(kMemory);
+  const int T = GDEFSTOR_FIELD_TEXT;
+  Def who = F("who", GDEFSTOR_FIELD_REFERENCE);
+  Def note = F("note", T);
+  note.personal = 1;
+  note.subject = "who";
+  Def list = Many(F("words", T));
+  Def lines = G("lines",
+      {Required(Len(F("sku", T), 1, 8)), who, note,
+          G("taxes", {Indexed(F("name", T)), F("rate",
+                         GDEFSTOR_FIELD_DECIMAL, 4)})});
+  Fields f;
+  std::vector<Def> defs = {F("number", T), list, lines,
+      G("group", {F("kind", T)})};
+  const GDEFCORE_Field * made = f.Make(defs);
+  std::vector<GDEFCORE_Field> fields(made, made + defs.size());
+  fields[1].per_language = 1;
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_prepare(s.catalog, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_define(cs, "site.nest", 9, GDEFCORE_TYPE_CONTENT,
+          fields.data(), fields.size()));
+  PatchText text = Serialized(s.catalog, cs);
+  gdefcore_changeset_destroy(cs);
+  bool group_line = false;
+  for (const auto & file : text) {
+    group_line = group_line || (file.first == "type/site.nest/field/lines.taxes"
+                                   && file.second == "optional many group");
+  }
+  EXPECT_TRUE(group_line);
+  /* Whatever order the files come in. */
+  PatchText shuffled(text.rbegin(), text.rend());
+  GDEFCORE_Changeset * parsed = NULL;
+  ASSERT_EQ(GDEFCORE_OK, Parsed(s.catalog, shuffled, &parsed));
+  EXPECT_EQ(text, Serialized(s.catalog, parsed));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(parsed, "site.nest", 9));
+  gdefcore_changeset_destroy(parsed);
+  size_t all = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_type_tree_field_count(s.catalog, "site.nest", 9, &all));
+  EXPECT_EQ(11u, all);
+}
+
+TEST(GroupsPatch, AFieldPathThatIsNotOneIsRefused) {
+  Site s(kMemory);
+  GDEFCORE_Changeset * cs = NULL;
+  const PatchText head = {{"format", "defiant-changeset/1"}, {"epoch", "0"},
+      {"type/site.p/kind", "content"}};
+  auto with = [&](std::initializer_list<std::pair<std::string, std::string>>
+                      lines) {
+    PatchText t = head;
+    for (const auto & line : lines) {
+      t.push_back(std::make_pair("type/site.p/field/" + line.first,
+          line.second));
+    }
+    GDEFCORE_Result rc = Parsed(s.catalog, t, &cs);
+    EXPECT_EQ(rc == GDEFCORE_OK, cs != NULL);
+    gdefcore_changeset_destroy(cs);
+    return rc;
+  };
+  EXPECT_EQ(GDEFCORE_OK, with({{"g", "optional many group"},
+                             {"g.x", "optional one"}}));
+  EXPECT_EQ(GDEFCORE_ERR_CORRUPT, with({{"g.x", "optional one"}}))
+      << "a child without its group line";
+  EXPECT_EQ(GDEFCORE_ERR_CORRUPT,
+      with({{"g", "optional one"}, {"g.x", "optional one"}}))
+      << "a child of a field that is not a group";
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, with({{"g", "optional many group"}}))
+      << "an empty group";
+  EXPECT_EQ(GDEFCORE_ERR_CORRUPT,
+      with({{"g", "optional many group"}, {"g..x", "optional one"}}));
+  EXPECT_EQ(GDEFCORE_ERR_CORRUPT,
+      with({{"g", "optional many group"}, {"g.x-y", "optional one"}}));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      with({{"g", "optional many group indexed"}, {"g.x", "optional one"}}));
+  std::string deep = "a";
+  for (int i = 0; i < GDEFSTOR_MODEL_MAX_DEPTH + 1; i++) {
+    deep += ".a";
+  }
+  EXPECT_EQ(GDEFCORE_ERR_LIMIT, with({{deep, "optional one"}}));
+}
+
 /* ---- the purchase order through core ------------------------------------ */
 
 /* Every test of the purchase order runs on the memory backend and on SQLite,

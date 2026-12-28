@@ -346,7 +346,15 @@ value is sealed for its field's path (`gdefcore_subject_seal(...,
 its plaintext comparison, the read path, the export and the re-index, opens it
 under that path.
 
-**Not yet:** the patch form (`defiant-changeset/1`) has no file for a group or
-its items, so `gdefcore_changeset_serialize()` refuses a changeset that
-defines a type with groups or stages group items (`GDEFCORE_ERR_UNSUPPORTED`),
-and forms for groups are the site-admin stories'.
+**In a changeset patch** a definition writes one file per field, named by the
+field's path (`type/site.order/field/lines.taxes.rate`), and a group is a field
+line whose type is `group` (`optional many group`). The parser builds the tree
+from the paths, in whatever order the files come; a field whose group has no
+line of its own is `GDEFCORE_ERR_CORRUPT`, and a group with no field is
+refused. The limits are the definition's own: the number of fields at every
+depth, the depth, and the patch limits on a path's length.
+
+**Not yet:** the patch form (`defiant-changeset/1`) has no file for a group's
+items, so `gdefcore_changeset_serialize()` refuses a changeset that stages
+group items (`GDEFCORE_ERR_UNSUPPORTED`), and forms for groups are the
+site-admin stories'.
