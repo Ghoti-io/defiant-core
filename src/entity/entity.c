@@ -2476,7 +2476,7 @@ static GDEFCORE_Result translation_check(GDEFCORE_Changeset * changeset,
   const GDEFCORE_Doc * stored;
   GDEFCORE_Text source;
   const GDEFCORE_Lang * s;
-  GDEFCORE_Text path;
+  GDEFCORE_Text path = {0};
   int is_new = 0;
   GDEFCORE_Result rc = GDEFCORE_OK;
   memset(&now, 0, sizeof now);
@@ -2518,9 +2518,12 @@ static GDEFCORE_Result translation_check(GDEFCORE_Changeset * changeset,
   return rc;
 }
 
+/* @p ids, when not NULL, holds for each value the item id of each of its
+ * texts, or NULL: a parsed patch names the items a list's values are. */
 static GDEFCORE_Result stage_values(GDEFCORE_Changeset * changeset,
     const char * id, size_t id_len, const char * lang, size_t lang_len,
-    const GDEFCORE_Value * values, size_t value_count, int draft) {
+    const GDEFCORE_Value * values, size_t value_count,
+    const uint64_t * const * ids, int draft) {
   char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
   GDEFCORE_Catalog * cat;
   GDEFCORE_Op * op;
@@ -2603,6 +2606,17 @@ static GDEFCORE_Result stage_values(GDEFCORE_Changeset * changeset,
       rc = doc_set_field(cat->alloc, &tentative, &cat->limits, lang, lang_len,
           values[i].field, values[i].field_len, texts, lens, values[i].count);
     }
+    if (rc == GDEFCORE_OK && ids != NULL && ids[i] != NULL) {
+      GDEFCORE_Vals * slot = doc_field(&tentative, lang, lang_len,
+          values[i].field, values[i].field_len);
+      slot->ids = (uint64_t *)mem0(cat->alloc,
+          (values[i].count == 0 ? 1 : values[i].count) * sizeof *slot->ids);
+      if (slot->ids == NULL) {
+        rc = GDEFCORE_ERR_OOM;
+      } else if (values[i].count > 0) {
+        memcpy(slot->ids, ids[i], values[i].count * sizeof *slot->ids);
+      }
+    }
     for (v = 0; canonical != NULL && v < values[i].count; v++) {
       text_clear(cat->alloc, &canonical[v]);
     }
@@ -2636,14 +2650,14 @@ GDEFCORE_Result gdefcore_entity_save(GDEFCORE_Changeset * changeset,
     const char * id, size_t id_len, const char * lang, size_t lang_len,
     const GDEFCORE_Value * values, size_t value_count) {
   return stage_values(changeset, id, id_len, lang, lang_len, values,
-      value_count, 0);
+      value_count, NULL, 0);
 }
 
 GDEFCORE_Result gdefcore_entity_save_draft(GDEFCORE_Changeset * changeset,
     const char * id, size_t id_len, const char * lang, size_t lang_len,
     const GDEFCORE_Value * values, size_t value_count) {
   return stage_values(changeset, id, id_len, lang, lang_len, values,
-      value_count, 1);
+      value_count, NULL, 1);
 }
 
 /* The doc @p view reads of an entity: gdefcore_entity_values() and
@@ -6059,6 +6073,85 @@ static GDEFCORE_Result subject_file(const GDEFCORE_Changeset * cs,
       GDEFCORE_PUBLIC_ID_LEN);
 }
 
+/* One file of an entity's, its path `entity/<id>/<kind>[/<lang>/<field>]`. */
+static GDEFCORE_Result layer_file(const GDEFCORE_Changeset * cs,
+    const GDEFCORE_Op * op, const char * kind, const GDEFCORE_Text * lang,
+    const char * field, size_t field_len, const size_t * index,
+    const char * body, size_t body_len, GDEFCORE_Patch ** files,
+    size_t * count) {
+  char path[512];
+  int kn;
+  if (lang == NULL) {
+    kn = snprintf(path, sizeof path, "entity/%.*s/%s", (int)op->id.n, op->id.p,
+        kind);
+  } else if (index == NULL) {
+    kn = snprintf(path, sizeof path, "entity/%.*s/%s/%.*s/%.*s",
+        (int)op->id.n, op->id.p, kind, (int)lang->n, lang->p, (int)field_len,
+        field);
+  } else {
+    kn = snprintf(path, sizeof path, "entity/%.*s/%s/%.*s/%.*s/%zu",
+        (int)op->id.n, op->id.p, kind, (int)lang->n, lang->p, (int)field_len,
+        field, *index);
+  }
+  if (kn <= 0 || (size_t)kn >= sizeof path) {
+    return GDEFCORE_ERR_LIMIT;
+  }
+  return patch_add(cs->catalog->alloc, files, count, path, body, body_len);
+}
+
+/* What the values' own files do not say of an entity's languages: which one a
+ * new record's source is, the item each value of a translatable or
+ * per-language list is, and a per-language list that is empty. */
+static GDEFCORE_Result layer_files(const GDEFCORE_Changeset * cs,
+    const GDEFCORE_Op * op, GDEFCORE_Patch ** files, size_t * count) {
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  size_t li;
+  size_t fi;
+  size_t vi;
+  if (op->base_seq == 0 && op->staged.source.n > 0 && op->staged.nlangs > 1) {
+    rc = layer_file(cs, op, "source", NULL, NULL, 0, NULL, op->staged.source.p,
+        op->staged.source.n, files, count);
+  }
+  for (li = 0; rc == GDEFCORE_OK && li < op->staged.nlangs; li++) {
+    const GDEFCORE_Lang * l = &op->staged.langs[li];
+    for (fi = 0; rc == GDEFCORE_OK && fi < l->nfields; fi++) {
+      const GDEFCORE_Vals * f = &l->fields[fi];
+      const GDEFCORE_Decl * d = decl_named(op->decls, op->ndecls, f->name.p,
+          f->name.n);
+      if (d == NULL) {
+        continue;
+      }
+      if (d->per_language && f->nvals == 0) {
+        rc = layer_file(cs, op, "empty", &l->lang, f->name.p, f->name.n, NULL,
+            "", 0, files, count);
+      }
+      for (vi = 0; rc == GDEFCORE_OK && f->ids != NULL &&
+                   (d->translatable || d->per_language) && vi < f->nvals;
+           vi++) {
+        char id[32];
+        size_t idn = 0;
+        if (!u64_put(f->ids[vi], id, sizeof id, &idn)) {
+          return GDEFCORE_ERR_LIMIT;
+        }
+        rc = layer_file(cs, op, "item", &l->lang, f->name.p, f->name.n, &vi,
+            id, idn, files, count);
+      }
+    }
+    /* A per-language group with a list and no item: the root's is the only
+     * one, a changeset with group items being refused. */
+    for (fi = 0; rc == GDEFCORE_OK && l->groups != NULL &&
+                 fi < l->groups->nlists;
+         fi++) {
+      const GDEFCORE_TreeLocked * m = &l->groups->lists[fi];
+      if (m->item == 0) {
+        rc = layer_file(cs, op, "empty", &l->lang, m->field, m->field_len,
+            NULL, "", 0, files, count);
+      }
+    }
+  }
+  return rc;
+}
+
 GDEFCORE_Result gdefcore_changeset_serialize(const GDEFCORE_Changeset * changeset,
     GDEFCORE_Patch ** out_files, size_t * out_count) {
   const GDEFCORE_Allocator * alloc;
@@ -6293,6 +6386,9 @@ GDEFCORE_Result gdefcore_changeset_serialize(const GDEFCORE_Changeset * changese
       rc = patch_add(alloc, &files, &count, path, word, word_n);
       size_t fi;
       size_t vi;
+      if (rc == GDEFCORE_OK) {
+        rc = layer_files(changeset, op, &files, &count);
+      }
       for (li = 0; rc == GDEFCORE_OK && li < op->staged.nlangs; li++) {
         for (fi = 0; rc == GDEFCORE_OK && fi < op->staged.langs[li].nfields;
              fi++) {
@@ -6454,19 +6550,257 @@ static int lang_tail(const char * tail, size_t tail_len, const char ** lang,
   return *field_len > 0 && *index_len > 0 && *lang_len > 0;
 }
 
+/* The language a patch path of an entity names: `/lang/<lang>/<field>/<n>`
+ * or `/empty/<lang>/<field>`. Returns 0 for any other path. */
+static int patch_lang(const char * tail, size_t tail_len, const char ** lang,
+    size_t * lang_len, const char ** field, size_t * field_len) {
+  const char * slash;
+  if (tail_len > 7 && memcmp(tail, "/empty/", 7) == 0) {
+    slash = span_chr(tail + 7, tail_len - 7, '/');
+    if (slash == NULL || slash == tail + 7 || slash + 1 == tail + tail_len) {
+      return 0;
+    }
+    *lang = tail + 7;
+    *lang_len = (size_t)(slash - (tail + 7));
+    *field = slash + 1;
+    *field_len = (size_t)((tail + tail_len) - (slash + 1));
+    return 1;
+  }
+  {
+    const char * index;
+    size_t index_len;
+    return lang_tail(tail, tail_len, lang, lang_len, field, field_len, &index,
+        &index_len);
+  }
+}
+
+/* Whether @p file says a list of entity @p canon is empty, and which. */
+static int empty_file(const GDEFCORE_Patch * file, const char * canon,
+    const char ** lang, size_t * lang_len, const char ** field,
+    size_t * field_len) {
+  char got[GDEFCORE_PUBLIC_ID_LEN + 1];
+  const char * tail;
+  size_t tail_len;
+  return entity_canon(file->path, file->path_len, got, &tail, &tail_len) &&
+         memcmp(got, canon, GDEFCORE_PUBLIC_ID_LEN) == 0 && tail_len > 7 &&
+         memcmp(tail, "/empty/", 7) == 0 &&
+         patch_lang(tail, tail_len, lang, lang_len, field, field_len);
+}
+
+/* The values one language of a patch gives an entity. */
+typedef struct Bunch {
+  const char * name;
+  size_t name_len;
+  const char * texts[32];
+  size_t lens[32];
+  uint64_t ids[32];
+  int has_ids;
+  size_t nvals;
+} Bunch;
+
+/* Stage language @p lang of the entity @p canon from the patch. */
+static GDEFCORE_Result stage_parsed_lang(GDEFCORE_Changeset * cs,
+    const GDEFCORE_Patch * files, size_t count, const char * canon,
+    const GDEFCORE_Limits * cap, const char * lang, size_t lang_len) {
+  GDEFCORE_Catalog * cat = cs->catalog;
+  Bunch * bunch;
+  GDEFCORE_Value values[64];
+  const uint64_t * ids[64];
+  size_t nb = 0;
+  size_t g;
+  Staging st;
+  int loaded = 0;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  bunch = (Bunch *)mem0(cat->alloc, 64 * sizeof *bunch);
+  if (bunch == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  for (g = 0; rc == GDEFCORE_OK && g < count; g++) {
+    char other_id[GDEFCORE_PUBLIC_ID_LEN + 1];
+    const char * tail;
+    size_t tail_len;
+    const char * other_lang;
+    size_t other_lang_len;
+    const char * field;
+    size_t field_len;
+    const char * index;
+    size_t index_len;
+    uint64_t n = 0;
+    size_t slot;
+    if (!entity_canon(files[g].path, files[g].path_len, other_id, &tail,
+            &tail_len) ||
+        memcmp(other_id, canon, GDEFCORE_PUBLIC_ID_LEN) != 0 ||
+        !lang_tail(tail, tail_len, &other_lang, &other_lang_len, &field,
+            &field_len, &index, &index_len) ||
+        other_lang_len != lang_len ||
+        memcmp(other_lang, lang, lang_len) != 0) {
+      continue;
+    }
+    for (slot = 0; slot < nb; slot++) {
+      if (bunch[slot].name_len == field_len &&
+          memcmp(bunch[slot].name, field, field_len) == 0) {
+        break;
+      }
+    }
+    if (slot == nb) {
+      if (nb >= 64 || nb >= cap->max_fields) {
+        rc = GDEFCORE_ERR_LIMIT;
+        break;
+      }
+      bunch[nb].name = field;
+      bunch[nb].name_len = field_len;
+      nb += 1;
+    }
+    if (!u64_get(index, index_len, &n) || n >= 32 || n >= cap->max_values ||
+        bunch[slot].texts[n] != NULL) {
+      rc = GDEFCORE_ERR_CORRUPT;
+      break;
+    }
+    bunch[slot].texts[n] = (const char *)files[g].bytes;
+    bunch[slot].lens[n] = files[g].len;
+    if (n + 1 > bunch[slot].nvals) {
+      bunch[slot].nvals = (size_t)n + 1;
+    }
+    {
+      char item[512];
+      int kn = snprintf(item, sizeof item, "/item/%.*s/%.*s/%.*s",
+          (int)lang_len, lang, (int)field_len, field, (int)index_len, index);
+      const GDEFCORE_Patch * named =
+          kn <= 0 || (size_t)kn >= sizeof item
+              ? NULL
+              : find_entity_tail(files, count, canon, item, (size_t)kn);
+      if (named != NULL) {
+        if (!u64_get((const char *)named->bytes, named->len,
+                &bunch[slot].ids[n])) {
+          rc = GDEFCORE_ERR_CORRUPT;
+        }
+        bunch[slot].has_ids = 1;
+      }
+    }
+  }
+  /* A per-language list that is empty is a flat value of no texts, or, a
+   * group's, a list set on the language once its values are staged. */
+  if (rc == GDEFCORE_OK) {
+    rc = staging_load(cat, canon, &st);
+    loaded = rc == GDEFCORE_OK;
+  }
+  for (g = 0; rc == GDEFCORE_OK && g < count; g++) {
+    const GDEFCORE_Decl * d;
+    const char * other_lang;
+    size_t other_lang_len;
+    const char * field;
+    size_t field_len;
+    size_t slot;
+    if (!empty_file(&files[g], canon, &other_lang, &other_lang_len, &field,
+            &field_len) ||
+        !span_eq(other_lang, other_lang_len, lang, lang_len)) {
+      continue;
+    }
+    d = gdefcore_ent_decl_at(st.decls, st.ndecls, field, field_len);
+    if (d == NULL || !d->per_language) {
+      rc = GDEFCORE_ERR_CORRUPT;
+      break;
+    }
+    if (d->type == GDEFSTOR_FIELD_GROUP) {
+      continue;
+    }
+    for (slot = 0; slot < nb; slot++) {
+      if (bunch[slot].name_len == field_len &&
+          memcmp(bunch[slot].name, field, field_len) == 0) {
+        break;
+      }
+    }
+    if (slot < nb) {
+      rc = GDEFCORE_ERR_CORRUPT;
+    } else if (nb >= 64 || nb >= cap->max_fields) {
+      rc = GDEFCORE_ERR_LIMIT;
+    } else {
+      bunch[nb].name = field;
+      bunch[nb].name_len = field_len;
+      nb += 1;
+    }
+  }
+  for (g = 0; rc == GDEFCORE_OK && g < nb; g++) {
+    size_t v;
+    for (v = 0; v < bunch[g].nvals; v++) {
+      if (bunch[g].texts[v] == NULL) {
+        rc = GDEFCORE_ERR_CORRUPT;
+        break;
+      }
+    }
+    memset(&values[g], 0, sizeof values[g]);
+    values[g].size = sizeof values[g];
+    values[g].field = bunch[g].name;
+    values[g].field_len = bunch[g].name_len;
+    values[g].texts = (const char * const *)bunch[g].texts;
+    values[g].text_lens = bunch[g].lens;
+    values[g].count = bunch[g].nvals;
+    ids[g] = bunch[g].has_ids ? bunch[g].ids : NULL;
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = stage_values(cs, canon, GDEFCORE_PUBLIC_ID_LEN, lang, lang_len,
+        values, nb, ids, 0);
+  }
+  /* The language is staged, also when the patch gives it no value. */
+  if (rc == GDEFCORE_OK) {
+    GDEFCORE_Op * op = find_op_id(cs, canon, GDEFCORE_PUBLIC_ID_LEN);
+    GDEFCORE_Lang * l = NULL;
+    size_t i;
+    for (i = 0; op != NULL && i < op->staged.nlangs; i++) {
+      if (span_eq(op->staged.langs[i].lang.p, op->staged.langs[i].lang.n, lang,
+              lang_len)) {
+        l = &op->staged.langs[i];
+      }
+    }
+    if (op == NULL) {
+      rc = GDEFCORE_ERR_INTERNAL;
+    } else if (l == NULL) {
+      l = doc_lang_reset(cat, &op->staged, lang, lang_len);
+      rc = l == NULL ? GDEFCORE_ERR_OOM : GDEFCORE_OK;
+    }
+    for (g = 0; rc == GDEFCORE_OK && g < count; g++) {
+      const GDEFCORE_Decl * d;
+      const char * other_lang;
+      size_t other_lang_len;
+      const char * field;
+      size_t field_len;
+      if (!empty_file(&files[g], canon, &other_lang, &other_lang_len, &field,
+              &field_len) ||
+          !span_eq(other_lang, other_lang_len, lang, lang_len)) {
+        continue;
+      }
+      d = gdefcore_ent_decl_at(st.decls, st.ndecls, field, field_len);
+      if (d == NULL || d->type != GDEFSTOR_FIELD_GROUP) {
+        continue;
+      }
+      if (l->groups == NULL) {
+        rc = gdefcore_ent_tree_new(cat->alloc, &l->groups);
+      }
+      if (rc == GDEFCORE_OK) {
+        rc = gdefcore_tree_set_list(l->groups, 0, field, field_len);
+      }
+    }
+  }
+  if (loaded) {
+    staging_free(cat, &st);
+  }
+  gcu_allocator_free(cat->alloc, bunch);
+  return rc;
+}
+
 static GDEFCORE_Result stage_parsed_saves(GDEFCORE_Changeset * cs,
     const GDEFCORE_Patch * files, size_t count, const char * canon,
     const GDEFCORE_Limits * cap) {
-  struct {
-    const char * name;
-    size_t name_len;
-    const char * texts[32];
-    size_t lens[32];
-    size_t nvals;
-  } bunch[64];
-  GDEFCORE_Value values[64];
+  const GDEFCORE_Patch * source =
+      find_entity_tail(files, count, canon, "/source", 7);
+  GDEFCORE_Result rc = GDEFCORE_OK;
   size_t f;
-  for (f = 0; f < count; f++) {
+  /* The source's first: a new record's source is the first language staged. */
+  if (source != NULL) {
+    rc = stage_parsed_lang(cs, files, count, canon, cap,
+        (const char *)source->bytes, source->len);
+  }
+  for (f = 0; rc == GDEFCORE_OK && f < count; f++) {
     char got[GDEFCORE_PUBLIC_ID_LEN + 1];
     const char * tail;
     size_t tail_len;
@@ -6474,138 +6808,36 @@ static GDEFCORE_Result stage_parsed_saves(GDEFCORE_Changeset * cs,
     size_t lang_len;
     const char * field;
     size_t field_len;
-    const char * index;
-    size_t index_len;
     size_t g;
-    size_t nb = 0;
     int seen = 0;
     if (!entity_canon(files[f].path, files[f].path_len, got, &tail, &tail_len) ||
-        memcmp(got, canon, GDEFCORE_PUBLIC_ID_LEN) != 0) {
+        memcmp(got, canon, GDEFCORE_PUBLIC_ID_LEN) != 0 ||
+        !((tail_len >= 6 && memcmp(tail, "/lang/", 6) == 0) ||
+            (tail_len >= 7 && memcmp(tail, "/empty/", 7) == 0))) {
       continue;
     }
-    if (tail_len < 6 || memcmp(tail, "/lang/", 6) != 0) {
-      continue;
-    }
-    if (!lang_tail(tail, tail_len, &lang, &lang_len, &field, &field_len, &index,
-            &index_len)) {
+    if (!patch_lang(tail, tail_len, &lang, &lang_len, &field, &field_len)) {
       return GDEFCORE_ERR_CORRUPT;
     }
-    (void)field;
-    (void)field_len;
-    (void)index;
-    (void)index_len;
-    for (g = 0; g < f; g++) {
-      char earlier_id[GDEFCORE_PUBLIC_ID_LEN + 1];
-      const char * earlier_tail;
-      size_t earlier_tail_len;
-      const char * earlier_lang;
-      size_t earlier_lang_len;
-      const char * earlier_field;
-      size_t earlier_field_len;
-      const char * earlier_index;
-      size_t earlier_index_len;
-      if (!entity_canon(files[g].path, files[g].path_len, earlier_id,
-              &earlier_tail, &earlier_tail_len) ||
-          memcmp(earlier_id, canon, GDEFCORE_PUBLIC_ID_LEN) != 0 ||
-          earlier_tail_len < 6 || memcmp(earlier_tail, "/lang/", 6) != 0) {
-        continue;
-      }
-      if (!lang_tail(earlier_tail, earlier_tail_len, &earlier_lang,
-              &earlier_lang_len, &earlier_field, &earlier_field_len,
-              &earlier_index, &earlier_index_len)) {
-        return GDEFCORE_ERR_CORRUPT;
-      }
-      (void)earlier_field;
-      (void)earlier_field_len;
-      (void)earlier_index;
-      (void)earlier_index_len;
-      if (earlier_lang_len == lang_len &&
-          memcmp(earlier_lang, lang, lang_len) == 0) {
-        seen = 1;
-        break;
-      }
-    }
-    if (seen) {
+    if (source != NULL &&
+        span_eq((const char *)source->bytes, source->len, lang, lang_len)) {
       continue;
     }
-    memset(bunch, 0, sizeof bunch);
-    for (g = f; g < count; g++) {
-      char other_id[GDEFCORE_PUBLIC_ID_LEN + 1];
-      const char * other_tail;
-      size_t other_tail_len;
-      const char * other_lang;
-      size_t other_lang_len;
-      const char * other_field;
-      size_t other_field_len;
-      const char * other_index;
-      size_t other_index_len;
-      uint64_t n = 0;
-      size_t slot;
-      size_t s;
-      if (!entity_canon(files[g].path, files[g].path_len, other_id, &other_tail,
-              &other_tail_len) ||
-          memcmp(other_id, canon, GDEFCORE_PUBLIC_ID_LEN) != 0 ||
-          other_tail_len < 6 || memcmp(other_tail, "/lang/", 6) != 0) {
-        continue;
-      }
-      if (!lang_tail(other_tail, other_tail_len, &other_lang, &other_lang_len,
-              &other_field, &other_field_len, &other_index, &other_index_len)) {
-        return GDEFCORE_ERR_CORRUPT;
-      }
-      if (other_lang_len != lang_len ||
-          memcmp(other_lang, lang, lang_len) != 0) {
-        continue;
-      }
-      slot = nb;
-      for (s = 0; s < nb; s++) {
-        if (bunch[s].name_len == other_field_len &&
-            memcmp(bunch[s].name, other_field, other_field_len) == 0) {
-          slot = s;
-          break;
-        }
-      }
-      if (slot == nb) {
-        if (nb >= 64 || nb >= cap->max_fields) {
-          return GDEFCORE_ERR_LIMIT;
-        }
-        bunch[nb].name = other_field;
-        bunch[nb].name_len = other_field_len;
-        nb += 1;
-      }
-      if (!u64_get(other_index, other_index_len, &n) || n >= 32 ||
-          n >= cap->max_values || bunch[slot].texts[n] != NULL) {
-        return GDEFCORE_ERR_CORRUPT;
-      }
-      bunch[slot].texts[n] = (const char *)files[g].bytes;
-      bunch[slot].lens[n] = files[g].len;
-      if (n + 1 > bunch[slot].nvals) {
-        bunch[slot].nvals = (size_t)n + 1;
-      }
+    for (g = 0; !seen && g < f; g++) {
+      const char * earlier;
+      size_t earlier_len;
+      seen = entity_canon(files[g].path, files[g].path_len, got, &tail,
+                 &tail_len) &&
+             memcmp(got, canon, GDEFCORE_PUBLIC_ID_LEN) == 0 &&
+             patch_lang(tail, tail_len, &earlier, &earlier_len, &field,
+                 &field_len) &&
+             span_eq(earlier, earlier_len, lang, lang_len);
     }
-    for (g = 0; g < nb; g++) {
-      size_t v;
-      for (v = 0; v < bunch[g].nvals; v++) {
-        if (bunch[g].texts[v] == NULL) {
-          return GDEFCORE_ERR_CORRUPT;
-        }
-      }
-      memset(&values[g], 0, sizeof values[g]);
-      values[g].size = sizeof values[g];
-      values[g].field = bunch[g].name;
-      values[g].field_len = bunch[g].name_len;
-      values[g].texts = (const char * const *)bunch[g].texts;
-      values[g].text_lens = bunch[g].lens;
-      values[g].count = bunch[g].nvals;
-    }
-    {
-      GDEFCORE_Result rc = gdefcore_entity_save(cs, canon, GDEFCORE_PUBLIC_ID_LEN,
-          lang, lang_len, values, nb);
-      if (rc != GDEFCORE_OK) {
-        return rc;
-      }
+    if (!seen) {
+      rc = stage_parsed_lang(cs, files, count, canon, cap, lang, lang_len);
     }
   }
-  return GDEFCORE_OK;
+  return rc;
 }
 
 GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
@@ -6669,6 +6901,9 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
                     span_eq(suffix, suffix_len, "/ver", 4) ||
                     span_eq(suffix, suffix_len, "/target", 7) ||
                     (suffix_len >= 6 && memcmp(suffix, "/lang/", 6) == 0) ||
+                    (suffix_len >= 7 && memcmp(suffix, "/empty/", 7) == 0) ||
+                    (suffix_len >= 6 && memcmp(suffix, "/item/", 6) == 0) ||
+                    span_eq(suffix, suffix_len, "/source", 7) ||
                     (suffix_len >= 9 && memcmp(suffix, "/subject/", 9) == 0);
         if (!known) {
           return GDEFCORE_ERR_CORRUPT;

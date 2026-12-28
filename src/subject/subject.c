@@ -1627,7 +1627,10 @@ static GDEFCORE_Result draft_language(GDEFCORE_Subjects * subjects,
         int own = 0;
         rc = gdefcore_ent_own_layer(catalog, type, type_len, path, path_len,
             &own);
-        if (rc != GDEFCORE_OK || !own) {
+        if (rc != GDEFCORE_OK) {
+          break;
+        }
+        if (!own) {
           continue;
         }
       }

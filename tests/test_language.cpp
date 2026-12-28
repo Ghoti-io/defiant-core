@@ -32,9 +32,12 @@
 
 #include <gtest/gtest.h>
 
+#include "fail_nth.h"
+
 #include <stdint.h>
 #include <string.h>
 
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -338,6 +341,343 @@ TEST_F(Language, AListLongerThan256KeepsItsIds) {
   ASSERT_EQ(GDEFCORE_OK, Save("en", {{"title", {"Hello"}}, {"tags", many}}));
   EXPECT_EQ(before, TagItems("en"));
   EXPECT_EQ(translated, Values("fr", "tags"));
+}
+
+/* Prepare, stage, serialize, parse the patch and apply that. */
+GDEFCORE_Result ThroughPatch(GDEFCORE_Catalog * catalog,
+    const std::function<GDEFCORE_Result(GDEFCORE_Changeset *)> & stage) {
+  GDEFCORE_Changeset * cs = NULL;
+  GDEFCORE_Changeset * parsed = NULL;
+  GDEFCORE_Patch * files = NULL;
+  size_t count = 0;
+  GDEFCORE_Result rc = gdefcore_changeset_prepare(catalog, NULL, 0, &cs);
+  if (rc == GDEFCORE_OK) {
+    rc = stage(cs);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_changeset_serialize(cs, &files, &count);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_changeset_parse(catalog, files, count, NULL, &parsed);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_changeset_apply(parsed, NULL, 0);
+  }
+  gdefcore_patch_free(catalog, files, count);
+  gdefcore_changeset_destroy(parsed);
+  gdefcore_changeset_destroy(cs);
+  return rc;
+}
+
+/* A flat save of one field into a changeset. */
+GDEFCORE_Result Stage(GDEFCORE_Changeset * cs, const std::string & id,
+    const char * lang, const char * field, const Strings & texts) {
+  std::vector<const char *> p;
+  std::vector<size_t> n;
+  for (const std::string & t : texts) {
+    p.push_back(t.data());
+    n.push_back(t.size());
+  }
+  GDEFCORE_Value v;
+  memset(&v, 0, sizeof v);
+  v.size = sizeof v;
+  v.field = field;
+  v.field_len = strlen(field);
+  v.texts = p.data();
+  v.text_lens = n.data();
+  v.count = texts.size();
+  return gdefcore_entity_save(cs, id.data(), id.size(), lang, strlen(lang), &v,
+      1);
+}
+
+/* A new record's source is the first language staged, not the first path of
+ * the patch. */
+TEST_F(Language, APatchKeepsANewRecordsSource) {
+  ASSERT_EQ(GDEFCORE_OK,
+      ThroughPatch(catalog_, [&](GDEFCORE_Changeset * cs) {
+        GDEFCORE_Result rc = Stage(cs, id_, "fr", "title", {"Bonjour"});
+        return rc != GDEFCORE_OK ? rc
+                                 : Stage(cs, id_, "de", "title", {"Hallo"});
+      }));
+  char * source = NULL;
+  size_t len = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_source_language(catalog_, NULL, GDEFCORE_VIEW_CURRENT,
+          id_.data(), id_.size(), &source, &len));
+  EXPECT_EQ("fr", std::string(source, len));
+  gdefcore_text_free(catalog_, source);
+  EXPECT_EQ(Strings{"Hallo"}, Values("de", "title"));
+}
+
+TEST_F(Language, APatchKeepsWhichItemATranslationSays) {
+  ASSERT_EQ(GDEFCORE_OK,
+      Save("en", {{"title", {"Hello"}}, {"tags", {"a", "b", "c"}}}));
+  Items source = TagItems("en");
+  ASSERT_EQ(3u, source.size());
+  ASSERT_EQ(GDEFCORE_OK,
+      ThroughPatch(catalog_, [&](GDEFCORE_Changeset * cs) {
+        GDEFCORE_Tree * t = NULL;
+        GDEFCORE_Result rc = gdefcore_tree_create(catalog_, &t);
+        const char * fr[3] = {"A", "B", "C"};
+        for (size_t i = 0; rc == GDEFCORE_OK && i < 3; i++) {
+          size_t at = 0;
+          rc = gdefcore_tree_add(t, 0, "tags", 4, source[i].first, &at);
+          if (rc == GDEFCORE_OK) {
+            rc = gdefcore_tree_set(t, at, NULL, 0, fr[i], 1);
+          }
+        }
+        if (rc == GDEFCORE_OK) {
+          rc = gdefcore_tree_save(cs, id_.data(), id_.size(), "fr", 2, t);
+        }
+        gdefcore_tree_free(t);
+        return rc;
+      }));
+  EXPECT_EQ((Strings{"A", "B", "C"}), Values("fr", "tags"));
+  /* The same again, of a record that has the translation. */
+  ASSERT_EQ(GDEFCORE_OK,
+      ThroughPatch(catalog_, [&](GDEFCORE_Changeset * cs) {
+        return Stage(cs, id_, "en", "title", {"Hi"});
+      }));
+  EXPECT_EQ((Strings{"A", "B", "C"}), Values("fr", "tags"));
+}
+
+TEST_F(Language, APatchKeepsAnEmptyPerLanguageList) {
+  ASSERT_EQ(GDEFCORE_OK,
+      Save("en", {{"title", {"Hello"}}, {"words", {"one"}}}));
+  ASSERT_EQ(GDEFCORE_OK,
+      ThroughPatch(catalog_, [&](GDEFCORE_Changeset * cs) {
+        return Stage(cs, id_, "en", "words", {});
+      }));
+  EXPECT_EQ(Strings(), Values("en", "words"));
+  ASSERT_EQ(GDEFCORE_OK,
+      ThroughPatch(catalog_, [&](GDEFCORE_Changeset * cs) {
+        GDEFCORE_Tree * t = NULL;
+        GDEFCORE_Result rc = gdefcore_tree_create(catalog_, &t);
+        if (rc == GDEFCORE_OK) {
+          rc = gdefcore_tree_set_list(t, 0, "words", 5);
+        }
+        if (rc == GDEFCORE_OK) {
+          rc = gdefcore_tree_save(cs, id_.data(), id_.size(), "de", 2, t);
+        }
+        gdefcore_tree_free(t);
+        return rc;
+      }));
+  for (const char * lang : {"en", "de"}) {
+    GDEFCORE_Tree * t = Read(lang);
+    ASSERT_NE(nullptr, t);
+    EXPECT_NE(0, gdefcore_tree_has_list(t, 0, "words", 5)) << lang;
+    gdefcore_tree_free(t);
+  }
+}
+
+/* Every allocation of a translation's save is failed once: a failure is out
+ * of memory, and nothing uninitialised is freed. */
+TEST_F(Language, ATranslationSaveThatRunsOutOfMemorySaysSo) {
+  ASSERT_EQ(GDEFCORE_OK, Save("en", {{"title", {"Hello"}}, {"code", {"c"}}}));
+  for (long at = 1;; at++) {
+    ASSERT_LT(at, 100000);
+    FailNth fail;
+    GDEFCORE_Catalog * c = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(store_,
+        (const uint8_t *)kTenant, 1, NULL, &fail.alloc, &c));
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(c, NULL, 0, &cs));
+    fail.target = at;
+    fail.armed = true;
+    GDEFCORE_Result rc = Stage(cs, id_, "fr", "title", {"Bonjour"});
+    bool hit = fail.seen >= at;
+    fail.armed = false;
+    gdefcore_changeset_destroy(cs);
+    gdefcore_catalog_destroy(c);
+    if (!hit) {
+      EXPECT_EQ(GDEFCORE_OK, rc);
+      break;
+    }
+  }
+}
+
+TEST_F(Language, TheDiffTextNamesWhatEachLanguageReads) {
+  ASSERT_EQ(GDEFCORE_OK, Save("en", {{"title", {"Hello"}}, {"code", {"c1"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save("fr", {{"title", {"Bonjour"}}}));
+  auto diff = [&](const char * lang, const char * field,
+                  const std::string & to) {
+    GDEFCORE_Changeset * cs = NULL;
+    char * text = NULL;
+    size_t len = 0;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    EXPECT_EQ(GDEFCORE_OK, Stage(cs, id_, lang, field, {to}));
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_diff(cs, &text, &len));
+    std::string out(text == NULL ? "" : text, len);
+    gdefcore_text_free(catalog_, text);
+    gdefcore_changeset_destroy(cs);
+    return out;
+  };
+  EXPECT_EQ("en code: c1 -> c2\nfr code: c1 -> c2", diff("en", "code", "c2"));
+  EXPECT_EQ("fr title: Bonjour -> Salut", diff("fr", "title", "Salut"));
+}
+
+/* A group shared by every language holding a shared, a translatable and a
+ * per-language field, and a per-language group beside it. */
+TEST_F(Language, ASharedGroupWithPerLanguagePartsReadsAsOne) {
+  const char * const kBook = "site.book";
+  GDEFCORE_Field line[3] = {Field("sku", 0, 0, 0), Field("label", 0, 1, 0),
+      Field("notes", 1, 0, 1)};
+  GDEFCORE_Field block[1] = {Field("text", 0, 0, 0)};
+  GDEFCORE_Field book[2] = {Field("lines", 1, 0, 0), Field("blocks", 1, 0, 1)};
+  book[0].type = GDEFSTOR_FIELD_GROUP;
+  book[0].children = line;
+  book[0].child_count = 3;
+  book[1].type = GDEFSTOR_FIELD_GROUP;
+  book[1].children = block;
+  book[1].child_count = 1;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog_, kBook, strlen(kBook),
+      GDEFCORE_TYPE_CONTENT, book, 2));
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_create(catalog_, kBook, strlen(kBook), id, NULL));
+  id_ = id;
+  auto set = [](GDEFCORE_Tree * t, size_t at, const char * field,
+                 const std::string & v) {
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_tree_set(t, at, field, strlen(field),
+        v.data(), v.size()));
+  };
+  auto add = [](GDEFCORE_Tree * t, size_t parent, const char * field,
+                 uint64_t item) {
+    size_t at = 0;
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_tree_add(t, parent, field, strlen(field),
+        item, &at));
+    return at;
+  };
+  auto save = [&](const char * lang, const GDEFCORE_Tree * t,
+                  std::string * why = nullptr) {
+    GDEFCORE_Changeset * cs = NULL;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    GDEFCORE_Result rc = gdefcore_tree_save(cs, id_.data(), id_.size(), lang,
+        strlen(lang), t);
+    if (why != nullptr) {
+      const char * text = gdefcore_changeset_refusal(cs, NULL);
+      *why = text == NULL ? "" : text;
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_changeset_apply(cs, NULL, 0);
+    }
+    gdefcore_changeset_destroy(cs);
+    return rc;
+  };
+  /* The ids of the items under @p field, and one of their values. */
+  auto items = [&](GDEFCORE_Tree * t, const char * field, const char * value) {
+    Items out;
+    size_t n = gdefcore_tree_child_count(t, 0, field, strlen(field));
+    for (size_t k = 0; k < n; k++) {
+      size_t at = 0;
+      const char * text = NULL;
+      size_t len = 0;
+      GDEFCORE_TreeItem it;
+      memset(&it, 0, sizeof it);
+      it.size = sizeof it;
+      EXPECT_EQ(GDEFCORE_OK,
+          gdefcore_tree_child(t, 0, field, strlen(field), k, &at));
+      EXPECT_EQ(GDEFCORE_OK, gdefcore_tree_item(t, at, &it));
+      (void)gdefcore_tree_get(t, at, value, strlen(value), &text, &len);
+      out.push_back(std::make_pair(it.id,
+          text == NULL ? std::string() : std::string(text, len)));
+    }
+    return out;
+  };
+  GDEFCORE_Tree * en = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_create(catalog_, &en));
+  for (const char * sku : {"a", "b"}) {
+    size_t at = add(en, 0, "lines", 0);
+    set(en, at, "sku", sku);
+    set(en, at, "label", std::string("en ") + sku);
+    set(en, add(en, at, "notes", 0), "", std::string("note ") + sku);
+  }
+  set(en, add(en, 0, "blocks", 0), "text", "english");
+  ASSERT_EQ(GDEFCORE_OK, save("en", en));
+  gdefcore_tree_free(en);
+  GDEFCORE_Tree * t = Read("en");
+  Items lines = items(t, "lines", "sku");
+  gdefcore_tree_free(t);
+  ASSERT_EQ(2u, lines.size());
+
+  GDEFCORE_Tree * fr = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_create(catalog_, &fr));
+  set(fr, add(fr, 0, "lines", lines[0].first), "label", "fr a");
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_tree_set_list(fr, 0, "blocks", 6));
+  ASSERT_EQ(GDEFCORE_OK, save("fr", fr));
+  gdefcore_tree_free(fr);
+  t = Read("fr");
+  EXPECT_EQ((Items{{lines[0].first, "a"}, {lines[1].first, "b"}}),
+      items(t, "lines", "sku"));
+  EXPECT_EQ((Items{{lines[0].first, "fr a"}, {lines[1].first, ""}}),
+      items(t, "lines", "label"));
+  size_t first = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_child(t, 0, "lines", 5, 0, &first));
+  EXPECT_EQ(0u, gdefcore_tree_child_count(t, first, "notes", 5));
+  EXPECT_EQ(0u, gdefcore_tree_child_count(t, 0, "blocks", 6));
+  EXPECT_NE(0, gdefcore_tree_has_list(t, 0, "blocks", 6));
+  gdefcore_tree_free(t);
+
+  /* A new item, and a shared value, are the source's to write. */
+  std::string why;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_create(catalog_, &fr));
+  add(fr, 0, "lines", 0);
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, save("fr", fr, &why));
+  EXPECT_EQ("lines: a new item is added in the source language (en)", why);
+  gdefcore_tree_free(fr);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_create(catalog_, &fr));
+  set(fr, add(fr, 0, "lines", lines[0].first), "sku", "z");
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, save("fr", fr, &why));
+  EXPECT_EQ("lines.sku: shared by every language; change it in the source "
+            "language (en)", why);
+  gdefcore_tree_free(fr);
+
+  /* The source reorders, then removes: the translation follows. */
+  auto source = [&](const std::vector<size_t> & order) {
+    GDEFCORE_Tree * next = NULL;
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_tree_create(catalog_, &next));
+    for (size_t k : order) {
+      size_t at = add(next, 0, "lines", lines[k].first);
+      set(next, at, "sku", lines[k].second);
+      set(next, at, "label", "en " + lines[k].second);
+    }
+    EXPECT_EQ(GDEFCORE_OK, save("en", next));
+    gdefcore_tree_free(next);
+  };
+  source({1, 0});
+  t = Read("fr");
+  EXPECT_EQ((Items{{lines[1].first, ""}, {lines[0].first, "fr a"}}),
+      items(t, "lines", "label"));
+  gdefcore_tree_free(t);
+  source({1});
+  t = Read("fr");
+  EXPECT_EQ((Items{{lines[1].first, ""}}), items(t, "lines", "label"));
+  gdefcore_tree_free(t);
+
+  /* A per-language group's empty list is carried by a patch too. */
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_create(catalog_, kBook, strlen(kBook), id, NULL));
+  id_ = id;
+  ASSERT_EQ(GDEFCORE_OK,
+      ThroughPatch(catalog_, [&](GDEFCORE_Changeset * cs) {
+        GDEFCORE_Tree * empty = NULL;
+        GDEFCORE_Result rc = gdefcore_tree_create(catalog_, &empty);
+        if (rc == GDEFCORE_OK) {
+          rc = gdefcore_tree_set_list(empty, 0, "blocks", 6);
+        }
+        if (rc == GDEFCORE_OK) {
+          rc = gdefcore_tree_save(cs, id_.data(), id_.size(), "en", 2, empty);
+        }
+        gdefcore_tree_free(empty);
+        return rc;
+      }));
+  t = Read("en");
+  ASSERT_NE(nullptr, t);
+  EXPECT_NE(0, gdefcore_tree_has_list(t, 0, "blocks", 6));
+  gdefcore_tree_free(t);
 }
 
 } /* namespace */

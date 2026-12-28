@@ -33,6 +33,8 @@
 
 #include <gtest/gtest.h>
 
+#include "fail_nth.h"
+
 #include "grants_fixture.h"
 #include "size_structs.h"
 
@@ -560,6 +562,41 @@ int main(int argc, char ** argv) {
 
 /* A shared reference is stored once and counted once, however many languages
  * show it; a translatable one is counted in each language that holds one. */
+/* A lookup that fails is the count's failure: a count that went on without it
+ * could free a file in use. Every allocation is failed once. */
+TEST_F(Uploads, AFailedLookupIsAnErrorAndNotASmallerCount) {
+  std::string shared = Stage(editor_, "s.png", "image/png", "shared");
+  std::string photo = Stage(editor_, "p.png", "image/png", "photo");
+  Gallery(photo, {shared}, {shared});
+  ASSERT_EQ(2u, Refs(shared));
+  long errors = 0;
+  for (long at = 1;; at++) {
+    ASSERT_LT(at, 100000);
+    FailNth fail;
+    GDEFCORE_Catalog * c = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(store_,
+        (const uint8_t *)kTenant, 1, NULL, &fail.alloc, &c));
+    fail.target = at;
+    fail.armed = true;
+    size_t n = 99;
+    GDEFCORE_Result rc = gdefcore_upload_references(c, shared.data(),
+        shared.size(), &n);
+    bool hit = fail.seen >= at;
+    fail.armed = false;
+    gdefcore_catalog_destroy(c);
+    if (rc == GDEFCORE_OK) {
+      EXPECT_EQ(2u, n) << "allocation " << at;
+    }
+    else {
+      errors += 1;
+    }
+    if (!hit) {
+      break;
+    }
+  }
+  EXPECT_GT(errors, 0);
+}
+
 TEST_F(Uploads, ASharedReferenceIsCountedOnceAndATranslatedOnePerLanguage) {
   std::string shared = Stage(editor_, "s.png", "image/png", "shared");
   std::string photo = Stage(editor_, "p.png", "image/png", "photo");

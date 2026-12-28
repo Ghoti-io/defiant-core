@@ -57,6 +57,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -1439,6 +1440,69 @@ TEST_F(Personal, ADraftInTwoLanguagesListsEachValueOnce) {
   EXPECT_EQ(1u, Occurrences(drafts, "\"text\":\"kept note\"")) << drafts;
   EXPECT_EQ(1u, Occurrences(drafts, "\"text\":\"kept phone\"")) << drafts;
   EXPECT_EQ(1u, Occurrences(drafts, "\"lang\":\"fr\"")) << drafts;
+}
+
+/* The source names another subject while another language holds what it said
+ * of the first: the save succeeds, and that language no longer says it. */
+TEST_F(Personal, ANewSubjectClosesWhatAnotherLanguageSaidOfTheOld) {
+  GDEFCORE_Field gift[2] = {Plain("who", GDEFSTOR_FIELD_REFERENCE),
+      Secret("note", "who")};
+  gift[1].translatable = 1;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog_, "site.gift", 9,
+      GDEFCORE_TYPE_CONTENT, gift, 2));
+  std::string s1, s2;
+  Member(&s1);
+  Member(&s2);
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_create(catalog_, "site.gift", 9, id, NULL));
+  auto stage = [&](GDEFCORE_Changeset * cs, const char * lang,
+                   const std::string & who, const std::string & sealed) {
+    GDEFCORE_Value v[2];
+    const char * texts[2] = {who.c_str(), sealed.c_str()};
+    size_t lens[2] = {who.size(), sealed.size()};
+    memset(v, 0, sizeof v);
+    for (int i = 0; i < 2; i++) {
+      v[i].size = sizeof v[i];
+      v[i].field = i == 0 ? "who" : "note";
+      v[i].field_len = strlen(v[i].field);
+      v[i].texts = &texts[i];
+      v[i].text_lens = &lens[i];
+      v[i].count = 1;
+    }
+    int skip = who.empty() ? 1 : 0;
+    return gdefcore_entity_save(cs, id, strlen(id), lang, 2, v + skip,
+        2 - skip);
+  };
+  auto apply = [&](const std::function<void(GDEFCORE_Changeset *)> & body) {
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_accept_sealed(cs));
+    body(cs);
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+  };
+  apply([&](GDEFCORE_Changeset * cs) {
+    ASSERT_EQ(GDEFCORE_OK,
+        stage(cs, "en", s1, Seal(s1, "note", "thanks")));
+  });
+  std::string merci = Seal(s1, "note", "merci");
+  apply([&](GDEFCORE_Changeset * cs) {
+    ASSERT_EQ(GDEFCORE_OK, stage(cs, "fr", "", merci));
+  });
+  apply([&](GDEFCORE_Changeset * cs) {
+    EXPECT_EQ(GDEFCORE_OK,
+        stage(cs, "en", s2, Seal(s2, "note", "thanks")));
+  });
+  GDEFCORE_Tree * t = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_tree(catalog_, NULL,
+      GDEFCORE_VIEW_CURRENT, id, strlen(id), "fr", 2, &t));
+  const char * text = NULL;
+  size_t len = 0;
+  (void)gdefcore_tree_get(t, 0, "note", 4, &text, &len);
+  EXPECT_EQ(nullptr, text);
+  gdefcore_tree_free(t);
 }
 
 /* A personal value is sealed anew every time, so a list of them is matched by

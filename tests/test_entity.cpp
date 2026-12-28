@@ -239,6 +239,46 @@ TEST_F(Entity, FieldConstraints) {
   gdefcore_text_free(catalog_, pattern);
 }
 
+/* What a definition says of languages is in its serialized form. */
+TEST_F(Entity, TranslatableAndPerLanguageSurviveAPatch) {
+  GDEFCORE_Field fields[3] = {TitleField(), TitleField(), TitleField()};
+  fields[1].name = "words";
+  fields[1].name_len = 5;
+  fields[1].translatable = 0;
+  fields[1].required = 0;
+  fields[1].many = 1;
+  fields[1].per_language = 1;
+  fields[2].name = "code";
+  fields[2].name_len = 4;
+  fields[2].translatable = 0;
+  GDEFCORE_Changeset * changeset = NULL;
+  GDEFCORE_Changeset * parsed = NULL;
+  GDEFCORE_Patch * files = NULL;
+  size_t count = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_prepare(catalog_, NULL, 0, &changeset));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_define(changeset, "site.lang", 9,
+      GDEFCORE_TYPE_CONTENT, fields, 3));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_serialize(changeset, &files, &count));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_parse(catalog_, files, count, NULL, &parsed));
+  gdefcore_changeset_destroy(changeset);
+  gdefcore_patch_free(catalog_, files, count);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(parsed, "site.lang", 9));
+  gdefcore_changeset_destroy(parsed);
+  for (size_t i = 0; i < 3; i++) {
+    GDEFCORE_FieldInfo info;
+    memset(&info, 0, sizeof info);
+    info.size = sizeof info;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_type_tree_field(catalog_, "site.lang", 9, i, &info));
+    const std::string path(info.path, info.path_len);
+    EXPECT_EQ(path == "title", info.translatable != 0) << path;
+    EXPECT_EQ(path == "words", info.per_language != 0) << path;
+  }
+}
+
 /* A field may be called kind: its file ends in /kind like a type's own. */
 TEST_F(Entity, FieldNamedKind) {
   GDEFCORE_Field fields[2];

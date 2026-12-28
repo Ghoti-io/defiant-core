@@ -199,6 +199,9 @@ version the entity has since left is a conflict, whatever the epoch says.
 | `entity/<id>/op` | `save`, `draft`, `publish`, `revert`, `unpublish` or `clear` |
 | `entity/<id>/target` | the decimal sequence a `revert` copies |
 | `entity/<id>/lang/<lang>/<field>/<index>` | one field value |
+| `entity/<id>/item/<lang>/<field>/<index>` | the decimal item id of that value, for a translatable or per-language list |
+| `entity/<id>/empty/<lang>/<field>` | no bytes: that per-language list is empty |
+| `entity/<id>/source` | the source language of a new record that has more than one |
 | `entity/<id>/subject/<lang>/<field>/<index>` | the canonical public id of the subject of that value, for a personal field (story S6c; an addition to `/1`) |
 | `type/<machine>/kind` | `content` or `config`, then ` subjects` for a type whose entities are subjects (story S7) |
 | `type/<machine>/field/<name>` | `required one`, `required many`, `optional one`, or `optional many`, then ` personal` for a personal field that takes the entity's own subject or ` personal:<reference>` for one that names a reference (story S7), then the type word when it is not text (`integer`, `decimal <scale>`, `float`, `boolean`, `date`, `datetime`, `reference`), then ` indexed` for the index hint, ` translatable`, ` per-language`, then the constraints after a `|` |

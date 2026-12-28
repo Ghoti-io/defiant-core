@@ -372,22 +372,26 @@ static GDEFCORE_Result paths_of(GDEFCORE_Catalog * catalog, const char * type, s
   size_t count = 0;
   size_t i;
   ps->n = 0;
-  if (gdefcore_type_tree_field_count(catalog, type, type_len, &count) != GDEFCORE_OK) {
-    return GDEFCORE_ERR_INVALID;
+  GDEFCORE_Result got = gdefcore_type_tree_field_count(catalog, type, type_len,
+      &count);
+  if (got != GDEFCORE_OK) {
+    return got;
   }
   for (i = 0; i < count && ps->n < PATHS_MAX; i++) {
     GDEFCORE_FieldInfo info;
     memset(&info, 0, sizeof info);
     info.size = sizeof info;
-    if (gdefcore_type_tree_field(catalog, type, type_len, i, &info) != GDEFCORE_OK) {
-      return GDEFCORE_ERR_INTERNAL;
+    got = gdefcore_type_tree_field(catalog, type, type_len, i, &info);
+    if (got != GDEFCORE_OK) {
+      return got == GDEFCORE_ERR_OOM ? got : GDEFCORE_ERR_INTERNAL;
     }
     if (info.type == GDEFSTOR_FIELD_REFERENCE && !info.personal) {
       memcpy(ps->p[ps->n], info.path, info.path_len + 1);
       ps->len[ps->n] = info.path_len;
-      if (gdefcore_ent_own_layer(catalog, type, type_len, info.path,
-              info.path_len, &ps->own[ps->n]) != GDEFCORE_OK) {
-        return GDEFCORE_ERR_INTERNAL;
+      GDEFCORE_Result rc = gdefcore_ent_own_layer(catalog, type, type_len,
+          info.path, info.path_len, &ps->own[ps->n]);
+      if (rc != GDEFCORE_OK) {
+        return rc;
       }
       ps->n++;
     }
@@ -490,13 +494,24 @@ static GDEFCORE_Result entity_refs(GDEFCORE_Catalog * catalog,
                    &nlangs)
              : gdefcore_entity_languages(catalog, id, GDEFCORE_PUBLIC_ID_LEN,
                    &langs, &llens, &nlangs));
+  /* An entity with nothing to read (no draft, not published) holds nothing.
+   * Any other failure is one: a count that missed it would free a file in
+   * use. A principal's read is refused in other words, which count nothing. */
   if (got != GDEFCORE_OK) {
-    return got == GDEFCORE_ERR_OOM ? got : GDEFCORE_OK;
+    return got == GDEFCORE_ERR_INVALID ||
+                   (request != NULL && got != GDEFCORE_ERR_OOM)
+               ? GDEFCORE_OK
+               : got;
   }
-  if (request == NULL && nlangs > 0 &&
-      gdefcore_entity_source_language(catalog, NULL, view, id,
-          GDEFCORE_PUBLIC_ID_LEN, &source, &source_len) != GDEFCORE_OK) {
-    source = NULL;
+  if (request == NULL && nlangs > 0) {
+    /* Without it a shared value would be read as no layer's: the count
+     * cannot be trusted. */
+    rc = gdefcore_entity_source_language(catalog, NULL, view, id,
+        GDEFCORE_PUBLIC_ID_LEN, &source, &source_len);
+    if (rc == GDEFCORE_ERR_INVALID) {
+      /* Nothing in this view: its trees are not there either. */
+      rc = GDEFCORE_OK;
+    }
   }
   for (l = 0; l < nlangs && rc == GDEFCORE_OK; l++) {
     GDEFCORE_Tree * tree = NULL;
@@ -509,7 +524,10 @@ static GDEFCORE_Result entity_refs(GDEFCORE_Catalog * catalog,
             : gdefcore_entity_tree(catalog, NULL, view, id,
                   GDEFCORE_PUBLIC_ID_LEN, langs[l], llens[l], &tree);
     if (got != GDEFCORE_OK) {
-      rc = got == GDEFCORE_ERR_OOM ? got : GDEFCORE_OK;
+      rc = got == GDEFCORE_ERR_INVALID ||
+                   (request != NULL && got != GDEFCORE_ERR_OOM)
+               ? GDEFCORE_OK
+               : got;
       continue;
     }
     rc = collect(tree, id, ps, draft, own_only, out);
@@ -538,8 +556,10 @@ static GDEFCORE_Result scan(GDEFCORE_Catalog * catalog, GDEFCORE_Request * reque
     size_t * nlens = NULL;
     size_t ntypes = 0;
     size_t t;
-    if (gdefcore_type_names(catalog, kinds[k], &names, &nlens, &ntypes) != GDEFCORE_OK) {
-      continue;
+    GDEFCORE_Result listed = gdefcore_type_names(catalog, kinds[k], &names,
+        &nlens, &ntypes);
+    if (listed != GDEFCORE_OK) {
+      return listed;
     }
     for (t = 0; t < ntypes; t++) {
       struct Paths * ps;
@@ -554,9 +574,21 @@ static GDEFCORE_Result scan(GDEFCORE_Catalog * catalog, GDEFCORE_Request * reque
         gdefcore_values_free(catalog, names, nlens, ntypes);
         return GDEFCORE_ERR_OOM;
       }
-      if (paths_of(catalog, names[t], nlens[t], ps) != GDEFCORE_OK || ps->n == 0 ||
-          gdefcore_entity_ids(catalog, names[t], nlens[t], &ids, &nids) != GDEFCORE_OK) {
+      GDEFCORE_Result looked = paths_of(catalog, names[t], nlens[t], ps);
+      if (looked != GDEFCORE_OK) {
         free(ps);
+        gdefcore_values_free(catalog, names, nlens, ntypes);
+        return looked;
+      }
+      if (ps->n > 0) {
+        looked = gdefcore_entity_ids(catalog, names[t], nlens[t], &ids, &nids);
+      }
+      if (ps->n == 0 || looked != GDEFCORE_OK) {
+        free(ps);
+        if (looked != GDEFCORE_OK) {
+          gdefcore_values_free(catalog, names, nlens, ntypes);
+          return looked;
+        }
         continue;
       }
       for (e = 0; e < nids; e++) {

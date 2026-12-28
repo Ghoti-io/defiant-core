@@ -1283,6 +1283,7 @@ GDEFCORE_Field NewsField(const char * name) {
   f.size = sizeof f;
   f.name = name;
   f.name_len = strlen(name);
+  f.translatable = strcmp(name, "title") == 0;
   return f;
 }
 
@@ -1619,6 +1620,77 @@ TEST_F(Migration, ARestoreOfOlderDataRunsEveryStepAndReadsHistoryThroughTheUpcas
     gdefcore_catalog_bind_subjects(dc, NULL);
     gdefcore_catalog_destroy(dc);
   }
+}
+
+/* An upgrade's step saves one language; the other still reads, before the
+ * upgrade and after it, and a revert to either brings it back. */
+TEST_F(Migration, ALanguageTheUpgradeDidNotSaveIsReadAndRevertedAroundIt) {
+  PopulateNews();
+  ASSERT_FALSE(HasFatalFailure());
+  const std::string id = items_[0];
+  {
+    GDEFCORE_Changeset * cs = NULL;
+    const char * t = "Bonjour";
+    size_t tl = 7;
+    GDEFCORE_Value v;
+    memset(&v, 0, sizeof v);
+    v.size = sizeof v;
+    v.field = "title";
+    v.field_len = 5;
+    v.texts = &t;
+    v.text_lens = &tl;
+    v.count = 1;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_save(cs, id.data(), id.size(), "fr", 2, &v, 1));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+  }
+  GDEFCORE_Host * up = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_host_open(site_, NULL, &up));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_module_install_guest(up, News<3>));
+  std::string why;
+  size_t moved = 0;
+  ASSERT_EQ(GDEFCORE_OK, Migrate(up, site_, &why, &moved)) << why;
+  GDEFCORE_Catalog * c = OpenCatalog(site_);
+  ASSERT_NE(nullptr, c);
+  gdefcore_catalog_bind_host(c, up);
+  auto read = [&](const char * lang, uint64_t seq, const char * field) {
+    char ** texts = NULL;
+    size_t * lens = NULL;
+    size_t n = 0;
+    GDEFCORE_Result rc = seq == 0
+        ? gdefcore_entity_values(c, NULL, GDEFCORE_VIEW_CURRENT, id.data(),
+              id.size(), lang, 2, field, strlen(field), &texts, &lens, &n)
+        : gdefcore_entity_revision_values(c, id.data(), id.size(), seq, lang,
+              2, field, strlen(field), &texts, &lens, &n);
+    std::string out = rc != GDEFCORE_OK || n == 0
+        ? std::string("<none>")
+        : std::string(texts[0], lens[0]);
+    gdefcore_values_free(c, texts, lens, n);
+    return out;
+  };
+  auto expect = [&](uint64_t seq) {
+    EXPECT_EQ("Bonjour", read("fr", seq, "title")) << seq;
+    EXPECT_EQ("hello world", read("fr", seq, "slug")) << seq;
+    EXPECT_EQ("text", read("fr", seq, "body")) << seq;
+    EXPECT_EQ("Hello World", read("en", seq, "title")) << seq;
+  };
+  expect(0);
+  expect(3); /* before the upgrade */
+  expect(4); /* after it */
+  for (uint64_t seq : {(uint64_t)3, (uint64_t)4}) {
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_revert_to(c, id.data(),
+        id.size(), seq, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+    expect(0);
+  }
+  gdefcore_catalog_bind_subjects(c, NULL);
+  gdefcore_catalog_destroy(c);
+  gdefcore_host_destroy(up);
 }
 
 /* The same tenant on a live installation upgraded from news at 1 to news at
