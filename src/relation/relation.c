@@ -120,6 +120,9 @@ static GDEFCORE_Result ensure_types(GDEFCORE_Catalog * catalog) {
 typedef struct Declared {
   size_t ncolumns;
   int kinds[GDEFCORE_RELATION_COLUMNS_MAX];
+  /* An entity column's target types; none holds any id. */
+  size_t ntargets[GDEFCORE_RELATION_COLUMNS_MAX];
+  char targets[GDEFCORE_RELATION_COLUMNS_MAX][GDEFSTOR_FIELD_MAX_TARGETS][129];
 } Declared;
 
 static GDEFCORE_Result declared(GDEFCORE_Catalog * catalog, const char * module,
@@ -152,7 +155,16 @@ static GDEFCORE_Result declared(GDEFCORE_Catalog * catalog, const char * module,
       memset(out, 0, sizeof *out);
       out->ncolumns = r->ncolumns;
       for (c = 0; c < r->ncolumns && c < GDEFCORE_RELATION_COLUMNS_MAX; c++) {
-        out->kinds[c] = r->columns[c].kind;
+        const GDEFCORE_Module_Relation_Column * col = &r->columns[c];
+        size_t k;
+        out->kinds[c] = col->kind;
+        out->ntargets[c] = col->target_count;
+        for (k = 0; k < col->target_count &&
+             k < GDEFSTOR_FIELD_MAX_TARGETS &&
+             col->target_lens[k] < sizeof out->targets[c][k];
+            k++) {
+          memcpy(out->targets[c][k], col->targets[k], col->target_lens[k]);
+        }
       }
       out_rc = GDEFCORE_OK;
     }
@@ -421,6 +433,37 @@ static GDEFCORE_Result prepare(GDEFCORE_Catalog * catalog, const char * module,
   return GDEFCORE_OK;
 }
 
+/* Each value of a column with targets is the id of a record or reserved id of
+ * one of them: ::GDEFCORE_ERR_INVALID when one is not. */
+static GDEFCORE_Result check_column_targets(GDEFCORE_Catalog * catalog,
+    const Stored * stored, size_t count, const Declared * decl) {
+  size_t i;
+  for (i = 0; i < count; i++) {
+    char * type = NULL;
+    size_t type_len = 0;
+    size_t k;
+    int listed = 0;
+    GDEFCORE_Result rc;
+    if (decl->kinds[i] != GDEFCORE_RELATION_ENTITY || decl->ntargets[i] == 0) {
+      continue;
+    }
+    rc = gdefcore_entity_type(catalog, stored[i].text, stored[i].len, &type,
+        &type_len);
+    if (rc != GDEFCORE_OK) {
+      return rc;
+    }
+    for (k = 0; k < decl->ntargets[i]; k++) {
+      listed |= strlen(decl->targets[i][k]) == type_len &&
+                memcmp(decl->targets[i][k], type, type_len) == 0;
+    }
+    gdefcore_text_free(catalog, type);
+    if (!listed) {
+      return GDEFCORE_ERR_INVALID;
+    }
+  }
+  return GDEFCORE_OK;
+}
+
 /* The state entity of the relation, made if it is not there. */
 static GDEFCORE_Result state_entity(GDEFCORE_Catalog * catalog,
     const char * relation, size_t relation_len,
@@ -497,6 +540,11 @@ GDEFCORE_Result gdefcore_relation_add(GDEFCORE_Catalog * catalog,
   memset(given, 0, sizeof given);
   rc = prepare(catalog, module, module_len, relation, relation_len, values,
       value_lens, count, 0, stored, given, &decl);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  /* Removing checks none, so that a row that no longer fits can go. */
+  rc = check_column_targets(catalog, stored, count, &decl);
   if (rc != GDEFCORE_OK) {
     return rc;
   }

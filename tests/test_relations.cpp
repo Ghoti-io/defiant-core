@@ -304,6 +304,10 @@ TEST_F(Relations, ABadDeclarationRefusesTheInstallOrTheEnable) {
       {"a column name with a capital", "m.cap", {{"Who", 1, ""}}},
       {"two columns of one name", "m.dup", {{"who", 1, ""}, {"who", 2, ""}}},
       {"a type on a text column", "m.typed", {{"who", 2, "site.post"}}},
+      {"a type named twice", "m.twice", {{"who", 1, "site.post,site.post"}}},
+      {"an empty type name", "m.empty", {{"who", 1, "site.post,"}}},
+      {"nine types", "m.nine",
+          {{"who", 1, "m.a,m.b,m.c,m.d,m.e,m.f,m.g,m.h,m.i"}}},
   };
   for (const Case & c : cases) {
     Close();
@@ -353,6 +357,43 @@ TEST_F(Relations, AnEntityColumnNamesATypeThatIsDefinedOrTheModulesOwn) {
   own->Relation("u.ref", {{"thing", GDEFCORE_RELATION_ENTITY, "u.thing"}});
   ASSERT_EQ(GDEFCORE_OK, Install(own));
   EXPECT_EQ(GDEFCORE_OK, Enable("u", {})) << last_error_;
+}
+
+TEST_F(Relations, AColumnWithTargetsHoldsOnlyRecordsOfThoseTypes) {
+  DefinePost();
+  ModDef * m = NewMod("t");
+  m->Relation("t.ref", {{"post", GDEFCORE_RELATION_ENTITY, "site.post"},
+                           {"who", GDEFCORE_RELATION_ENTITY, ""}});
+  /* A name in the module's namespace that is never defined matches nothing;
+   * the listed type beside it still does. */
+  m->Relation("t.two",
+      {{"thing", GDEFCORE_RELATION_ENTITY, "t.never,site.post"}});
+  m->Relation("t.none", {{"thing", GDEFCORE_RELATION_ENTITY, "t.never"}});
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK, Enable("t", {})) << last_error_;
+  const std::string post = Save(Admin(), "p1", "g1");
+  const std::string person = Principal(); /* a core.account: not a post */
+  char nobody_id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_id_generate(nobody_id));
+  const std::string nobody = nobody_id;
+  char reserved[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_create(catalog_, kPost, strlen(kPost), reserved, NULL));
+  EXPECT_EQ(GDEFCORE_OK, Add("t.ref", {post, person}));
+  /* A reserved id is a post to be; a column with no targets holds any id. */
+  EXPECT_EQ(GDEFCORE_OK, Add("t.ref", {reserved, nobody}));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, Add("t.ref", {person, person}));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, Add("t.ref", {nobody, person}));
+  EXPECT_EQ(2u, Rows()) << "a refused row is not written";
+  EXPECT_EQ(GDEFCORE_OK, Add("t.two", {post}));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, Add("t.two", {person}));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, Add("t.none", {post}));
+  /* Removing checks none, so a row that no longer fits can go. */
+  size_t removed = 9;
+  EXPECT_EQ(GDEFCORE_OK, Remove("t.ref", {nobody, "*"}, &removed));
+  EXPECT_EQ(0u, removed);
+  EXPECT_EQ(GDEFCORE_OK, Remove("t.ref", {post, "*"}, &removed));
+  EXPECT_EQ(1u, removed);
 }
 
 /* ---- the language -------------------------------------------------------- */

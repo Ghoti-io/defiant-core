@@ -368,8 +368,31 @@ static int path_wanted(const struct Paths * ps, const char * path, size_t len,
   return 0;
 }
 
-/* The reference fields, at any depth, of a type that a file could be named in:
- * every reference that is not personal. */
+/* Whether field @p index of @p type is a file field: a reference whose targets
+ * include the upload type. */
+static GDEFCORE_Result file_field(GDEFCORE_Catalog * catalog, const char * type,
+    size_t type_len, size_t index, const GDEFCORE_FieldInfo * info,
+    int * out_file) {
+  size_t k;
+  *out_file = 0;
+  if (info->type != GDEFSTOR_FIELD_REFERENCE || info->personal) {
+    return GDEFCORE_OK;
+  }
+  for (k = 0; k < info->target_count && !*out_file; k++) {
+    char * target = NULL;
+    size_t len = 0;
+    GDEFCORE_Result rc = gdefcore_type_tree_field_target(catalog, type,
+        type_len, index, k, &target, &len);
+    if (rc != GDEFCORE_OK) {
+      return rc;
+    }
+    *out_file = len == TYPE_LEN && memcmp(target, kType, TYPE_LEN) == 0;
+    gdefcore_text_free(catalog, target);
+  }
+  return GDEFCORE_OK;
+}
+
+/* The file fields, at any depth, of a type. */
 static GDEFCORE_Result paths_of(GDEFCORE_Catalog * catalog, const char * type, size_t type_len,
     struct Paths * ps) {
   size_t count = 0;
@@ -388,7 +411,12 @@ static GDEFCORE_Result paths_of(GDEFCORE_Catalog * catalog, const char * type, s
     if (got != GDEFCORE_OK) {
       return got == GDEFCORE_ERR_OOM ? got : GDEFCORE_ERR_INTERNAL;
     }
-    if (info.type == GDEFSTOR_FIELD_REFERENCE && !info.personal) {
+    int file = 0;
+    got = file_field(catalog, type, type_len, i, &info, &file);
+    if (got != GDEFCORE_OK) {
+      return got == GDEFCORE_ERR_OOM ? got : GDEFCORE_ERR_INTERNAL;
+    }
+    if (file) {
       if (ps->n == ps->cap) {
         size_t cap = ps->cap == 0 ? 8 : ps->cap * 2;
         struct Path * v = (struct Path *)realloc(ps->v, cap * sizeof *v);
@@ -660,8 +688,10 @@ GDEFCORE_Result gdefcore_upload_field_ok(GDEFCORE_Catalog * catalog, const char 
       return GDEFCORE_ERR_INTERNAL;
     }
     if (info.path_len == field_len && memcmp(info.path, field, field_len) == 0) {
-      *out_ok = info.type == GDEFSTOR_FIELD_REFERENCE && !info.personal;
-      return GDEFCORE_OK;
+      return file_field(catalog, type, type_len, i, &info, out_ok) ==
+                     GDEFCORE_OK
+                 ? GDEFCORE_OK
+                 : GDEFCORE_ERR_INTERNAL;
     }
   }
   return GDEFCORE_OK;

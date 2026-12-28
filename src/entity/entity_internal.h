@@ -120,6 +120,11 @@ typedef struct GDEFCORE_Decl {
   int translatable;
   int per_language;
   GDEFCORE_Text subject; /* PERSONAL: the sibling reference naming the subject */
+  /* REFERENCE: its target types, byte-sorted; the port's spec borrows both
+   * arrays. */
+  char * targets[GDEFSTOR_FIELD_MAX_TARGETS];
+  size_t target_lens[GDEFSTOR_FIELD_MAX_TARGETS];
+  size_t ntargets;
 } GDEFCORE_Decl;
 
 /* A field's place: one of the root group that holds values (what the flat

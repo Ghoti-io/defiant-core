@@ -156,8 +156,12 @@ plant digest-not-verified $U testUpload "$T_BLOB" \
   '  if (0) {'
 
 plant personal-field-allowed $U testUpload "$T_PERS" \
-  '      *out_ok = info.type == GDEFSTOR_FIELD_REFERENCE && !info.personal;' \
-  '      *out_ok = info.type == GDEFSTOR_FIELD_REFERENCE;'
+  '  if (info->type != GDEFSTOR_FIELD_REFERENCE || info->personal) {' \
+  '  if (info->type == GDEFSTOR_FIELD_REFERENCE && info->personal) {
+    *out_file = 1;
+    return GDEFCORE_OK;
+  }
+  if (info->type != GDEFSTOR_FIELD_REFERENCE) {'
 
 # The policy's size is read twice (the stage and the type check it calls): both
 # are removed, so that the size is the whole of the defect.

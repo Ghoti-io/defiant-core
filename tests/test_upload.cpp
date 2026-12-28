@@ -91,6 +91,17 @@ struct Mem {
   }
 };
 
+/* @p f as a file field: a reference that names the upload type. */
+GDEFCORE_Field ToFile(GDEFCORE_Field f) {
+  static const char * const targets[] = {GDEFCORE_UPLOAD_TYPE};
+  static const size_t lens[] = {sizeof(GDEFCORE_UPLOAD_TYPE) - 1};
+  f.type = GDEFSTOR_FIELD_REFERENCE;
+  f.targets = targets;
+  f.target_lens = lens;
+  f.target_count = 1;
+  return f;
+}
+
 class Uploads : public GrantsFixture {
  protected:
   Mem mem_;
@@ -127,15 +138,14 @@ class Uploads : public GrantsFixture {
    * reference, a many-valued one, a group of images and a personal one. */
   void DefineGallery() {
     GDEFCORE_Field image = Field("image");
-    image.type = GDEFSTOR_FIELD_REFERENCE;
+    image = ToFile(image);
     GDEFCORE_Field f[7];
     f[0] = Field("title");
     f[0].translatable = 1;
     f[1] = Field("photo");
-    f[1].type = GDEFSTOR_FIELD_REFERENCE;
+    f[1] = ToFile(f[1]);
     f[1].translatable = 1;
-    f[2] = Field("extras");
-    f[2].type = GDEFSTOR_FIELD_REFERENCE;
+    f[2] = ToFile(Field("extras"));
     f[2].many = 1;
     f[3] = Field("slides");
     f[3].type = GDEFSTOR_FIELD_GROUP;
@@ -148,8 +158,7 @@ class Uploads : public GrantsFixture {
     f[5].type = GDEFSTOR_FIELD_REFERENCE;
     f[5].subject = "who";
     f[5].subject_len = 3;
-    f[6] = Field("attachments");
-    f[6].type = GDEFSTOR_FIELD_REFERENCE;
+    f[6] = ToFile(Field("attachments"));
     f[6].many = 1;
     f[6].per_language = 1;
     for (int i : {1, 2, 4, 6}) {
@@ -494,8 +503,7 @@ TEST_F(Uploads, EveryReferenceFieldOfATypeHoldsItsFile) {
   }
   std::vector<GDEFCORE_Field> refs;
   for (const std::string & n : names) {
-    GDEFCORE_Field f = Field(n.c_str());
-    f.type = GDEFSTOR_FIELD_REFERENCE;
+    GDEFCORE_Field f = ToFile(Field(n.c_str()));
     f.required = 0;
     refs.push_back(f);
   }
@@ -668,6 +676,8 @@ TEST_F(Uploads, AFileIsNeverAttachedThroughAPersonalFieldOrAFieldThatIsNotARefer
   ASSERT_EQ(GDEFCORE_OK,
       gdefcore_upload_field_ok(catalog_, kGallery, strlen(kGallery), "private_photo", 13, &ok));
   EXPECT_EQ(0, ok) << "a personal field holds ciphertext, which the count cannot see";
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_upload_field_ok(catalog_, kGallery, strlen(kGallery), "who", 3, &ok));
+  EXPECT_EQ(0, ok) << "a reference that does not name the upload type is not a file field";
   ASSERT_EQ(GDEFCORE_OK, gdefcore_upload_field_ok(catalog_, kGallery, strlen(kGallery), "title", 5, &ok));
   EXPECT_EQ(0, ok);
   ASSERT_EQ(GDEFCORE_OK, gdefcore_upload_field_ok(catalog_, kGallery, strlen(kGallery), "nope", 4, &ok));

@@ -2101,3 +2101,114 @@ int main(int argc, char ** argv) {
   fflush(stdout);
   return ksrig::RunAll();
 }
+
+/* ---- a step and the rule of a reference's targets ------------------------ */
+
+namespace {
+
+/* The step's refusal, as its changeset gave it. */
+std::string g_step_refusal;
+
+/* Define the news item with a `rel` reference to @p target. */
+GDEFCORE_Result DefineRel(GDEFCORE_Migration * m, const char * target) {
+  GDEFCORE_Catalog * cat = gdefcore_migration_catalog(m);
+  const char * targets[1] = {target};
+  const size_t lens[1] = {strlen(target)};
+  GDEFCORE_Field f[3] = {NewsField("title"), NewsField("body"),
+      NewsField("rel")};
+  f[2].type = GDEFSTOR_FIELD_REFERENCE;
+  f[2].targets = targets;
+  f[2].target_lens = lens;
+  f[2].target_count = 1;
+  GDEFCORE_Changeset * cs = NULL;
+  GDEFCORE_Result rc = gdefcore_changeset_prepare(cat, NULL, 0, &cs);
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_changeset_define(cs, kItem, strlen(kItem),
+        GDEFCORE_TYPE_CONTENT, f, 3);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_migration_apply(m, cs);
+    size_t len = 0;
+    const char * why = gdefcore_changeset_refusal(cs, &len);
+    g_step_refusal = why == NULL ? std::string() : std::string(why, len);
+  }
+  gdefcore_changeset_destroy(cs);
+  return rc;
+}
+
+GDEFCORE_Result NameAGhost(GDEFCORE_Migration * m, void *) {
+  return DefineRel(m, "site.ghost");
+}
+
+/* A value of `rel` that names nothing. */
+GDEFCORE_Result PointAtNothing(GDEFCORE_Migration * m, void *) {
+  GDEFCORE_Catalog * cat = gdefcore_migration_catalog(m);
+  GDEFCORE_Result rc = DefineRel(m, kItem);
+  char ** ids = NULL;
+  size_t n = 0;
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_entity_ids(cat, kItem, strlen(kItem), &ids, &n);
+  }
+  GDEFCORE_Changeset * cs = NULL;
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_changeset_prepare(cat, NULL, 0, &cs);
+  }
+  char nothing[GDEFCORE_PUBLIC_ID_LEN + 1];
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_id_generate(nothing);
+  }
+  if (rc == GDEFCORE_OK && n > 0) {
+    const char * t = nothing;
+    size_t tl = GDEFCORE_PUBLIC_ID_LEN;
+    GDEFCORE_Value v;
+    memset(&v, 0, sizeof v);
+    v.size = sizeof v;
+    v.field = "rel";
+    v.field_len = 3;
+    v.texts = &t;
+    v.text_lens = &tl;
+    v.count = 1;
+    rc = gdefcore_entity_save(cs, ids[0], strlen(ids[0]), "en", 2, &v, 1);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_migration_apply(m, cs);
+  }
+  gdefcore_changeset_destroy(cs);
+  gdefcore_ids_free(cat, ids, n);
+  return rc;
+}
+
+/* News at version 2, its one step being @p Fn. */
+template <decltype(GDEFCORE_Module_Step::fn) Fn>
+const GDEFCORE_Module_Manifest * NewsStep() {
+  static GDEFCORE_Module_Manifest m;
+  static GDEFCORE_Module_Step step;
+  m = *News<2>();
+  step = m.steps[0];
+  step.fn = Fn;
+  m.steps = &step;
+  return &m;
+}
+
+}  // namespace
+
+TEST_F(Migration, AStepThatBreaksAReferencesTargetsWritesNothing) {
+  PopulateNews();
+  ASSERT_FALSE(HasFatalFailure());
+  for (GDEFCORE_Module_Entry entry :
+      {NewsStep<NameAGhost>, NewsStep<PointAtNothing>}) {
+    GDEFCORE_Host * up = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_host_open(site_, NULL, &up));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_module_install_guest(up, entry));
+    const std::string before = Dump(site_);
+    g_step_refusal.clear();
+    std::string why;
+    EXPECT_EQ(GDEFCORE_ERR_INVALID, Migrate(up, site_, &why)) << why;
+    EXPECT_EQ(before, Dump(site_));
+    if (entry == NewsStep<NameAGhost>) {
+      EXPECT_NE(std::string::npos, g_step_refusal.find("site.ghost"))
+          << g_step_refusal;
+    }
+    gdefcore_host_destroy(up);
+  }
+}

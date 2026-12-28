@@ -286,6 +286,7 @@
 #define gdefcore_tree_value GHOTIIO_DEFCORE(gdefcore_tree_value)
 #define gdefcore_type_field_type GHOTIIO_DEFCORE(gdefcore_type_field_type)
 #define gdefcore_type_tree_field GHOTIIO_DEFCORE(gdefcore_type_tree_field)
+#define gdefcore_type_tree_field_target GHOTIIO_DEFCORE(gdefcore_type_tree_field_target)
 #define gdefcore_type_tree_field_count GHOTIIO_DEFCORE(gdefcore_type_tree_field_count)
 #define gdefcore_value_parse GHOTIIO_DEFCORE(gdefcore_value_parse)
 #define gdefcore_value_compare GHOTIIO_DEFCORE(gdefcore_value_compare)

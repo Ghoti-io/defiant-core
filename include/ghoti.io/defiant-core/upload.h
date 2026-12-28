@@ -37,9 +37,10 @@
  * **Staged, kept.** gdefcore_upload_stage() checks the policy (size, media
  * type, name) before anything is stored, writes the blob, then one changeset
  * writes the entity as `staged` with an expiry. A file is referenced by a
- * field of type reference that names it. The reference count is **derived**:
+ * file field that names it: a reference field whose targets include
+ * ::GDEFCORE_UPLOAD_TYPE. The reference count is **derived**:
  * gdefcore_upload_references() reads the current published revisions of the
- * entities of every content type and counts the reference fields, at any
+ * entities of every content type and counts the file fields, at any
  * depth and in every language the entity has, that name the file. A draft
  * that names a file holds it as a published revision does (the pair is counted
  * once). There is no stored counter to drift.
@@ -175,7 +176,7 @@ GDEFCORE_API GDEFCORE_Result gdefcore_upload_stage(GDEFCORE_Catalog * catalog,
     uint64_t now_ms, char out_id[GDEFCORE_PUBLIC_ID_LEN + 1]);
 
 /**
- * @brief How many reference fields of current published entities name the
+ * @brief How many file fields of current published entities name the
  * file. Derived from what is stored, never from a counter.
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_upload_references(
@@ -184,7 +185,8 @@ GDEFCORE_API GDEFCORE_Result gdefcore_upload_references(
 
 /**
  * @brief Whether a field of a type may hold a file: the type and field exist,
- * the field is a reference and it is not personal.
+ * and the field is a reference whose targets include
+ * ::GDEFCORE_UPLOAD_TYPE (such a field is never personal).
  *
  * @p field is a path (`photos.file`). @p out_ok receives 1 or 0.
  */

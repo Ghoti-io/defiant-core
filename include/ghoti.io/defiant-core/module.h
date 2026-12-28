@@ -232,17 +232,26 @@ typedef struct GDEFCORE_Module_Grant {
  * @brief One column of a relation. Begins with @ref size.
  *
  * @ref kind is ::GDEFCORE_RELATION_ENTITY, ::GDEFCORE_RELATION_TEXT or
- * ::GDEFCORE_RELATION_INTEGER. For an entity column, @ref type_name names the
- * type it refers to (a type that is defined when the module is enabled, or
- * one in the module's own namespace), or is empty for any type.
+ * ::GDEFCORE_RELATION_INTEGER. For an entity column, @ref targets names the
+ * types it refers to: none, or 1 to ::GDEFSTOR_FIELD_MAX_TARGETS distinct
+ * types, each one that is defined when the module is enabled or is in the
+ * module's own namespace (a name in that namespace that is never defined
+ * matches nothing).
+ *
+ * gdefcore_relation_add() refuses a value of a column with targets that is not
+ * the id of a record or reserved id of a listed type. A column with none holds
+ * any id (a principal need not be a record), and a view cannot follow it.
+ * gdefcore_relation_remove() checks none, so that a row that no longer fits
+ * can be removed. A module update is never refused over the rows it has.
  */
 typedef struct GDEFCORE_Module_Relation_Column {
   size_t size;              ///< `sizeof(GDEFCORE_Module_Relation_Column)`.
   const char * name;        ///< Column name: `[a-z][a-z0-9_]*`. Borrowed.
   size_t name_len;          ///< Length of @ref name.
   int kind;                 ///< One of the `GDEFCORE_RELATION_` kinds.
-  const char * type_name;   ///< For an entity column, its type, or NULL.
-  size_t type_name_len;     ///< Length of @ref type_name.
+  const char * const * targets; ///< For an entity column, its types, or NULL.
+  const size_t * target_lens;   ///< The length of each of @ref targets.
+  size_t target_count;          ///< How many; 0 for any type.
 } GDEFCORE_Module_Relation_Column;
 
 /**

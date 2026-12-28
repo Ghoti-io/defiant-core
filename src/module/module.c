@@ -1549,23 +1549,27 @@ static GDEFCORE_Result check_relations(GDEFCORE_Host * host,
     const GDEFCORE_Module_Declared_Relation * r = &d->relations[i].pub;
     for (c = 0; c < r->ncolumns; c++) {
       const GDEFCORE_Module_Relation_Column * col = &r->columns[c];
-      int kind = 0;
-      int own = col->type_name_len > mod->name_len &&
-                memcmp(col->type_name, mod->name, mod->name_len) == 0 &&
-                col->type_name[mod->name_len] == '.';
-      char text[kErrorMax];
-      if (col->type_name_len == 0 || own ||
-          gdefcore_type_kind(catalog, col->type_name, col->type_name_len,
-              &kind) == GDEFCORE_OK) {
-        continue;
+      size_t k;
+      for (k = 0; k < col->target_count; k++) {
+        const char * type = col->targets[k];
+        size_t type_len = col->target_lens[k];
+        int kind = 0;
+        int own = type_len > mod->name_len &&
+                  memcmp(type, mod->name, mod->name_len) == 0 &&
+                  type[mod->name_len] == '.';
+        char text[kErrorMax];
+        if (own || gdefcore_type_kind(catalog, type, type_len, &kind) ==
+                       GDEFCORE_OK) {
+          continue;
+        }
+        snprintf(text, sizeof text,
+            "Module %s relation %.*s column %.*s refers to type %.*s, which is "
+            "not defined and not in the module's own namespace.",
+            mod->name, (int)r->name_len, r->name, (int)col->name_len, col->name,
+            (int)type_len, type);
+        set_error(host, text);
+        return GDEFCORE_ERR_INVALID;
       }
-      snprintf(text, sizeof text,
-          "Module %s relation %.*s column %.*s refers to type %.*s, which is "
-          "not defined and not in the module's own namespace.",
-          mod->name, (int)r->name_len, r->name, (int)col->name_len, col->name,
-          (int)col->type_name_len, col->type_name);
-      set_error(host, text);
-      return GDEFCORE_ERR_INVALID;
     }
   }
   return GDEFCORE_OK;

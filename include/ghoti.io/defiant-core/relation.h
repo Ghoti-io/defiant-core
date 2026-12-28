@@ -97,7 +97,9 @@ GDEFCORE_API const char * gdefcore_relation_number_field(size_t index);
  *
  * Adding a row that is already there changes nothing, not even the version.
  * Each value is checked against its column: an entity column takes a public
- * id (stored in its canonical form; whether the entity exists is not asked),
+ * id (stored in its canonical form; a column that names types
+ * (GDEFCORE_Module_Relation_Column::targets) takes only the id of a record or
+ * reserved id of one of them, and a column that names none takes any),
  * an integer column `-?[0-9]{1,18}` (stored without leading zeros), a text
  * column UTF-8 of at most 256 bytes. The row, and the bump of the relation's
  * version, are one changeset.

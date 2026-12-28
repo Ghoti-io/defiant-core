@@ -247,7 +247,7 @@ access.md has how a callback is asked, bounded and shown.
 A manifest can declare **relations** (`GDEFCORE_Module_Relation`, appended after
 the grants): a typed link between entities, in the module's own namespace
 (`blog.group-editor`), with one to four columns. Each column is an entity (a
-public id, optionally of a stated type), a text, or an integer
+public id, optionally of one of up to eight stated types), a text, or an integer
 (`GDEFCORE_RELATION_ENTITY`, `_TEXT`, `_INTEGER`). A condition tests membership
 with `(related "blog.group-editor" (principal field.group))` (conditions.md).
 
@@ -256,9 +256,15 @@ with `(related "blog.group-editor" (principal field.group))` (conditions.md).
   share a name; a type is named only by an entity column. A relation with no
   column, more than four, or a column of an unknown kind is refused when the
   module is installed or enabled.
-- **Types.** An entity column's type must be defined when the module is
-  enabled, or be in the module's own namespace (which the module defines when
-  it runs). The enable stages nothing when it is not.
+- **Types.** Each type an entity column names must be defined when the module
+  is enabled, or be in the module's own namespace (which the module defines
+  when it runs; a name there that is never defined matches nothing). The
+  enable stages nothing when one is not. A column that names none holds any
+  id, a principal's included, and a view cannot follow it.
+- **Values.** `gdefcore_relation_add()` refuses a value of a column with types
+  that is not the id of a record or reserved id of a listed type.
+  `gdefcore_relation_remove()` checks none, so a row that no longer fits can
+  be removed. A module update is never refused over the rows it has.
 - **Enumeration.** `gdefcore_module_relations()` returns the relations of the
   enabled modules (AD-10 order, then name; a projection shows the site a
   changeset would leave). Conditions are judged against this, so a disabled

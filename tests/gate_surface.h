@@ -181,6 +181,7 @@ static const Surface kSurface[] = {
     {"gdefcore_type_field_type", "RA"},
     {"gdefcore_type_tree_field_count", "RA"},
     {"gdefcore_type_tree_field", "RA"},
+    {"gdefcore_type_tree_field_target", "RA"},
     {"gdefcore_tree_create", "P"},
     {"gdefcore_tree_free", "P"},
     {"gdefcore_tree_add", "P"},

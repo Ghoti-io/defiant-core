@@ -1809,6 +1809,11 @@ TEST_F(Erasure, PlaintextHistoryIsNotRestored) {
   fields[1].name = kWho;
   fields[1].name_len = strlen(kWho);
   fields[1].type = GDEFSTOR_FIELD_REFERENCE;
+  static const char * const late_target[] = {"site.late"};
+  static const size_t late_target_len[] = {9};
+  fields[1].targets = late_target;
+  fields[1].target_lens = late_target_len;
+  fields[1].target_count = 1;
   ASSERT_EQ(GDEFCORE_OK,
       gdefcore_type_define(catalog_, "site.late", 9, GDEFCORE_TYPE_CONTENT,
           fields, 2));
@@ -1825,6 +1830,7 @@ TEST_F(Erasure, PlaintextHistoryIsNotRestored) {
   fields[0].personal = 1;
   fields[0].subject = kWho;
   fields[0].subject_len = strlen(kWho);
+  fields[1].target_count = 0; /* a subject reference names no type */
   ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
   ASSERT_EQ(GDEFCORE_OK,
       gdefcore_changeset_define(cs, "site.late", 9, GDEFCORE_TYPE_CONTENT,

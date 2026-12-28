@@ -215,6 +215,25 @@ typedef struct GDEFCORE_Field {
    * group must name a sibling reference. */
   const char * subject;
   size_t subject_len;       ///< Length of @ref subject.
+  /**
+   * REFERENCE: the types a value may point to. A reference field names 1 to
+   * ::GDEFSTOR_FIELD_MAX_TARGETS distinct types, each a type that is defined
+   * or that the same changeset or migration defines (the field's own type
+   * included), never `core.entity_type` or `core.changeset`. Two kinds of
+   * reference name none, and declaring any is refused: a @ref personal one,
+   * and one a personal field names as its @ref subject, a retired personal
+   * field included (it holds a key store's subject id, not a record's). Every
+   * other field type has none. The set is stored sorted by bytes.
+   *
+   * A write that leaves a value, current or draft, of a record that is not
+   * deleted pointing at anything but a record or reserved id of a listed type
+   * is refused (gdefstor_write_check()). So is one that narrows the list
+   * while such a value points outside it. Whether the target is published,
+   * saved or deleted does not matter.
+   */
+  const char * const * targets;
+  const size_t * target_lens; ///< The length of each of @ref targets.
+  size_t target_count;        ///< 0 to ::GDEFSTOR_FIELD_MAX_TARGETS.
 } GDEFCORE_Field;
 
 /**
@@ -956,7 +975,13 @@ GDEFCORE_API GDEFCORE_Result gdefcore_changeset_rate(
  * High risk requires @p confirmation equal to the touched machine names,
  * sorted, one per line, with no extra newline. Low risk ignores
  * @p confirmation. A stale epoch or sequence writes nothing; the touched
- * names are then available from gdefcore_changeset_conflict().
+ * names are then available from gdefcore_changeset_conflict(). So does a
+ * store that reports another writer won (busy): the call may be tried again.
+ *
+ * A changeset that breaks the rule of a reference's targets
+ * (GDEFCORE_Field::targets), or defines a target type that is not there,
+ * writes nothing, returns ::GDEFCORE_ERR_INVALID and says which field in
+ * gdefcore_changeset_refusal().
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_changeset_apply(
     GDEFCORE_Changeset * changeset, const char * confirmation,
@@ -1383,6 +1408,8 @@ typedef struct GDEFCORE_FieldInfo {
   int per_language;                    ///< Non-zero: a list per language.
   char subject[65];                    ///< PERSONAL: its subject field, or empty.
   size_t subject_len;                  ///< Length of @ref subject.
+  /** REFERENCE: how many target types (gdefcore_type_tree_field_target()). */
+  size_t target_count;
 } GDEFCORE_FieldInfo;
 
 /** @brief How many fields the type declares at every depth, groups included. */
@@ -1396,6 +1423,19 @@ GDEFCORE_API GDEFCORE_Result gdefcore_type_tree_field_count(
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_type_tree_field(GDEFCORE_Catalog * catalog,
     const char * name, size_t name_len, size_t index, GDEFCORE_FieldInfo * out);
+
+/**
+ * @brief Target type @p target of field @p index, in byte order.
+ *
+ * @param out_name Receives a copy, NUL-terminated; free it with
+ *   gdefcore_text_free().
+ * @param out_len Receives its length.
+ * @return ::GDEFCORE_OK, or ::GDEFCORE_ERR_INVALID for an index or a target
+ *   out of range.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_type_tree_field_target(
+    GDEFCORE_Catalog * catalog, const char * name, size_t name_len,
+    size_t index, size_t target, char ** out_name, size_t * out_len);
 
 /**
  * @brief One language's field tree of an entity, in texts (story S6d). Opaque.

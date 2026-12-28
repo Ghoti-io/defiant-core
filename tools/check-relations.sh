@@ -167,4 +167,10 @@ plant relation-grant-read-in-list-language-compiled src/access/access.c testRela
   '  gdefcore_plan_read_source(plan, 1);' \
   '  gdefcore_plan_read_source(plan, 0);'
 
+# A value of a column that names types is not looked up.
+plant relation-value-unchecked src/relation/relation.c testRelations \
+  'Relations.AColumnWithTargetsHoldsOnlyRecordsOfThoseTypes' \
+  '  rc = check_column_targets(catalog, stored, count, &decl);' \
+  '  rc = GDEFCORE_OK;'
+
 plant_finish

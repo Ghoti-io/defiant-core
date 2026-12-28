@@ -739,12 +739,21 @@ TEST_F(Personal, APersonalFieldWithNoSubjectSourceIsRefusedAtDeclaration) {
   /* A plain field cannot become personal in place, nor the reverse. */
   GDEFCORE_Field plain[3] = {Plain("title"), Plain("secret"),
       Plain("who", GDEFSTOR_FIELD_REFERENCE)};
+  static const char * const self[] = {"site.e"};
+  static const size_t self_len[] = {6};
+  plain[2].targets = self;
+  plain[2].target_lens = self_len;
+  plain[2].target_count = 1;
   EXPECT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog_, "site.e", 6,
       GDEFCORE_TYPE_CONTENT, plain, 3));
+  /* site.b's `who` holds a stored field's subject: it names no type. */
+  GDEFCORE_Field unnamed[3] = {plain[0], plain[1], plain[2]};
+  unnamed[2].target_count = 0;
   for (const char * t : {"site.e", "site.b"}) {
     ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
     ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_define(cs, t, 6,
-        GDEFCORE_TYPE_CONTENT, std::string(t) == "site.e" ? named : plain, 3));
+        GDEFCORE_TYPE_CONTENT, std::string(t) == "site.e" ? named : unnamed,
+        3));
     EXPECT_NE(GDEFCORE_OK, gdefcore_changeset_apply(cs, t, 6)) << t;
     gdefcore_changeset_destroy(cs);
   }

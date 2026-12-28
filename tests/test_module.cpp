@@ -1415,8 +1415,11 @@ struct Guest {
     x.cols[0].name = "a";
     x.cols[0].name_len = 1;
     x.cols[0].kind = GDEFCORE_RELATION_ENTITY;
-    x.cols[0].type_name = "t.size";
-    x.cols[0].type_name_len = 6;
+    static const char * const col_targets[] = {"t.size"};
+    static const size_t col_target_lens[] = {6};
+    x.cols[0].targets = col_targets;
+    x.cols[0].target_lens = col_target_lens;
+    x.cols[0].target_count = 1;
     x.cols[1].name = "b";
     x.cols[1].name_len = 1;
     x.cols[1].kind = GDEFCORE_RELATION_TEXT;

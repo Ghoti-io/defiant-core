@@ -65,6 +65,7 @@
 #include <sstream>
 #include <string>
 #include <utility>
+#include <list>
 #include <vector>
 
 namespace {
@@ -90,6 +91,7 @@ struct Def {
   int64_t range_max = 0;
   std::string pattern;
   std::vector<Def> kids;
+  std::string target; /* REFERENCE: the types it names, joined by `,` */
 };
 
 Def F(const char * name, int type, int scale = 0) {
@@ -129,6 +131,12 @@ Def Range(Def d, int64_t lo, int64_t hi) {
   return d;
 }
 
+/* A reference that names @p types, joined by `,`. */
+Def To(Def d, const std::string & types) {
+  d.target = types;
+  return d;
+}
+
 Def Pattern(Def d, const char * pattern) {
   d.pattern = pattern;
   return d;
@@ -146,6 +154,8 @@ Def G(const char * name, std::vector<Def> kids) {
 /* GDEFCORE_Field arrays for a tree of Defs; they live as long as this. */
 struct Fields {
   std::vector<std::unique_ptr<std::vector<GDEFCORE_Field>>> arrays;
+  std::list<std::vector<const char *>> names;
+  std::list<std::vector<size_t>> lens;
 
   const GDEFCORE_Field * Make(const std::vector<Def> & defs) {
     std::unique_ptr<std::vector<GDEFCORE_Field>> level(
@@ -175,6 +185,21 @@ struct Fields {
         f.children = Make(defs[i].kids);
         f.child_count = defs[i].kids.size();
       }
+      if (!defs[i].target.empty()) {
+        const std::string & all = defs[i].target;
+        names.emplace_back();
+        lens.emplace_back();
+        for (size_t at = 0, comma = 0; comma != std::string::npos;
+             at = comma + 1) {
+          comma = all.find(',', at);
+          names.back().push_back(all.data() + at);
+          lens.back().push_back(
+              (comma == std::string::npos ? all.size() : comma) - at);
+        }
+        f.targets = names.back().data();
+        f.target_lens = lens.back().data();
+        f.target_count = names.back().size();
+      }
       if (!defs[i].subject.empty()) {
         f.subject = defs[i].subject.c_str();
         f.subject_len = defs[i].subject.size();
@@ -192,7 +217,7 @@ std::vector<Def> PurchaseOrder() {
       Indexed(Required(F("number", T))),
       F("placed", GDEFSTOR_FIELD_DATE),
       F("total", D, 2),
-      Indexed(F("customer", GDEFSTOR_FIELD_REFERENCE)),
+      To(Indexed(F("customer", GDEFSTOR_FIELD_REFERENCE)), kPo),
       Many(F("notes", T)),
       G("lines",
           {Indexed(Required(F("sku", T))), F("qty", GDEFSTOR_FIELD_INTEGER),
@@ -907,12 +932,13 @@ class PoBase : public ::testing::Test {
  public:
   std::unique_ptr<Site> s;
   std::string po;
-  std::string customer = NewId();
+  std::string customer; /* a reserved id: the reference accepts it */
 
  protected:
   void Open(int backend) {
     s.reset(new Site(backend));
     ASSERT_EQ(GDEFCORE_OK, s->Define(kPo, PurchaseOrder()));
+    customer = s->Create(kPo);
     po = s->Create(kPo);
     uint64_t rev = 0;
     ASSERT_EQ(GDEFCORE_OK, s->Save(po, PoTree("PO-1", customer), &rev));
@@ -1837,7 +1863,7 @@ class GroupsRenderBase : public ::testing::Test {
         gdefcore_entity_create(catalog_, kPo, strlen(kPo), id, NULL));
     po_ = id;
     GDEFCORE_Changeset * cs = NULL;
-    GDEFCORE_Tree * t = Build(catalog_, PoTree("PO-7", NewId()));
+    GDEFCORE_Tree * t = Build(catalog_, PoTree("PO-7", po_));
     ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
     ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_save(cs, id, strlen(id), "en", 2, t));
     ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
@@ -2012,4 +2038,253 @@ int main(int argc, char ** argv) {
 #endif
   }
   return RUN_ALL_TESTS();
+}
+
+/* ---- what a reference may name ------------------------------------------ */
+
+namespace {
+
+const int kRef = GDEFSTOR_FIELD_REFERENCE;
+
+/* site.page and site.tag records to point at, and a site.post that does:
+ * `related` a page or a post, `tags` many tags, `items.of` a page. */
+struct Targets {
+  Site s;
+  std::string page, tag;
+
+  explicit Targets(int backend) : s(backend) {
+    const int T = GDEFSTOR_FIELD_TEXT;
+    EXPECT_EQ(GDEFCORE_OK, s.Define("site.page", {F("title", T)}));
+    EXPECT_EQ(GDEFCORE_OK, s.Define("site.tag", {F("title", T)}));
+    EXPECT_EQ(GDEFCORE_OK, s.Define("site.post", Post("site.page,site.post")));
+    page = s.Create("site.page");
+    tag = s.Create("site.tag");
+  }
+
+  static std::vector<Def> Post(const std::string & related) {
+    return {F("title", GDEFSTOR_FIELD_TEXT), To(F("related", kRef), related),
+        To(Many(F("tags", kRef)), "site.tag"),
+        G("items", {To(F("of", kRef), "site.page")})};
+  }
+
+  static Node Of(const std::string & field, const std::string & value) {
+    Node n;
+    n.Set("title", "t").Set(field, value);
+    return n;
+  }
+
+  /* Apply @p cs, destroy it, and give its refusal. */
+  GDEFCORE_Result Apply(GDEFCORE_Changeset * cs, const std::string & confirm,
+      std::string * why) {
+    GDEFCORE_Result rc = gdefcore_changeset_apply(cs, confirm.data(),
+        confirm.size());
+    size_t len = 0;
+    const char * r = gdefcore_changeset_refusal(cs, &len);
+    *why = r == NULL ? "" : std::string(r, len);
+    gdefcore_changeset_destroy(cs);
+    return rc;
+  }
+
+  GDEFCORE_Result Save(const std::string & id, const Node & n,
+      std::string * why, bool draft = false) {
+    GDEFCORE_Changeset * cs = NULL;
+    GDEFCORE_Tree * t = Build(s.catalog, n);
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(s.catalog, NULL, 0, &cs));
+    GDEFCORE_Result rc = (draft ? gdefcore_tree_save_draft
+                                : gdefcore_tree_save)(cs, id.data(), id.size(),
+        "en", 2, t);
+    gdefcore_tree_free(t);
+    if (rc != GDEFCORE_OK) {
+      gdefcore_changeset_destroy(cs);
+      return rc;
+    }
+    return Apply(cs, "", why);
+  }
+
+  /* Define @p type again in a changeset. */
+  GDEFCORE_Result Redefine(const std::string & type,
+      const std::vector<Def> & defs, std::string * why) {
+    Fields f;
+    GDEFCORE_Changeset * cs = NULL;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(s.catalog, NULL, 0, &cs));
+    GDEFCORE_Result rc = gdefcore_changeset_define(cs, type.data(),
+        type.size(), GDEFCORE_TYPE_CONTENT, f.Make(defs), defs.size());
+    if (rc != GDEFCORE_OK) {
+      gdefcore_changeset_destroy(cs);
+      return rc;
+    }
+    return Apply(cs, type, why);
+  }
+};
+
+bool Has(const std::string & text, const char * part) {
+  return text.find(part) != std::string::npos;
+}
+
+}  // namespace
+
+TEST(Targets, AValueNamesARecordOrReservedIdOfAListedType) {
+  for (int backend : {kMemory, kSqlite}) {
+    Targets t(backend);
+    std::string why;
+    const std::string post = t.s.Create("site.post");
+    /* A reserved id, itself included, and each of the listed types. */
+    EXPECT_EQ(GDEFCORE_OK, t.Save(post, t.Of("related", t.page), &why)) << why;
+    EXPECT_EQ(GDEFCORE_OK, t.Save(post, t.Of("related", post), &why)) << why;
+    Node n;
+    n.Set("title", "t").AddValue("tags", t.tag);
+    EXPECT_EQ(GDEFCORE_OK, t.Save(post, n, &why)) << why;
+    /* A type that is not listed, and an id of nothing: nothing is written. */
+    const Node bad[2] = {t.Of("related", t.tag), t.Of("related", NewId())};
+    for (const Node & b : bad) {
+      EXPECT_EQ(GDEFCORE_ERR_INVALID, t.Save(post, b, &why)) << backend;
+      EXPECT_TRUE(Has(why, "related")) << why;
+      EXPECT_EQ(GDEFCORE_ERR_INVALID, t.Save(post, b, &why, true))
+          << "a draft is held to the same rule";
+    }
+    /* In a group item too. */
+    Node g;
+    g.Set("title", "t").Add("items").Set("of", t.tag);
+    EXPECT_EQ(GDEFCORE_ERR_INVALID, t.Save(post, g, &why));
+    EXPECT_TRUE(Has(why, "items.of")) << why;
+  }
+}
+
+TEST(Targets, AListNarrowsOnlyWhenNothingPointsOutsideIt) {
+  Targets t(kMemory);
+  std::string why;
+  const std::string post = t.s.Create("site.post");
+  const std::string other = t.s.Create("site.post");
+  ASSERT_EQ(GDEFCORE_OK, t.Save(post, t.Of("related", t.page), &why)) << why;
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      t.Redefine("site.post", t.Post("site.post"), &why));
+  EXPECT_TRUE(Has(why, "related")) << why;
+  /* Only history points at a page once the value is changed. */
+  ASSERT_EQ(GDEFCORE_OK, t.Save(post, t.Of("related", other), &why)) << why;
+  EXPECT_EQ(GDEFCORE_OK,
+      t.Redefine("site.post", t.Post("site.post"), &why)) << why;
+  /* A revert to the revision with the dropped type writes nothing. */
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_revert_to(t.s.catalog, post.data(),
+      post.size(), 1, NULL, 0, &cs));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, t.Apply(cs, "", &why));
+  EXPECT_TRUE(Has(why, "related")) << why;
+  /* Widening is always allowed. */
+  EXPECT_EQ(GDEFCORE_OK,
+      t.Redefine("site.post", t.Post("site.post,site.tag"), &why)) << why;
+  EXPECT_EQ(GDEFCORE_OK, t.Save(post, t.Of("related", t.tag), &why)) << why;
+}
+
+TEST(Targets, ATargetIsDefinedAlreadyOrInTheSameChangeset) {
+  Site s(kMemory);
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      s.Define("site.a", {To(F("r", kRef), "site.ghost")}));
+  EXPECT_EQ(GDEFCORE_OK, s.Define("site.self", {To(F("r", kRef), "site.self")}));
+  Targets t(kMemory);
+  std::string why;
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      t.Redefine("site.a", {To(F("r", kRef), "site.ghost")}, &why));
+  EXPECT_TRUE(Has(why, "site.ghost")) << why;
+  /* Two that name each other. */
+  Fields f;
+  std::vector<Def> a = {To(F("r", kRef), "site.b")};
+  std::vector<Def> b = {To(F("r", kRef), "site.a")};
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(t.s.catalog, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_define(cs, "site.a", 6,
+      GDEFCORE_TYPE_CONTENT, f.Make(a), 1));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_define(cs, "site.b", 6,
+      GDEFCORE_TYPE_CONTENT, f.Make(b), 1));
+  EXPECT_EQ(GDEFCORE_OK, t.Apply(cs, "site.a\nsite.b", &why)) << why;
+}
+
+TEST(Targets, TheDeclarationIsChecked) {
+  Targets t(kMemory); /* declares site.page */
+  Site & s = t.s;
+  const int T = GDEFSTOR_FIELD_TEXT;
+  std::string why;
+  const Def refused[] = {
+      F("r", kRef),                                    /* names none */
+      To(F("r", kRef), "site.page,site.page"),         /* one twice */
+      To(F("r", kRef), "Site Page"),                   /* not a name */
+      To(F("r", kRef), "core.entity_type"),            /* never a target */
+      To(F("r", T), "site.page"),                      /* not a reference */
+  };
+  for (const Def & d : refused) {
+    EXPECT_EQ(GDEFCORE_ERR_INVALID, s.Define("site.x", {d})) << d.target;
+  }
+  EXPECT_EQ(GDEFCORE_ERR_LIMIT, s.Define("site.x", {To(F("r", kRef),
+      "site.a,site.b,site.c,site.d,site.e,site.f,site.g,site.h,site.i")}));
+  /* A personal field's subject holds a subject id: it names none, and keeps
+   * naming none when the personal field is retired. */
+  Def note = F("note", T);
+  note.personal = 1;
+  note.subject = "who";
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      s.Define("site.x", {To(F("who", kRef), "site.page"), note}));
+  ASSERT_EQ(GDEFCORE_OK, s.Define("site.case", {F("who", kRef), note}));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      t.Redefine("site.case", {To(F("who", kRef), "site.page")}, &why));
+  EXPECT_EQ(GDEFCORE_OK,
+      t.Redefine("site.case", {F("who", kRef)}, &why)) << why;
+}
+
+TEST(Targets, APatchCarriesEveryTargetBack) {
+  Site s(kMemory);
+  const std::string stem = "site." + std::string(100, 'n');
+  std::string all;
+  for (int i = 0; i < 8; i++) {
+    const std::string name = stem + std::to_string(i);
+    ASSERT_EQ(GDEFCORE_OK,
+        s.Define(name.c_str(), {F("x", GDEFSTOR_FIELD_TEXT)}));
+    all += (i == 0 ? "" : ",") + name;
+  }
+  Fields f;
+  std::vector<Def> defs = {To(Many(F("r", kRef)), all)};
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(s.catalog, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_define(cs, "site.wide", 9,
+      GDEFCORE_TYPE_CONTENT, f.Make(defs), 1));
+  PatchText text = Serialized(s.catalog, cs);
+  gdefcore_changeset_destroy(cs);
+  GDEFCORE_Changeset * parsed = NULL;
+  ASSERT_EQ(GDEFCORE_OK, Parsed(s.catalog, text, &parsed));
+  EXPECT_EQ(text, Serialized(s.catalog, parsed));
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(parsed, "site.wide", 9));
+  gdefcore_changeset_destroy(parsed);
+  for (size_t i = 0; i < 8; i++) {
+    char * name = NULL;
+    size_t len = 0;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_type_tree_field_target(s.catalog,
+        "site.wide", 9, 0, i, &name, &len));
+    EXPECT_EQ(stem + std::to_string(i), std::string(name, len));
+    gdefcore_text_free(s.catalog, name);
+  }
+  char * none = NULL;
+  size_t len = 0;
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_type_tree_field_target(s.catalog,
+      "site.wide", 9, 0, 8, &none, &len));
+  /* A `to:` word that is not a list of names, and a ninth. */
+  for (const char * bad : {"to:", "to:site.a,", "to:,site.a", "to:Site"}) {
+    PatchText broken = text;
+    for (auto & file : broken) {
+      size_t at = file.second.find("to:");
+      if (at != std::string::npos) {
+        file.second = "optional many reference " + std::string(bad);
+      }
+    }
+    GDEFCORE_Changeset * out = NULL;
+    EXPECT_EQ(GDEFCORE_ERR_CORRUPT, Parsed(s.catalog, broken, &out)) << bad;
+  }
+  PatchText ninth = text;
+  for (auto & file : ninth) {
+    size_t at = file.second.find("to:");
+    if (at != std::string::npos) {
+      file.second += ",site.more";
+    }
+  }
+  GDEFCORE_Changeset * out = NULL;
+  EXPECT_EQ(GDEFCORE_ERR_LIMIT, Parsed(s.catalog, ninth, &out));
 }

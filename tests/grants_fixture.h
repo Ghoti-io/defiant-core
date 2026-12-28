@@ -67,6 +67,8 @@ struct ModDef {
   std::vector<GDEFCORE_Module_Grant> grants;
   std::vector<GDEFCORE_Module_Relation> relations;
   std::list<std::vector<GDEFCORE_Module_Relation_Column> > relation_columns;
+  std::list<std::vector<const char *> > column_targets;
+  std::list<std::vector<size_t> > column_target_lens;
   std::vector<std::string> lines;   /* the confirmation lines the test expects */
   /* Access callbacks (story A6), each with the service that carries it. */
   std::list<GDEFCORE_Module_Access_Callback> callback_tables;
@@ -342,7 +344,7 @@ struct ModDef {
     subs.push_back(sub);
   }
 
-  /** A relation: its columns as (name, kind, type). */
+  /** A relation: its columns as (name, kind, types joined by `,`). */
   struct Col {
     std::string name;
     int kind;
@@ -360,8 +362,20 @@ struct ModDef {
       column.name_len = c.name.size();
       column.kind = c.kind;
       if (!c.type.empty()) {
-        column.type_name = S(c.type);
-        column.type_name_len = c.type.size();
+        std::vector<const char *> names;
+        std::vector<size_t> sizes;
+        for (size_t at = 0, comma = 0; comma != std::string::npos; at = comma + 1) {
+          comma = c.type.find(',', at);
+          const std::string one = c.type.substr(
+              at, comma == std::string::npos ? std::string::npos : comma - at);
+          names.push_back(S(one));
+          sizes.push_back(one.size());
+        }
+        column_targets.push_back(names);
+        column_target_lens.push_back(sizes);
+        column.targets = column_targets.back().data();
+        column.target_lens = column_target_lens.back().data();
+        column.target_count = names.size();
       }
       columns.push_back(column);
     }

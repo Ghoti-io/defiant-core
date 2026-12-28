@@ -19,7 +19,8 @@ its definition (`GDEFCORE_Field::subject`):
 
 - a sibling reference: a single, non-personal `REFERENCE` field in the same
   group, whose value in the same item is the subject (a group's personal
-  field must name one, story S6d); or
+  field must name one, story S6d). It holds a subject id, not a record's, so
+  it names no target type (entities.md); or
 - nothing, which means the entity's own subject. Only a type declared with
   `GDEFCORE_TYPE_SUBJECTS` ORed into its kind has one: its entities are
   subjects. Core makes each entity's subject when its id is made

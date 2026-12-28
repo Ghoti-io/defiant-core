@@ -966,9 +966,26 @@ static void build_relations(Build * b, const GDEFCORE_Module_Manifest * m) {
       dr->cols[c].name = dup_str(b, col.name, col.name_len, "relation", i);
       dr->cols[c].name_len = col.name_len;
       dr->cols[c].kind = col.kind;
-      dr->cols[c].type_name = dup_str(b, col.type_name, col.type_name_len,
-          "relation", i);
-      dr->cols[c].type_name_len = col.type_name_len;
+      if (col.target_count > GDEFSTOR_FIELD_MAX_TARGETS) {
+        build_fail(b, GDEFCORE_ERR_LIMIT, "relation", i);
+        break;
+      }
+      if (col.target_count > 0 &&
+          (col.targets == NULL || col.target_lens == NULL)) {
+        build_fail(b, GDEFCORE_ERR_INVALID, "relation", i);
+        break;
+      }
+      {
+        size_t k;
+        for (k = 0; k < col.target_count; k++) {
+          dr->targets[c][k] = dup_str(b, col.targets[k], col.target_lens[k],
+              "relation", i);
+          dr->target_lens[c][k] = col.target_lens[k];
+        }
+      }
+      dr->cols[c].targets = dr->targets[c];
+      dr->cols[c].target_lens = dr->target_lens[c];
+      dr->cols[c].target_count = col.target_count;
     }
     dr->pub.columns = dr->cols;
     dr->pub.ncolumns = r.ncolumns;
@@ -977,9 +994,16 @@ static void build_relations(Build * b, const GDEFCORE_Module_Manifest * m) {
   if (b->rc == GDEFCORE_OK && d->nrelations > 1) {
     qsort(d->relations, d->nrelations, sizeof *d->relations, cmp_relation);
   }
-  /* The sort moved the rows; each still points at its own columns. */
+  /* The sort moved the rows; each still points at its own columns and their
+   * targets. */
   for (i = 0; b->rc == GDEFCORE_OK && i < d->nrelations; i++) {
-    d->relations[i].pub.columns = d->relations[i].cols;
+    DeclRelation * dr = &d->relations[i];
+    size_t k;
+    dr->pub.columns = dr->cols;
+    for (k = 0; k < dr->pub.ncolumns; k++) {
+      dr->cols[k].targets = dr->targets[k];
+      dr->cols[k].target_lens = dr->target_lens[k];
+    }
   }
 }
 
@@ -1791,6 +1815,9 @@ static int column_name_ok(const char * s, size_t n) {
   return 1;
 }
 
+/* The longest type name (a machine name). */
+enum { kTargetNameMax = 128 };
+
 static int check_relations(const DeclRef * refs, size_t n, Say * say) {
   size_t m;
   size_t i;
@@ -1851,15 +1878,32 @@ static int check_relations(const DeclRef * refs, size_t n, Say * say) {
               show(b, col->name, col->name_len));
           return 1;
         }
-        if (col->type_name_len > 0 &&
-            (col->kind != GDEFCORE_RELATION_ENTITY ||
-                !text_ok(col->type_name, col->type_name_len, 0))) {
-          SAY(say,
-              "Module %s: relation '%s' column '%s' names a type, which only "
-              "an entity column may.",
-              d->module, show(a, r->name, r->name_len),
-              show(b, col->name, col->name_len));
-          return 1;
+        for (k = 0; k < col->target_count; k++) {
+          size_t j;
+          if (col->kind != GDEFCORE_RELATION_ENTITY) {
+            SAY(say,
+                "Module %s: relation '%s' column '%s' names a type, which only "
+                "an entity column may.",
+                d->module, show(a, r->name, r->name_len),
+                show(b, col->name, col->name_len));
+            return 1;
+          }
+          for (j = 0; j < k; j++) {
+            if (span_is(col->targets[j], col->target_lens[j], col->targets[k],
+                    col->target_lens[k])) {
+              break;
+            }
+          }
+          if (j < k || col->target_lens[k] == 0 ||
+              col->target_lens[k] > kTargetNameMax ||
+              !text_ok(col->targets[k], col->target_lens[k], 0)) {
+            SAY(say,
+                "Module %s: relation '%s' column '%s' names a type that is "
+                "empty, over %d bytes, unreadable or named twice.",
+                d->module, show(a, r->name, r->name_len),
+                show(b, col->name, col->name_len), kTargetNameMax);
+            return 1;
+          }
         }
       }
     }

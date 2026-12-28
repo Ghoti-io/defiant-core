@@ -70,6 +70,9 @@
 #define decls_free gdefcore_ent_decls_free
 #define decls_copy gdefcore_ent_decls_copy
 
+/* A refusal's sentence: a field path and a type name, with room to spare. */
+enum { kReasonBytes = 1024 };
+
 static const char kAlpha[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 static void limits_fill(GDEFCORE_Limits * limits) {
@@ -1076,6 +1079,37 @@ static size_t field_subject(const GDEFCORE_Field * field, const char ** out) {
   return field->subject_len;
 }
 
+/* A field's target types as given: only a reference that is not personal
+ * names any, each a type name, once. Which references must name one is
+ * check_required_targets()'s. */
+static GDEFCORE_Result check_targets(const GDEFCORE_Field * field, int type) {
+  size_t i;
+  size_t j;
+  if (field->target_count == 0) {
+    return GDEFCORE_OK;
+  }
+  if (type != GDEFSTOR_FIELD_REFERENCE || field_personal(field) ||
+      field->targets == NULL || field->target_lens == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  if (field->target_count > GDEFSTOR_FIELD_MAX_TARGETS) {
+    return GDEFCORE_ERR_LIMIT;
+  }
+  for (i = 0; i < field->target_count; i++) {
+    const char * name = field->targets[i];
+    size_t n = field->target_lens[i];
+    if (name == NULL || !machine_ok(name, n) || builtin_name(name, n)) {
+      return GDEFCORE_ERR_INVALID;
+    }
+    for (j = 0; j < i; j++) {
+      if (span_eq(name, n, field->targets[j], field->target_lens[j])) {
+        return GDEFCORE_ERR_INVALID;
+      }
+    }
+  }
+  return GDEFCORE_OK;
+}
+
 /* One group's fields (the root group's at @p depth 0), and every group below
  * them (story S6d). @p total counts the fields at every depth. @p subjects:
  * the type's entities are subjects (::GDEFCORE_TYPE_SUBJECTS). */
@@ -1114,6 +1148,12 @@ static GDEFCORE_Result check_level(const GDEFCORE_Field * fields, size_t count,
                 : scale != 0)) {
       return GDEFCORE_ERR_INVALID;
     }
+    {
+      GDEFCORE_Result tr = check_targets(&fields[i], type);
+      if (tr != GDEFCORE_OK) {
+        return tr;
+      }
+    }
     if (type == GDEFSTOR_FIELD_GROUP) {
       GDEFCORE_Result gr;
       /* A group has no value: nothing personal, indexed or constrained. */
@@ -1146,8 +1186,10 @@ static GDEFCORE_Result check_level(const GDEFCORE_Field * fields, size_t count,
       for (j = 0; j < count; j++) {
         if (j != i && span_eq(fields[j].name, fields[j].name_len, subject,
                           subject_len)) {
+          /* It holds a subject id, not a record's: it names no target. */
           if (field_type_of(&fields[j]) != GDEFSTOR_FIELD_REFERENCE ||
-              fields[j].many || field_personal(&fields[j])) {
+              fields[j].many || field_personal(&fields[j]) ||
+              fields[j].target_count != 0) {
             return GDEFCORE_ERR_INVALID;
           }
           found = 1;
@@ -1241,6 +1283,161 @@ static size_t fields_total(const GDEFCORE_Field * fields, size_t count) {
   return n;
 }
 
+static int span_order(const char * a, size_t an, const char * b, size_t bn) {
+  size_t n = an < bn ? an : bn;
+  int c = n == 0 ? 0 : memcmp(a, b, n);
+  if (c != 0) {
+    return c;
+  }
+  return an < bn ? -1 : (an > bn ? 1 : 0);
+}
+
+/* A field's targets into its decl, sorted by bytes. */
+static GDEFCORE_Result copy_targets(const GDEFCORE_Allocator * alloc,
+    const GDEFCORE_Field * field, GDEFCORE_Decl * decl) {
+  size_t i;
+  size_t j;
+  for (i = 0; i < field->target_count; i++) {
+    char * copy = dup_span(alloc, field->targets[i], field->target_lens[i]);
+    if (copy == NULL) {
+      return GDEFCORE_ERR_OOM;
+    }
+    for (j = i; j > 0 && span_order(decl->targets[j - 1],
+                             decl->target_lens[j - 1], copy,
+                             field->target_lens[i]) > 0;
+        j--) {
+      decl->targets[j] = decl->targets[j - 1];
+      decl->target_lens[j] = decl->target_lens[j - 1];
+    }
+    decl->targets[j] = copy;
+    decl->target_lens[j] = field->target_lens[i];
+    decl->ntargets = i + 1;
+  }
+  return GDEFCORE_OK;
+}
+
+/* Where a path's own name starts. */
+static size_t leaf_at(const char * path, size_t n) {
+  while (n > 0 && path[n - 1] != '.') {
+    n -= 1;
+  }
+  return n;
+}
+
+/* Whether a personal field, one of @p decls or one @p stored keeps (retired
+ * ones too), names the field at @p d's path as its subject. */
+static int names_a_subject(const GDEFCORE_Decl * decls, size_t n,
+    const GDEFSTOR_Type * stored, const GDEFCORE_Decl * d) {
+  size_t at = leaf_at(d->name.p, d->name.n);
+  const char * leaf = d->name.p + at;
+  size_t leaf_len = d->name.n - at;
+  size_t count = stored == NULL ? 0 : gdefstor_type_field_count(stored);
+  size_t i;
+  for (i = 0; i < n; i++) {
+    if (decls[i].personal &&
+        span_eq(decls[i].name.p, leaf_at(decls[i].name.p, decls[i].name.n),
+            d->name.p, at) &&
+        span_eq(decls[i].subject.p, decls[i].subject.n, leaf, leaf_len)) {
+      return 1;
+    }
+  }
+  for (i = 0; i < count; i++) {
+    GDEFSTOR_FieldInfo info;
+    memset(&info, 0, sizeof info);
+    info.size = sizeof info;
+    if (gdefstor_type_field(stored, i, &info) == GDEFSTOR_OK &&
+        (info.flags & GDEFSTOR_FIELD_PERSONAL) != 0 && info.subject != NULL &&
+        span_eq(info.path, leaf_at(info.path, info.path_len), d->name.p, at) &&
+        span_eq(info.subject, info.subject_len, leaf, leaf_len)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* Every reference names a target, except a personal one and one that holds a
+ * subject id, which name none. @p name is the type, whose stored declaration
+ * keeps the retired personal fields. */
+static GDEFCORE_Result check_required_targets(GDEFCORE_Catalog * cat,
+    const char * name, size_t name_len, const GDEFCORE_Decl * decls,
+    size_t n) {
+  GDEFSTOR_Type * stored = NULL;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  GDEFSTOR_Result src = gdefstor_type_get(cat->store,
+      (const char *)cat->tenant, cat->tenant_len, name, name_len, &stored);
+  size_t i;
+  if (src != GDEFSTOR_OK && src != GDEFSTOR_ERR_INVALID) {
+    return map_stor(src);
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < n; i++) {
+    const GDEFCORE_Decl * d = &decls[i];
+    if (d->type != GDEFSTOR_FIELD_REFERENCE || d->personal) {
+      continue;
+    }
+    if (names_a_subject(decls, n, stored, d) ? d->ntargets != 0
+                                              : d->ntargets == 0) {
+      rc = GDEFCORE_ERR_INVALID;
+    }
+  }
+  gdefstor_type_free(stored);
+  return rc;
+}
+
+/* That every target of a type's references is a type @p write can see: one
+ * defined before, or one it has defined itself. ::GDEFCORE_ERR_INVALID names
+ * the field and the type in @p reason. */
+static GDEFCORE_Result check_targets_exist(GDEFSTOR_Write * write,
+    const char * name, size_t name_len, const GDEFCORE_Decl * decls, size_t n,
+    char * reason, size_t cap) {
+  size_t i;
+  size_t k;
+  for (i = 0; i < n; i++) {
+    for (k = 0; k < decls[i].ntargets; k++) {
+      GDEFSTOR_Type * t = NULL;
+      GDEFSTOR_Result src = gdefstor_write_type_get(write, decls[i].targets[k],
+          decls[i].target_lens[k], &t);
+      gdefstor_type_free(t);
+      if (src == GDEFSTOR_ERR_INVALID) {
+        snprintf(reason, cap,
+            "field %.*s of %.*s: target type %.*s is not defined",
+            (int)decls[i].name.n, decls[i].name.p, (int)name_len, name,
+            (int)decls[i].target_lens[k], decls[i].targets[k]);
+        return GDEFCORE_ERR_INVALID;
+      }
+      if (src != GDEFSTOR_OK) {
+        return map_stor(src);
+      }
+    }
+  }
+  return GDEFCORE_OK;
+}
+
+/* check_targets_exist() for every definition of a changeset, once all its
+ * operations are in the write; a refusal says which field and type. */
+static GDEFCORE_Result changeset_targets_exist(GDEFCORE_Changeset * cs,
+    GDEFSTOR_Write * write) {
+  char reason[kReasonBytes];
+  size_t i;
+  for (i = 0; i < cs->nops; i++) {
+    const GDEFCORE_Op * op = &cs->ops[i];
+    GDEFCORE_Result rc;
+    if (op->kind != GDEFCORE_OP_DEFINE) {
+      continue;
+    }
+    reason[0] = '\0';
+    rc = check_targets_exist(write, op->machine.p, op->machine.n, op->decls,
+        op->ndecls, reason, sizeof reason);
+    if (rc != GDEFCORE_OK) {
+      if (reason[0] != '\0' && gdefcore_changeset_set_refusal(cs, reason,
+                                   strlen(reason)) != GDEFCORE_OK) {
+        return GDEFCORE_ERR_OOM;
+      }
+      return rc;
+    }
+  }
+  return GDEFCORE_OK;
+}
+
 static GDEFCORE_Result fill_decls(const GDEFCORE_Allocator * alloc,
     const GDEFCORE_Field * fields, size_t count, const char * prefix,
     size_t prefix_len, GDEFCORE_Decl * decls, size_t * at) {
@@ -1273,6 +1470,9 @@ static GDEFCORE_Result fill_decls(const GDEFCORE_Allocator * alloc,
     d->translatable = fields[i].translatable ? 1 : 0;
     d->per_language = fields[i].per_language ? 1 : 0;
     cr = copy_constraints(alloc, &fields[i], d);
+    if (cr == GDEFCORE_OK) {
+      cr = copy_targets(alloc, &fields[i], d);
+    }
     if (cr == GDEFCORE_OK && subject_len > 0) {
       cr = text_set(alloc, &d->subject, subject, subject_len);
     }
@@ -1525,6 +1725,11 @@ GDEFCORE_Result gdefcore_type_define(GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
+  rc = check_required_targets(catalog, name, name_len, decls, ndecls);
+  if (rc != GDEFCORE_OK) {
+    decls_free(catalog->alloc, decls, ndecls);
+    return rc;
+  }
   rc = map_stor(gdefstor_write_begin(catalog->store, (const char *)catalog->tenant,
       catalog->tenant_len, NULL, &write));
   if (rc != GDEFCORE_OK) {
@@ -1540,6 +1745,12 @@ GDEFCORE_Result gdefcore_type_define(GDEFCORE_Catalog * catalog,
   }
   rc = write_type(catalog, write, name, name_len, kind_of(kind),
       (kind & GDEFCORE_TYPE_SUBJECTS) != 0, decls, ndecls, NULL, 0);
+  if (rc == GDEFCORE_OK) {
+    /* Read through the write, so a type may name itself. */
+    char reason[kReasonBytes];
+    rc = check_targets_exist(write, name, name_len, decls, ndecls, reason,
+        sizeof reason);
+  }
   decls_free(catalog->alloc, decls, ndecls);
   if (rc != GDEFCORE_OK) {
     gdefstor_write_abort(write);
@@ -2110,6 +2321,13 @@ GDEFCORE_Result gdefcore_changeset_define(GDEFCORE_Changeset * changeset,
   rc = fields_to_decls(changeset->catalog->alloc, fields, field_count, &decls,
       &ndecls);
   if (rc != GDEFCORE_OK) {
+    gcu_allocator_free(changeset->catalog->alloc, existing_id);
+    return rc;
+  }
+  rc = check_required_targets(changeset->catalog, name, name_len, decls,
+      ndecls);
+  if (rc != GDEFCORE_OK) {
+    decls_free(changeset->catalog->alloc, decls, ndecls);
     gcu_allocator_free(changeset->catalog->alloc, existing_id);
     return rc;
   }
@@ -3653,6 +3871,7 @@ GDEFCORE_Result gdefcore_type_tree_field(GDEFCORE_Catalog * catalog,
   info.indexed = d->indexed;
   info.translatable = d->translatable;
   info.per_language = d->per_language;
+  info.target_count = d->ntargets;
   if (d->subject.n > 0) {
     memcpy(info.subject, d->subject.p, d->subject.n);
     info.subject_len = d->subject.n;
@@ -3660,6 +3879,35 @@ GDEFCORE_Result gdefcore_type_tree_field(GDEFCORE_Catalog * catalog,
   decls_free(catalog->alloc, decls, n);
   *out = info;
   return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_type_tree_field_target(GDEFCORE_Catalog * catalog,
+    const char * name, size_t name_len, size_t index, size_t target,
+    char ** out_name, size_t * out_len) {
+  GDEFCORE_Decl * decls = NULL;
+  size_t n = 0;
+  GDEFCORE_Result rc;
+  if (catalog == NULL || out_name == NULL || out_len == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  rc = load_type(catalog, name, name_len, NULL, &decls, &n, NULL, NULL, NULL);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  if (index >= n || target >= decls[index].ntargets) {
+    rc = GDEFCORE_ERR_INVALID;
+  } else {
+    char * copy = dup_span(catalog->alloc, decls[index].targets[target],
+        decls[index].target_lens[target]);
+    if (copy == NULL) {
+      rc = GDEFCORE_ERR_OOM;
+    } else {
+      *out_name = copy;
+      *out_len = decls[index].target_lens[target];
+    }
+  }
+  decls_free(catalog->alloc, decls, n);
+  return rc;
 }
 
 GDEFCORE_Result gdefcore_changeset_accept_sealed(
@@ -5860,14 +6108,49 @@ GDEFCORE_Result gdefcore_changeset_apply(GDEFCORE_Changeset * changeset,
     rc = gdefcore_ent_job_done(changeset, write);
   }
   if (rc == GDEFCORE_OK && !conflict) {
+    rc = changeset_targets_exist(changeset, write);
+  }
+  if (rc == GDEFCORE_OK && !conflict) {
     /* The config epoch moves in the write that applies the changeset
      * (AD-31). An aborted write may leave a gap; only committed values
      * are compared. */
     rc = map_stor(gdefstor_counter_next(write, GDEFCORE_ENT_EPOCH,
         sizeof GDEFCORE_ENT_EPOCH - 1, &next_epoch));
   }
+  /* Another writer won (PostgreSQL says so of any statement): a conflict, to
+   * be tried again. */
+  if (rc == GDEFCORE_ERR_BUSY) {
+    rc = GDEFCORE_OK;
+    conflict = 1;
+  }
+  if (rc == GDEFCORE_OK && !conflict) {
+    /* The port's target rule, asked before the commit for the reason it
+     * gives. A writer that lost to another (PostgreSQL says BUSY) is a
+     * conflict, to be tried again. */
+    char reason[kReasonBytes];
+    GDEFSTOR_Result src = gdefstor_write_check(write, reason, sizeof reason);
+    if (src == GDEFSTOR_ERR_BUSY) {
+      conflict = 1;
+    } else {
+      rc = map_stor(src);
+      if (src == GDEFSTOR_ERR_INVALID && reason[0] != '\0' &&
+          gdefcore_changeset_set_refusal(changeset, reason,
+              strlen(reason)) != GDEFCORE_OK) {
+        rc = GDEFCORE_ERR_OOM;
+      }
+    }
+  }
   if (rc != GDEFCORE_OK || conflict) {
     gdefstor_write_abort(write);
+  } else {
+    GDEFSTOR_Result src = gdefstor_write_commit(write);
+    if (src == GDEFSTOR_ERR_BUSY) {
+      conflict = 1;
+    } else {
+      rc = map_stor(src);
+    }
+  }
+  if (rc != GDEFCORE_OK || conflict) {
     if (changeset->catalog->host != NULL) {
       gdefcore_module_clear_pending(changeset->catalog->host);
     }
@@ -5875,16 +6158,6 @@ GDEFCORE_Result gdefcore_changeset_apply(GDEFCORE_Changeset * changeset,
       changeset->ops[i].written = 0;
     }
     return rc != GDEFCORE_OK ? rc : name_list(changeset);
-  }
-  rc = map_stor(gdefstor_write_commit(write));
-  if (rc != GDEFCORE_OK) {
-    if (changeset->catalog->host != NULL) {
-      gdefcore_module_clear_pending(changeset->catalog->host);
-    }
-    for (i = 0; i < changeset->nops; i++) {
-      changeset->ops[i].written = 0;
-    }
-    return rc;
   }
   changeset->applied = 1;
   changeset->epoch = next_epoch;
@@ -5940,6 +6213,9 @@ GDEFCORE_Result gdefcore_ent_apply_in(GDEFCORE_Changeset * changeset,
       continue;
     }
     rc = apply_op(changeset, write, op, when, &conflict);
+  }
+  if (rc == GDEFCORE_OK && !conflict) {
+    rc = changeset_targets_exist(changeset, write);
   }
   if (rc == GDEFCORE_OK && !conflict) {
     rc = map_stor(gdefstor_counter_next(write, GDEFCORE_ENT_EPOCH,
@@ -6450,6 +6726,22 @@ static GDEFCORE_Result layer_files(const GDEFCORE_Changeset * cs,
   return rc;
 }
 
+/* ` to:site.page,site.post`, or nothing for a field that names no target. */
+static int targets_word(const GDEFCORE_Decl * d, char * out, size_t cap) {
+  size_t at = 0;
+  size_t i;
+  out[0] = '\0';
+  for (i = 0; i < d->ntargets; i++) {
+    int n = snprintf(out + at, cap - at, "%s%.*s", i == 0 ? " to:" : ",",
+        (int)d->target_lens[i], d->targets[i]);
+    if (n < 0 || (size_t)n >= cap - at) {
+      return 0;
+    }
+    at += (size_t)n;
+  }
+  return 1;
+}
+
 GDEFCORE_Result gdefcore_changeset_serialize(const GDEFCORE_Changeset * changeset,
     GDEFCORE_Patch ** out_files, size_t * out_count) {
   const GDEFCORE_Allocator * alloc;
@@ -6517,7 +6809,9 @@ GDEFCORE_Result gdefcore_changeset_serialize(const GDEFCORE_Changeset * changese
                                                      : "required one")
                                 : (op->decls[f].many ? "optional many"
                                                      : "optional one");
-        char flag[160];
+        /* The words, and `to:` with every target a field may name. */
+        char flag[160 + 4 + GDEFSTOR_FIELD_MAX_TARGETS * 129];
+        char to[5 + GDEFSTOR_FIELD_MAX_TARGETS * 129];
         char personal[80];
         char scale[8];
         char * suffix = NULL;
@@ -6539,8 +6833,12 @@ GDEFCORE_Result gdefcore_changeset_serialize(const GDEFCORE_Changeset * changese
         } else if (op->decls[f].personal) {
           snprintf(personal, sizeof personal, " personal");
         }
-        fn = snprintf(flag, sizeof flag, "%s%s%s%s%s%s%s%s", word, personal,
-            tw != NULL ? " " : "", tw != NULL ? tw : "", scale,
+        if (!targets_word(&op->decls[f], to, sizeof to)) {
+          rc = GDEFCORE_ERR_LIMIT;
+          break;
+        }
+        fn = snprintf(flag, sizeof flag, "%s%s%s%s%s%s%s%s%s", word, personal,
+            tw != NULL ? " " : "", tw != NULL ? tw : "", scale, to,
             op->decls[f].indexed ? " indexed" : "",
             op->decls[f].translatable ? " translatable" : "",
             op->decls[f].per_language ? " per-language" : "");
@@ -7291,8 +7589,66 @@ static void patch_fields_free(const GDEFCORE_Allocator * alloc,
   size_t i;
   for (i = 0; i < count; i++) {
     gcu_allocator_free(alloc, (void *)fields[i].pattern);
+    gcu_allocator_free(alloc, (void *)fields[i].targets);
   }
   gcu_allocator_free(alloc, fields);
+}
+
+/* What a field line's `to:` holds, one past the limit so that the definition
+ * is the one to refuse it. @ref names comes first: freeing it frees both. */
+typedef struct PatchTargets {
+  const char * names[GDEFSTOR_FIELD_MAX_TARGETS + 1];
+  size_t lens[GDEFSTOR_FIELD_MAX_TARGETS + 1];
+} PatchTargets;
+
+/* Take a trailing ` to:<type>,<type>` off a field line into @p field, whose
+ * target names are borrowed from the line. */
+static GDEFCORE_Result strip_targets(const GDEFCORE_Allocator * alloc,
+    const uint8_t * body, size_t * len, GDEFCORE_Field * field) {
+  const char * list;
+  PatchTargets * block;
+  size_t at = *len;
+  size_t n;
+  size_t count = 1;
+  size_t start = 0;
+  size_t i;
+  size_t k = 0;
+  while (at > 0 && body[at - 1] != ' ') {
+    at -= 1;
+  }
+  if (at == 0 || *len - at < 3 || memcmp(body + at, "to:", 3) != 0) {
+    return GDEFCORE_OK;
+  }
+  list = (const char *)body + at + 3;
+  n = *len - at - 3;
+  for (i = 0; i < n; i++) {
+    count += list[i] == ',' ? 1u : 0u;
+  }
+  if (count > GDEFSTOR_FIELD_MAX_TARGETS + 1) {
+    return GDEFCORE_ERR_LIMIT;
+  }
+  block = (PatchTargets *)mem0(alloc, sizeof *block);
+  if (block == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  for (i = 0; i <= n; i++) {
+    if (i < n && list[i] != ',') {
+      continue;
+    }
+    if (!machine_ok(list + start, i - start)) {
+      gcu_allocator_free(alloc, block);
+      return GDEFCORE_ERR_CORRUPT;
+    }
+    block->names[k] = list + start;
+    block->lens[k] = i - start;
+    k += 1;
+    start = i + 1;
+  }
+  field->targets = block->names;
+  field->target_lens = block->lens;
+  field->target_count = count;
+  *len = at - 1;
+  return GDEFCORE_OK;
 }
 
 /* The field tree of @p flat, in whatever order its paths came: each level's
@@ -7588,6 +7944,7 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
             gdefcore_changeset_destroy(cs);
             return rc;
           }
+          memset(&flat[nfields], 0, sizeof flat[nfields]);
           memset(&extra, 0, sizeof extra);
           pipe = memchr(body, '|', body_len);
           flag_len = pipe == NULL ? body_len : (size_t)(pipe - body);
@@ -7609,6 +7966,14 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
             per_language = strip_word(body, &body_len, "per-language");
             translatable = strip_word(body, &body_len, "translatable");
             indexed = strip_word(body, &body_len, "indexed");
+            rc = strip_targets(catalog->alloc, body, &body_len,
+                &flat[nfields]);
+            if (rc != GDEFCORE_OK) {
+              text_clear(catalog->alloc, &extra.pattern);
+              patch_fields_free(catalog->alloc, flat, nfields);
+              gdefcore_changeset_destroy(cs);
+              return rc;
+            }
             if (body_len > 2) {
               size_t sp = body_len;
               while (sp > 0 && body[sp - 1] >= '0' && body[sp - 1] <= '9') {
@@ -7623,7 +7988,7 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
                 body_len = sp - 1;
                 if (!strip_word(body, &body_len, "decimal")) {
                   text_clear(catalog->alloc, &extra.pattern);
-                  patch_fields_free(catalog->alloc, flat, nfields);
+                  patch_fields_free(catalog->alloc, flat, nfields + 1);
                   gdefcore_changeset_destroy(cs);
                   return GDEFCORE_ERR_CORRUPT;
                 }
@@ -7652,7 +8017,7 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
               if (!field_name_ok((const char *)body + at + 9,
                       body_len - at - 9)) {
                 text_clear(catalog->alloc, &extra.pattern);
-                patch_fields_free(catalog->alloc, flat, nfields);
+                patch_fields_free(catalog->alloc, flat, nfields + 1);
                 gdefcore_changeset_destroy(cs);
                 return GDEFCORE_ERR_CORRUPT;
               }
@@ -7674,11 +8039,10 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
             many = 1;
           } else {
             text_clear(catalog->alloc, &extra.pattern);
-            patch_fields_free(catalog->alloc, flat, nfields);
+            patch_fields_free(catalog->alloc, flat, nfields + 1);
             gdefcore_changeset_destroy(cs);
             return GDEFCORE_ERR_CORRUPT;
           }
-          memset(&flat[nfields], 0, sizeof flat[nfields]);
           flat[nfields].size = sizeof flat[nfields];
           flat[nfields].name = fname;
           flat[nfields].name_len = flen;

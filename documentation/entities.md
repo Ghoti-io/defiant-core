@@ -42,6 +42,31 @@ changeset that has a request, which story A8 retires. `gdefcore_entity_values()`
 and `gdefcore_entity_revision_values()` are the unfiltered previews; a principal
 reads through `gdefcore_access_read()` and `gdefcore_access_revision_values()`.
 
+## References and their targets
+
+A reference names the types it may refer to (`GDEFCORE_Field::targets`, 1 to
+8 machine names). Two kinds of reference name none: a personal one, and one a
+personal field names as its subject (retired personal fields included), which
+holds a subject id. A declaration that gets this wrong is
+`GDEFCORE_ERR_INVALID` (more than 8 targets: `GDEFCORE_ERR_LIMIT`).
+
+- **Targets exist.** Each is a type defined already or in the same changeset,
+  the type itself included. `core.entity_type` and `core.changeset` are never
+  targets. `core.account` and `core.file` are ordinary targets, declared
+  before use.
+- **Values fit.** Each current and draft value of such a field, in every
+  language and group item, of a record that is not deleted, is the public id
+  of a record or reserved id of a listed type. The storage port checks this
+  before a write commits; core reports it in
+  `gdefcore_changeset_refusal()`.
+- **Liveness is not checked.** An unpublished, unsaved or deleted target is
+  accepted, and deleting a target never fails or edits what refers to it.
+- **Narrowing** a list is refused while a value or draft still points outside
+  it. Widening is always allowed.
+
+`gdefcore_type_tree_field()` reports how many targets a field has, and
+`gdefcore_type_tree_field_target()` each of them, in byte order.
+
 ## Languages
 
 An entity is one record in every language. Its **source language** is the one
@@ -244,7 +269,7 @@ version the entity has since left is a conflict, whatever the epoch says.
 | `entity/<id>/source` | the source language of a new record that has more than one |
 | `entity/<id>/subject/<lang>/<field>/<index>` | the canonical public id of the subject of that value, for a personal field (story S6c; an addition to `/1`) |
 | `type/<machine>/kind` | `content` or `config`, then ` subjects` for a type whose entities are subjects (story S7) |
-| `type/<machine>/field/<name>` | `required one`, `required many`, `optional one`, or `optional many`, then ` personal` for a personal field that takes the entity's own subject or ` personal:<reference>` for one that names a reference (story S7), then the type word when it is not text (`integer`, `decimal <scale>`, `float`, `boolean`, `date`, `datetime`, `reference`), then ` indexed` for the index hint, ` translatable`, ` per-language`, then the constraints after a `|` |
+| `type/<machine>/field/<name>` | `required one`, `required many`, `optional one`, or `optional many`, then ` personal` for a personal field that takes the entity's own subject or ` personal:<reference>` for one that names a reference (story S7), then the type word when it is not text (`integer`, `decimal <scale>`, `float`, `boolean`, `date`, `datetime`, `reference`), then, for a reference that names targets, ` to:<type>,<type>`, then ` indexed` for the index hint, ` translatable`, ` per-language`, then the constraints after a `|` |
 
 A field may be called `kind`: `type/core.template/field/kind` is that field,
 and not the kind of a type called `core.template/field`. The parser takes

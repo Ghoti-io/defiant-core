@@ -67,6 +67,8 @@ GDEFCORE_Result gdefcore_ent_map(GDEFSTOR_Result rc) {
   switch (rc) {
   case GDEFSTOR_OK:
     return GDEFCORE_OK;
+  case GDEFSTOR_ERR_BUSY:
+    return GDEFCORE_ERR_BUSY;
   case GDEFSTOR_ERR_LIMIT:
     return GDEFCORE_ERR_LIMIT;
   case GDEFSTOR_ERR_OOM:
@@ -329,6 +331,16 @@ GDEFCORE_Result gdefcore_ent_doc_clone(const GDEFCORE_Allocator * alloc,
   return GDEFCORE_OK;
 }
 
+static void targets_clear(const GDEFCORE_Allocator * alloc,
+    GDEFCORE_Decl * d) {
+  size_t i;
+  for (i = 0; i < d->ntargets; i++) {
+    gcu_allocator_free(alloc, d->targets[i]);
+    d->targets[i] = NULL;
+  }
+  d->ntargets = 0;
+}
+
 void gdefcore_ent_decls_free(const GDEFCORE_Allocator * alloc,
     GDEFCORE_Decl * decls, size_t n) {
   size_t i;
@@ -336,6 +348,7 @@ void gdefcore_ent_decls_free(const GDEFCORE_Allocator * alloc,
     text_clear(alloc, &decls[i].name);
     text_clear(alloc, &decls[i].pattern);
     text_clear(alloc, &decls[i].subject);
+    targets_clear(alloc, &decls[i]);
   }
   gcu_allocator_free(alloc, decls);
 }
@@ -360,6 +373,16 @@ GDEFCORE_Result gdefcore_ent_decls_copy(const GDEFCORE_Allocator * alloc,
     copy[i].pattern.n = 0;
     copy[i].subject.p = NULL;
     copy[i].subject.n = 0;
+    for (copy[i].ntargets = 0; copy[i].ntargets < in[i].ntargets;
+        copy[i].ntargets++) {
+      copy[i].targets[copy[i].ntargets] = gdefcore_ent_dup(alloc,
+          in[i].targets[copy[i].ntargets],
+          in[i].target_lens[copy[i].ntargets]);
+      if (copy[i].targets[copy[i].ntargets] == NULL) {
+        gdefcore_ent_decls_free(alloc, copy, i + 1);
+        return GDEFCORE_ERR_OOM;
+      }
+    }
     if (text_set(alloc, &copy[i].name, in[i].name.p, in[i].name.n) !=
             GDEFCORE_OK ||
         (in[i].pattern.n > 0 &&
@@ -399,11 +422,12 @@ void gdefcore_ent_type_free(const GDEFCORE_Allocator * alloc,
  *   field <name> <required> <many> <personal> <type> <scale> <indexed>
  *     <translatable> <per_language>
  *         <min_len> <max_len> <has_range> <range_min> <range_max> <pattern hex or ->
- *         [<subject or ->]
+ *         <targets or -> [<subject>]
  *
  * The port's declaration is the fields' shape; this is what only core reads.
  * A name is a field's path (story S6d: `lines.taxes.rate`), the fields in
- * pre-order, a group (type GROUP) before its fields. The last word is the
+ * pre-order, a group (type GROUP) before its fields. `targets` is a
+ * reference's target types joined by `,`, byte-sorted. The last word is the
  * subject field of a personal field that names one (story S6d); a personal
  * field without it takes the entity's own subject (story S7), which only a
  * type with the `subjects` line has. The format stays `/1` (AD-34: replaced
@@ -466,6 +490,13 @@ static void type_text(Buf * b, const GDEFCORE_EntType * t) {
       two[0] = kHex[c >> 4];
       two[1] = kHex[c & 15u];
       buf_add(b, two, 2);
+    }
+    buf_str(b, d->ntargets == 0 ? " -" : " ");
+    for (k = 0; k < d->ntargets; k++) {
+      if (k > 0) {
+        buf_str(b, ",");
+      }
+      buf_add(b, d->targets[k], d->target_lens[k]);
     }
     if (d->subject.n > 0) {
       buf_str(b, " ");
@@ -547,6 +578,37 @@ static int word_flag(const char ** p, const char * end, int * out) {
   }
   *out = (int)v;
   return 1;
+}
+
+/* The targets word of a field line: `-`, or names joined by `,`. */
+static GDEFCORE_Result targets_parse(const GDEFCORE_Allocator * alloc,
+    const char ** p, const char * end, GDEFCORE_Decl * d) {
+  const char * w;
+  size_t n;
+  size_t at = 0;
+  size_t i;
+  if (!word(p, end, &w, &n)) {
+    return GDEFCORE_ERR_CORRUPT;
+  }
+  if (n == 1 && w[0] == '-') {
+    return GDEFCORE_OK;
+  }
+  for (i = 0; i <= n; i++) {
+    if (i < n && w[i] != ',') {
+      continue;
+    }
+    if (i == at || d->ntargets == GDEFSTOR_FIELD_MAX_TARGETS) {
+      return GDEFCORE_ERR_CORRUPT;
+    }
+    d->targets[d->ntargets] = gdefcore_ent_dup(alloc, w + at, i - at);
+    if (d->targets[d->ntargets] == NULL) {
+      return GDEFCORE_ERR_OOM;
+    }
+    d->target_lens[d->ntargets] = i - at;
+    d->ntargets += 1;
+    at = i + 1;
+  }
+  return GDEFCORE_OK;
 }
 
 static GDEFCORE_Result type_parse(const GDEFCORE_Allocator * alloc,
@@ -667,10 +729,21 @@ static GDEFCORE_Result type_parse(const GDEFCORE_Allocator * alloc,
           raw[pn / 2] = '\0';
         }
         {
+          GDEFCORE_Result trc = targets_parse(alloc, &q, eol, &d);
+          if (trc != GDEFCORE_OK) {
+            targets_clear(alloc, &d);
+            text_clear(alloc, &d.name);
+            text_clear(alloc, &d.pattern);
+            gdefcore_ent_type_free(alloc, out);
+            return trc;
+          }
+        }
+        {
           const char * sw;
           size_t sn;
           if (word(&q, eol, &sw, &sn) &&
               text_set(alloc, &d.subject, sw, sn) != GDEFCORE_OK) {
+            targets_clear(alloc, &d);
             text_clear(alloc, &d.name);
             text_clear(alloc, &d.pattern);
             gdefcore_ent_type_free(alloc, out);
@@ -680,6 +753,7 @@ static GDEFCORE_Result type_parse(const GDEFCORE_Allocator * alloc,
         next = (GDEFCORE_Decl *)gcu_allocator_realloc(alloc, out->decls,
             (out->ndecls + 1) * sizeof *next);
         if (next == NULL) {
+          targets_clear(alloc, &d);
           text_clear(alloc, &d.name);
           text_clear(alloc, &d.pattern);
           text_clear(alloc, &d.subject);
@@ -831,6 +905,11 @@ static GDEFCORE_Result build_specs(GDEFCORE_Catalog * cat,
       /* Story S6d: the sibling reference that names the value's subject. */
       sp->subject = d->subject.p;
       sp->subject_len = d->subject.n;
+    }
+    if (!port_personal && d->ntargets > 0) {
+      sp->targets = (const char * const *)d->targets;
+      sp->target_lens = d->target_lens;
+      sp->target_count = d->ntargets;
     }
     if (d->type == GDEFSTOR_FIELD_GROUP) {
       GDEFSTOR_FieldSpec * kids = NULL;

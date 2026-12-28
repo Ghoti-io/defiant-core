@@ -56,7 +56,7 @@ typedef enum GDEFCORE_Result {
   GDEFCORE_ERR_OOM,         ///< The allocator returned NULL.
   GDEFCORE_ERR_INVALID,     ///< A caller argument is wrong.
   GDEFCORE_ERR_INTERNAL,    ///< A library invariant failed.
-  GDEFCORE_ERR_BUSY,        ///< The offload queue is full. The thread is not blocked.
+  GDEFCORE_ERR_BUSY,        ///< The offload queue or the store is busy; try again.
   GDEFCORE_ERR_STALE,       ///< A key set older than the data set it pairs with.
   GDEFCORE_ERR_MAINTENANCE, ///< The tenant waits for a forward migration.
   GDEFCORE_RESULT_COUNT     ///< Not a result. Closes the string table.

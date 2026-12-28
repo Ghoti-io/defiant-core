@@ -30,6 +30,7 @@
 #include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/allocator.h>
 #include <ghoti.io/defiant-core/module.h>
+#include <ghoti.io/defiant-storage/model.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -130,6 +131,9 @@ typedef struct DeclAsset {
 typedef struct DeclRelation {
   GDEFCORE_Module_Declared_Relation pub;
   GDEFCORE_Module_Relation_Column cols[GDEFCORE_RELATION_COLUMNS_MAX];
+  /* What each column's targets point into. */
+  const char * targets[GDEFCORE_RELATION_COLUMNS_MAX][GDEFSTOR_FIELD_MAX_TARGETS];
+  size_t target_lens[GDEFCORE_RELATION_COLUMNS_MAX][GDEFSTOR_FIELD_MAX_TARGETS];
   size_t index;
 } DeclRelation;
 
