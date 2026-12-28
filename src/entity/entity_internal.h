@@ -89,6 +89,10 @@ typedef struct GDEFCORE_Lang {
 typedef struct GDEFCORE_Doc {
   GDEFCORE_Lang * langs;
   size_t nlangs;
+  /* The record's source language: the stored entity's, else the draft's, else
+   * the first language staged; empty while the doc holds none of these. A
+   * save and a draft mark that language's tree (gdefcore_ent_doc_source()). */
+  GDEFCORE_Text source;
 } GDEFCORE_Doc;
 
 /* A field. @ref name is its path: a field of the root group is its name, one
@@ -305,7 +309,13 @@ typedef struct GDEFCORE_EntLook {
   int deleted;
   int has_draft;
   uint64_t draft_base;
+  char source[36];  /* the source language, once it has a revision */
+  size_t source_len;
 } GDEFCORE_EntLook;
+
+/* Make @p lang the source language of @p doc, unless it has one. */
+GDEFCORE_Result gdefcore_ent_doc_source(const GDEFCORE_Allocator * alloc,
+    GDEFCORE_Doc * doc, const char * lang, size_t lang_len);
 
 const GDEFCORE_Allocator * gdefcore_ent_alloc(const GDEFCORE_Allocator * a);
 GDEFCORE_Result gdefcore_ent_map(GDEFSTOR_Result rc);

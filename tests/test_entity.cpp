@@ -582,6 +582,54 @@ TEST_F(Entity, SecondLanguage) {
   gdefcore_changeset_destroy(changeset);
 }
 
+/* A record's source language is the first one staged, carried by a draft to
+ * the changeset that publishes it: the draft lists its languages by tag, so
+ * their order does not say it. */
+TEST_F(Entity, TheFirstLanguageStagedIsTheSource) {
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  uint64_t row = 0;
+  GDEFCORE_Changeset * changeset = NULL;
+  GDEFSTOR_Entity * e = NULL;
+  GDEFSTOR_EntityInfo info;
+  const char * texts[1] = {"Bonjour"};
+  size_t lens[1] = {7};
+  GDEFCORE_Value value;
+  memset(&value, 0, sizeof value);
+  value.size = sizeof value;
+  value.field = "title";
+  value.field_len = 5;
+  value.texts = texts;
+  value.text_lens = lens;
+  value.count = 1;
+  DefineType(catalog_, "site.note", GDEFCORE_TYPE_CONTENT);
+  CreateEntity(catalog_, "site.note", id, &row);
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_prepare(catalog_, NULL, 0, &changeset));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_save_draft(changeset, id, strlen(id),
+      "fr", 2, &value, 1));
+  texts[0] = "Hallo";
+  lens[0] = 5;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_save_draft(changeset, id, strlen(id),
+      "de", 2, &value, 1));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(changeset, NULL, 0));
+  gdefcore_changeset_destroy(changeset);
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_prepare(catalog_, NULL, 0, &changeset));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_publish(changeset, id, strlen(id)));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(changeset, NULL, 0));
+  gdefcore_changeset_destroy(changeset);
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_entity_get(store_, kTenant, 1, id, strlen(id), &e));
+  memset(&info, 0, sizeof info);
+  info.size = sizeof info;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_entity_info(e, &info));
+  EXPECT_EQ(1u, info.revision);
+  EXPECT_EQ("fr",
+      std::string(info.source_language, info.source_language_len));
+  gdefstor_entity_free(e);
+}
+
 TEST_F(Entity, Preview) {
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];
   char other[GDEFCORE_PUBLIC_ID_LEN + 1];

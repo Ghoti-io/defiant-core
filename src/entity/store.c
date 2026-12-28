@@ -218,6 +218,15 @@ void gdefcore_ent_doc_free(const GDEFCORE_Allocator * alloc,
   gcu_allocator_free(alloc, doc->langs);
   doc->langs = NULL;
   doc->nlangs = 0;
+  text_clear(alloc, &doc->source);
+}
+
+GDEFCORE_Result gdefcore_ent_doc_source(const GDEFCORE_Allocator * alloc,
+    GDEFCORE_Doc * doc, const char * lang, size_t lang_len) {
+  if (doc->source.n != 0 || lang_len == 0) {
+    return GDEFCORE_OK;
+  }
+  return text_set(alloc, &doc->source, lang, lang_len);
 }
 
 GDEFCORE_Result gdefcore_ent_doc_clone(const GDEFCORE_Allocator * alloc,
@@ -226,12 +235,17 @@ GDEFCORE_Result gdefcore_ent_doc_clone(const GDEFCORE_Allocator * alloc,
   size_t j;
   size_t k;
   memset(out, 0, sizeof *out);
+  if (gdefcore_ent_doc_source(alloc, out, in->source.p, in->source.n) !=
+      GDEFCORE_OK) {
+    return GDEFCORE_ERR_OOM;
+  }
   if (in->nlangs == 0) {
     return GDEFCORE_OK;
   }
   out->langs = (GDEFCORE_Lang *)gcu_allocator_calloc(alloc, in->nlangs,
       sizeof *out->langs);
   if (out->langs == NULL) {
+    gdefcore_ent_doc_free(alloc, out);
     return GDEFCORE_ERR_OOM;
   }
   out->nlangs = in->nlangs;
@@ -1410,7 +1424,8 @@ GDEFCORE_Result gdefcore_ent_lookup(GDEFCORE_Catalog * cat, const char * canon,
     info.size = sizeof info;
     if (gdefstor_entity_info(e, &info) != GDEFSTOR_OK ||
         info.type_len >= sizeof out->type ||
-        info.creator_len >= sizeof out->creator) {
+        info.creator_len >= sizeof out->creator ||
+        info.source_language_len >= sizeof out->source) {
       gdefstor_entity_free(e);
       return GDEFCORE_ERR_CORRUPT;
     }
@@ -1420,6 +1435,8 @@ GDEFCORE_Result gdefcore_ent_lookup(GDEFCORE_Catalog * cat, const char * canon,
     memcpy(out->creator, info.creator, info.creator_len);
     out->creator_len = info.creator_len;
     out->revision = info.revision;
+    memcpy(out->source, info.source_language, info.source_language_len);
+    out->source_len = info.source_language_len;
     out->published = info.published != 0;
     out->deleted = info.deleted != 0;
     gdefstor_entity_free(e);
@@ -1483,6 +1500,9 @@ static GDEFCORE_Lang * doc_lang(const GDEFCORE_Allocator * alloc,
     return NULL;
   }
   doc->nlangs += 1;
+  if (gdefcore_ent_doc_source(alloc, doc, lang, lang_len) != GDEFCORE_OK) {
+    return NULL;
+  }
   return &doc->langs[doc->nlangs - 1];
 }
 
@@ -1845,6 +1865,13 @@ GDEFCORE_Result gdefcore_ent_read_doc_look(GDEFCORE_Catalog * cat,
       return rc;
     }
   }
+  /* The stored source comes before any language is read. */
+  rc = gdefcore_ent_doc_source(cat->alloc, out, look.source, look.source_len);
+  if (rc != GDEFCORE_OK) {
+    gdefstor_history_free(history);
+    gdefstor_type_free(type);
+    return rc;
+  }
   /* A cleared entity reads as one with no content now; its history stays. */
   if (look.exists && look.revision > 0 && revision <= look.revision &&
       !(revision == 0 && look.deleted)) {
@@ -1891,6 +1918,12 @@ GDEFCORE_Result gdefcore_ent_read_doc_look(GDEFCORE_Catalog * cat,
     info.size = sizeof info;
     if (rc == GDEFCORE_OK && gdefstor_draft_info(d, &info) != GDEFSTOR_OK) {
       rc = GDEFCORE_ERR_CORRUPT;
+    }
+    if (rc == GDEFCORE_OK) {
+      /* The draft's mark, before its trees are read: they come sorted by
+       * tag, so their order does not say which was staged first. */
+      rc = gdefcore_ent_doc_source(cat->alloc, out, info.source_language,
+          info.source_language_len);
     }
     for (i = 0; rc == GDEFCORE_OK && i < info.language_count; i++) {
       GDEFSTOR_DraftTree dt;
@@ -2643,6 +2676,8 @@ static GDEFCORE_Result doc_trees(GDEFCORE_Catalog * cat,
     out->langs[i].language = doc->langs[i].lang.p;
     out->langs[i].language_len = doc->langs[i].lang.n;
     out->langs[i].tree = out->trees[i];
+    out->langs[i].is_source = span_eq(doc->source.p, doc->source.n,
+        doc->langs[i].lang.p, doc->langs[i].lang.n);
   }
   return GDEFCORE_OK;
 }
@@ -2708,6 +2743,7 @@ GDEFCORE_Result gdefcore_ent_put_draft(GDEFCORE_Catalog * cat,
     drafts[i].language_len = t.langs[i].language_len;
     drafts[i].json = jsons[i];
     drafts[i].json_len = len;
+    drafts[i].is_source = t.langs[i].is_source;
   }
   if (rc == GDEFCORE_OK) {
     rc = gdefcore_ent_map(gdefstor_draft_put(write, type_name, type_len, canon,

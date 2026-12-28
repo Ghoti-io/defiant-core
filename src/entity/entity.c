@@ -535,6 +535,9 @@ static GDEFCORE_Result doc_set_field(const GDEFCORE_Allocator * alloc,
       return GDEFCORE_ERR_OOM;
     }
     doc->nlangs += 1;
+    if (gdefcore_ent_doc_source(alloc, doc, lang, lang_len) != GDEFCORE_OK) {
+      return GDEFCORE_ERR_OOM;
+    }
   }
   for (i = 0; i < bucket->nfields; i++) {
     if (span_eq(bucket->fields[i].name.p, bucket->fields[i].name.n, field,
@@ -2403,6 +2406,18 @@ static GDEFCORE_Result stage_finish(GDEFCORE_Changeset * changeset,
       return rc;
     }
   }
+  /* The stored source, whatever the values were staged on. */
+  if (st->look.source_len != 0 &&
+      text_set(cat->alloc, &tentative->source, st->look.source,
+          st->look.source_len) != GDEFCORE_OK) {
+    if (created) {
+      op_free(cat->alloc, op);
+      changeset->nops -= 1;
+    }
+    doc_free(cat->alloc, tentative);
+    staging_free(cat, st);
+    return GDEFCORE_ERR_OOM;
+  }
   staging_free(cat, st);
   doc_free(cat->alloc, &op->staged);
   op->staged = *tentative;
@@ -3005,6 +3020,10 @@ static GDEFCORE_Lang * doc_lang_reset(GDEFCORE_Catalog * cat,
       return NULL;
     }
     doc->nlangs += 1;
+    if (gdefcore_ent_doc_source(cat->alloc, doc, lang, lang_len) !=
+        GDEFCORE_OK) {
+      return NULL;
+    }
     return l;
   }
   {
@@ -3454,6 +3473,10 @@ static GDEFCORE_Result stage_record_op(GDEFCORE_Changeset * changeset,
     }
   } else if (rc == GDEFCORE_OK && kind != GDEFCORE_OP_CLEAR) {
     rc = doc_clone(cat->alloc, &base, &staged);
+  }
+  if (rc == GDEFCORE_OK && st.look.source_len != 0) {
+    rc = text_set(cat->alloc, &staged.source, st.look.source,
+        st.look.source_len);
   }
   if (rc == GDEFCORE_OK) {
     rc = add_op(changeset, &op);
