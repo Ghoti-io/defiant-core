@@ -861,6 +861,23 @@ GDEFCORE_API GDEFCORE_Result gdefcore_entity_languages(GDEFCORE_Catalog * catalo
     size_t * out_count);
 
 /**
+ * @brief The source language of an entity: the language the record was written
+ * in, which its first revision stores and nothing changes afterwards. A shared
+ * value is held once, in the source's layer, and every other language shows it.
+ *
+ * When @p changeset touches the entity, the staged record's source is
+ * returned and @p view is ignored: the stored source, else the draft's, else
+ * the first language staged. Otherwise @p view selects what is read, as
+ * gdefcore_entity_values() does, and what has no content in that view is
+ * ::GDEFCORE_ERR_INVALID. *@p out_lang is NULL, with *@p out_len 0, when
+ * what was read holds no language yet. Free @p out_lang with
+ * gdefcore_text_free().
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_entity_source_language(
+    GDEFCORE_Catalog * catalog, const GDEFCORE_Changeset * changeset, int view,
+    const char * id, size_t id_len, char ** out_lang, size_t * out_len);
+
+/**
  * @brief Read field values.
  *
  * When @p changeset touches the entity, the staged fields are returned and

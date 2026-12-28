@@ -268,8 +268,10 @@ plant draft-on-moved-head $ENT testRevisions \
 # (Story S6d: the id is the item's own, from the doc, or by position.)
 plant noop-save-writes-revision $STO testRevisions \
   'Revisions.ANoOpSaveWritesNoRevisionAndSaysSo' \
-  '              f->name.n, id, &item));' \
-  '              f->name.n, 0, &item));'
+  '      rc = gdefcore_ent_map(gdefstor_tree_add(tree, 0, f->name.p, f->name.n,
+          id, &item));' \
+  '      rc = gdefcore_ent_map(gdefstor_tree_add(tree, 0, f->name.p, f->name.n,
+          0, &item));'
 
 # A system record written outside its changeset's write: each type a changeset
 # defines is written, and committed, in a write of its own ahead of the

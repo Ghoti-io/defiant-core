@@ -1352,3 +1352,166 @@ int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
+
+namespace {
+
+size_t Occurrences(const std::string & in, const std::string & what) {
+  size_t n = 0;
+  for (size_t at = in.find(what); at != std::string::npos;
+       at = in.find(what, at + 1)) {
+    n += 1;
+  }
+  return n;
+}
+
+}  // namespace
+
+/* A translatable personal value: each language reads its own, the export
+ * lists each with its language, and an erasure reaches every one. */
+TEST_F(Personal, ATranslatedPersonalValueIsReadExportedAndErasedByLanguage) {
+  std::string sa;
+  std::string a = Member(&sa);
+  ASSERT_EQ(GDEFCORE_OK, Say(a, "name", "Ann"));
+  ASSERT_EQ(GDEFCORE_OK, Say(a, "name", "Annette", "fr"));
+  GDEFCORE_Request * staff = Req(staff_);
+  auto fr = [&]() {
+    char ** texts = NULL;
+    size_t * lens = NULL;
+    size_t n = 0;
+    GDEFCORE_Result rc = gdefcore_access_read(catalog_, staff, a.data(),
+        a.size(), "fr", 2, "name", 4, &texts, &lens, &n, NULL);
+    std::string out = rc == GDEFCORE_OK && n == 1
+                          ? std::string(texts[0], lens[0])
+                          : std::string("<none>");
+    gdefcore_values_free(catalog_, texts, lens, n);
+    return out;
+  };
+  EXPECT_EQ("Ann", Read(staff, a, "name"));
+  EXPECT_EQ("Annette", fr());
+  EXPECT_EQ(2u, Versions(sa)) << "one version for each language";
+  std::string doc = Export(sa);
+  EXPECT_EQ(2u, Occurrences(doc, "\"text\":")) << doc;
+  EXPECT_EQ(1u, Occurrences(doc, "\"lang\":\"fr\"")) << doc;
+  EXPECT_EQ(1u, Occurrences(doc, "\"text\":\"Annette\"")) << doc;
+  Erase(sa);
+  ASSERT_FALSE(HasFatalFailure());
+  EXPECT_EQ(GDEFCORE_SUBJECT_ERASED, Read(staff, a, "name"));
+  EXPECT_EQ(GDEFCORE_SUBJECT_ERASED, fr());
+  EXPECT_EQ(2u, Versions(sa));
+}
+
+/* A draft's languages are listed once for what each holds: a shared personal
+ * value a translation only shows is written with the source's. */
+TEST_F(Personal, ADraftInTwoLanguagesListsEachValueOnce) {
+  std::string sa;
+  std::string a = Member(&sa);
+  ASSERT_EQ(GDEFCORE_OK, Say(a, "name", "Ann"));
+  std::string c = NewCase();
+  ASSERT_EQ(GDEFCORE_OK, SaveCase(c, sa, "kept note", {{sa, "kept phone"}}));
+  GDEFCORE_Changeset * cs = NULL;
+  auto draft = [&](const std::string & id, const char * lang,
+                   const char * field, const std::string & text) {
+    GDEFCORE_Value v;
+    const char * texts[1] = {text.c_str()};
+    size_t lens[1] = {text.size()};
+    memset(&v, 0, sizeof v);
+    v.size = sizeof v;
+    v.field = field;
+    v.field_len = strlen(field);
+    v.texts = texts;
+    v.text_lens = lens;
+    v.count = 1;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_save_draft(cs, id.data(), id.size(), lang, 2, &v, 1));
+  };
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_accept_sealed(cs));
+  draft(a, "fr", "name", Seal(sa, "name", "Annette-draft"));
+  draft(c, "fr", "title", "case");
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  std::string doc = Export(sa);
+  size_t at = doc.find("\"drafts\":[");
+  ASSERT_NE(std::string::npos, at) << doc;
+  std::string drafts = doc.substr(at);
+  EXPECT_EQ(1u, Occurrences(drafts, "\"text\":\"Ann\"")) << drafts;
+  EXPECT_EQ(1u, Occurrences(drafts, "\"text\":\"Annette-draft\"")) << drafts;
+  EXPECT_EQ(1u, Occurrences(drafts, "\"text\":\"kept note\"")) << drafts;
+  EXPECT_EQ(1u, Occurrences(drafts, "\"text\":\"kept phone\"")) << drafts;
+  EXPECT_EQ(1u, Occurrences(drafts, "\"lang\":\"fr\"")) << drafts;
+}
+
+/* A personal value is sealed anew every time, so a list of them is matched by
+ * the sealed text: dropping an item that has a translation is refused. */
+TEST_F(Personal, ATranslatedPersonalListItemIsNotDroppedByValue) {
+  GDEFCORE_Field nick[1] = {Secret("nick")};
+  nick[0].many = 1;
+  nick[0].translatable = 1;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog_, "site.alias", 10,
+      GDEFCORE_TYPE_CONTENT | GDEFCORE_TYPE_SUBJECTS, nick, 1));
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_create(catalog_, "site.alias", 10, id, NULL));
+  char sid[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_subject(catalog_, id, strlen(id), sid));
+  std::string a = Seal(sid, "nick", "Ace");
+  std::string b = Seal(sid, "nick", "Bo");
+  std::string fr = Seal(sid, "nick", "As");
+  auto list = [&](const std::vector<std::string> & sealed) {
+    std::vector<const char *> texts;
+    std::vector<size_t> lens;
+    for (const std::string & s : sealed) {
+      texts.push_back(s.data());
+      lens.push_back(s.size());
+    }
+    GDEFCORE_Value v;
+    memset(&v, 0, sizeof v);
+    v.size = sizeof v;
+    v.field = "nick";
+    v.field_len = 4;
+    v.texts = texts.data();
+    v.text_lens = lens.data();
+    v.count = texts.size();
+    GDEFCORE_Changeset * cs = NULL;
+    GDEFCORE_Result rc = gdefcore_changeset_prepare(catalog_, NULL, 0, &cs);
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_changeset_accept_sealed(cs);
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_entity_save(cs, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, &v, 1);
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_changeset_apply(cs, NULL, 0);
+    }
+    gdefcore_changeset_destroy(cs);
+    return rc;
+  };
+  ASSERT_EQ(GDEFCORE_OK, list({a, b}));
+  GDEFCORE_Tree * en = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_tree(catalog_, NULL, GDEFCORE_VIEW_CURRENT, id,
+          GDEFCORE_PUBLIC_ID_LEN, "en", 2, &en));
+  size_t first = 0;
+  GDEFCORE_TreeItem item;
+  memset(&item, 0, sizeof item);
+  item.size = sizeof item;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_child(en, 0, "nick", 4, 0, &first));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_item(en, first, &item));
+  GDEFCORE_Tree * t = NULL;
+  size_t at = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_create(catalog_, &t));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_add(t, 0, "nick", 4, item.id, &at));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_tree_set(t, at, NULL, 0, fr.data(), fr.size()));
+  gdefcore_tree_free(en);
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_accept_sealed(cs));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_tree_save(cs, id, GDEFCORE_PUBLIC_ID_LEN, "fr", 2, t));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  gdefcore_tree_free(t);
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, list({b})) << "the translated item";
+  EXPECT_EQ(GDEFCORE_OK, list({a})) << "the one with no translation";
+}

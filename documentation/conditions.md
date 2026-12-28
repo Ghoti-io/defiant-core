@@ -324,7 +324,9 @@ the same way. Everything the evaluator decides, it decides:
 - `creator` is the entity record's creator, `revision.creator` the newest
   revision's author; each is *none*, not the empty text, when absent. A field
   is read from the entity's current tables in the call's language, as a typed
-  operand; a text or reference field with no value is the single empty text
+  operand (a shared field is the same in every language; a translatable one is
+  the language's translation, or the source's value in the source language,
+  and otherwise has none); a text or reference field with no value is the single empty text
   (the port's EMPTY_IF_NONE), and a reference is compared as text with texts
   and identifiers (AS_TEXT).
 - `state` is compared through the record's published flag: "published" when

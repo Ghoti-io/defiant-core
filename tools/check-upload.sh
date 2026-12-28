@@ -31,6 +31,8 @@
 #   personal-field-allowed      Uploads.AFileIsNeverAttachedThroughAPersonalFieldOrAFieldThatIsNotAReference
 #   only-the-first-language-read Uploads.AReferenceInAnyLanguageOfAnEntityHoldsTheFile
 #   drafts-not-counted          Uploads.ADraftThatNamesAFileHoldsItAsAPublishedRevisionDoes
+#   shared-reference-counted-per-language
+#                               Uploads.ASharedReferenceIsCountedOnceAndATranslatedOnePerLanguage
 #   policy-struct-size-unchecked Uploads.TheStructsOfAnUploadAreAcceptedAtOnlyTheirOwnSize
 #   blob-store-size-unchecked   Uploads.TheStructsOfAnUploadAreAcceptedAtOnlyTheirOwnSize
 #
@@ -116,9 +118,9 @@ plant expired-reference-lost $U testUpload "$T_PROMO" \
 
 # A reference inside a group item, or in a many-valued field, is not counted.
 plant group-reference-not-seen $U testUpload "$T_COUNT" \
-  '      if (!path_wanted(ps, path, plen) ||
+  '      if (!path_wanted(ps, path, plen, own_only) ||
           gdefcore_id_canonical(text, text_len, file) != GDEFCORE_OK) {' \
-  '      if (!path_wanted(ps, path, plen) || item.path_len > 0 ||
+  '      if (!path_wanted(ps, path, plen, own_only) || item.path_len > 0 ||
           gdefcore_id_canonical(text, text_len, file) != GDEFCORE_OK) {'
 
 plant unreferenced-not-demoted $U testUpload "$T_DEMO" \
@@ -170,13 +172,19 @@ plant blob-store-size-unchecked $U testUpload "$T_SIZE" \
 # only there is swept.
 plant only-the-first-language-read $U testUpload \
   'Uploads.AReferenceInAnyLanguageOfAnEntityHoldsTheFile' \
-  '        for (l = 0; l < nlangs && rr == GDEFCORE_OK; l++) {' \
-  '        for (l = 0; l < (nlangs > 1 ? 1 : nlangs) && rr == GDEFCORE_OK; l++) {'
+  '  for (l = 0; l < nlangs && rc == GDEFCORE_OK; l++) {' \
+  '  for (l = 0; l < (nlangs > 1 ? 1 : nlangs) && rc == GDEFCORE_OK; l++) {'
 
 # A draft that names a file does not hold it, so the editor's unpublished work is swept.
 plant drafts-not-counted $U testUpload \
   'Uploads.ADraftThatNamesAFileHoldsItAsAPublishedRevisionDoes' \
-  '          for (pass = 0; pass < (drafts && request == NULL ? 2 : 1) && rr == GDEFCORE_OK;' \
-  '          for (pass = 0; pass < (0 && drafts && request == NULL ? 2 : 1) && rr == GDEFCORE_OK;'
+  '        for (pass = 0; pass < (drafts && request == NULL ? 2 : 1) &&' \
+  '        for (pass = 0; pass < (0 && drafts && request == NULL ? 2 : 1) &&'
+
+# A shared reference is counted once for every language that shows it.
+plant shared-reference-counted-per-language $U testUpload \
+  'Uploads.ASharedReferenceIsCountedOnceAndATranslatedOnePerLanguage' \
+  '    int own_only = source != NULL && (' \
+  '    int own_only = 0 && source != NULL && ('
 
 plant_finish

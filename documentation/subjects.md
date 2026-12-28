@@ -258,15 +258,25 @@ keyring from it), and then restores.
 Export, "everything about this person", is one JSON document of the
 plaintext values, returned to the caller: every value version the subject
 lookup finds for the subject, across types, groups and history (story S7),
-published or not, each with its entity, type, field path, language, item, and
+published or not, each with its entity, type, field path, language (a shared
+value's is the entity's source language, and it is listed once), item, and
 the revisions it was written in (`from`) and replaced in (`to`, null for a
 current value). A draft holds no version, so its values are listed apart,
 under `drafts` (story S8): every value naming the subject in every draft of
 the tenant (`gdefstor_draft_list`), a draft that reserves an id included, in
-each language it holds, with its entity, type, field path, language, the
+each language it holds (a shared value once, under the source's), with its
+entity, type, field path, language, the
 draft tree's item id and the revision the draft was made from (`base`). It is
 not written into the tenant store. After erasure the document says erased and does not
 contain the plaintext.
+
+A translatable personal field is sealed for the same subject in every
+language, one value each, so erasing the subject erases all of them; the
+blind rows of every language go with the key, and the subject lookup still
+names each value with its language. When the subject a value belongs to
+changes, its translations are closed rather than moved: they are about the
+previous person and cannot be resealed, and history and erasure still hold
+them.
 
 ## The read path (story S7)
 

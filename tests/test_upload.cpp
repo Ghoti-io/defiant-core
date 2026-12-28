@@ -557,3 +557,51 @@ int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
+
+/* A shared reference is stored once and counted once, however many languages
+ * show it; a translatable one is counted in each language that holds one. */
+TEST_F(Uploads, ASharedReferenceIsCountedOnceAndATranslatedOnePerLanguage) {
+  std::string shared = Stage(editor_, "s.png", "image/png", "shared");
+  std::string photo = Stage(editor_, "p.png", "image/png", "photo");
+  std::string french = Stage(editor_, "f.png", "image/png", "french");
+  std::string g = Gallery(photo, {shared}, {shared});
+  EXPECT_EQ(2u, Refs(shared));
+  auto translate = [&](const std::string & file, bool draft) {
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, admin_.data(), admin_.size(), &cs));
+    const char * texts[2] = {"g (fr)", file.c_str()};
+    size_t lens[2] = {6, file.size()};
+    GDEFCORE_Value v[2];
+    memset(v, 0, sizeof v);
+    for (int i = 0; i < 2; i++) {
+      v[i].size = sizeof v[i];
+      v[i].field = i == 0 ? "title" : "photo";
+      v[i].field_len = 5;
+      v[i].texts = &texts[i];
+      v[i].text_lens = &lens[i];
+      v[i].count = 1;
+    }
+    ASSERT_EQ(GDEFCORE_OK,
+        (draft ? gdefcore_entity_save_draft : gdefcore_entity_save)(cs,
+            g.c_str(), g.size(), "fr", 2, v, file.empty() ? 1 : 2));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+  };
+  /* A draft that adds a language the record does not have holds what it
+   * names. */
+  translate(french, true);
+  EXPECT_EQ(1u, Refs(french));
+  EXPECT_EQ(2u, Refs(shared)) << "the draft's French shows the shared ones";
+  /* A save builds on the draft, so the French keeps the draft's photo. */
+  translate("", false);
+  EXPECT_EQ(2u, Refs(shared)) << "a translation shows them, and holds none";
+  EXPECT_EQ(1u, Refs(photo)) << "no French copy of the source's photo";
+  EXPECT_EQ(1u, Refs(french));
+  translate(photo, false);
+  EXPECT_EQ(2u, Refs(photo)) << "each language that holds it";
+  EXPECT_EQ(0u, Refs(french));
+  translate(french, false);
+  EXPECT_EQ(1u, Refs(photo));
+  EXPECT_EQ(1u, Refs(french));
+}

@@ -46,6 +46,7 @@
 #include <string.h>
 
 #include <chrono>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -1508,4 +1509,51 @@ TEST_F(Subject, ARestoreRebuildsTheBlindIndexOfWhatCanBeDecrypted) {
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return ksrig::RunAll();
+}
+
+/* Erasing a subject leaves no blind match in any language of a translatable
+ * personal value, and the port's lookup still names each with its language. */
+TEST_F(Subject, AnErasureLeavesNoMatchInAnyLanguage) {
+  char a[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char entity[GDEFCORE_PUBLIC_ID_LEN + 1];
+  Open();
+  DefinePerson();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_subject_create(subjects_, a));
+  MakeEntity(entity);
+  Save(a, entity, "en");
+  Save(a, entity, "fr");
+  auto matches = [&](const char * lang) {
+    char ** ids = NULL;
+    size_t n = 0;
+    GDEFCORE_Result rc = gdefcore_subject_find(subjects_, catalog_,
+        "site.person", 11, kField, strlen(kField), lang, strlen(lang), kPlain,
+        strlen(kPlain), &ids, &n);
+    EXPECT_EQ(GDEFCORE_OK, rc) << lang;
+    gdefcore_ids_free(catalog_, ids, n);
+    return n;
+  };
+  auto languages = [&]() {
+    GDEFSTOR_SubjectHits * hits = NULL;
+    std::set<std::string> out;
+    EXPECT_EQ(GDEFSTOR_OK, gdefstor_subject_lookup(site_,
+        (const char *)storage_, sizeof storage_, a, strlen(a), &hits));
+    for (size_t i = 0; i < gdefstor_subject_hits_count(hits); i++) {
+      GDEFSTOR_SubjectHit hit;
+      memset(&hit, 0, sizeof hit);
+      hit.size = sizeof hit;
+      EXPECT_EQ(GDEFSTOR_OK, gdefstor_subject_hit(hits, i, &hit));
+      out.insert(std::string(hit.language, hit.language_len));
+    }
+    gdefstor_subject_hits_free(hits);
+    return out;
+  };
+  const std::set<std::string> both = {"en", "fr"};
+  EXPECT_EQ(1u, matches("en"));
+  EXPECT_EQ(1u, matches("fr"));
+  EXPECT_EQ(both, languages());
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_subject_erase(subjects_, a, strlen(a), a, strlen(a)));
+  EXPECT_EQ(0u, matches("en"));
+  EXPECT_EQ(0u, matches("fr"));
+  EXPECT_EQ(both, languages());
 }

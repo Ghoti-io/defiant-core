@@ -56,7 +56,25 @@ another language that changes one, or adds a shared item, is refused with a
 reason naming the field. It may restate a shared value or leave it out.
 Required shared and translatable values are required of the source language
 only; a required field inside a per-language list is required in every
-language's list.
+language's list. `gdefcore_entity_source_language()` says which language is
+the source: the one a changeset has staged, or else the stored one (a draft's,
+where the view asks for drafts), and none for an entity not yet written.
+
+A translatable list saved as values, with no item ids (the flat calls), is
+matched to the stored items by the source's value, so translations follow
+their values through removals and reorders; an edited value is a new item
+with no translation. Where the values do not say which item stays (equal
+values translated differently, or a personal value with translations) the
+save is `GDEFCORE_ERR_INVALID`. A tree save names the ids and keeps a
+translation on an edited item, which its source revision then shows as older.
+A flat save of a shared translatable list in another language is refused:
+it cannot say which item each value translates.
+
+Core reads and writes every language of an entity together, so a module's
+upcaster brings all the layers to one shape and one stamp per revision stays
+true. Where something walks all of an entity's content (the subject export,
+the count of references to an upload) it takes each shared value once, from
+the source, and each translatable or per-language value once per language.
 
 ## The entity record
 

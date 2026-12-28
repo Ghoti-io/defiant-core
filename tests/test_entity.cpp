@@ -1939,3 +1939,132 @@ int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
+
+/* The source language is the first one written, read by view as the values
+ * are, and from a changeset that stages the entity. */
+TEST_F(Entity, TheSourceLanguageIsReadFromStagedDraftAndPublished) {
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  uint64_t row = 0;
+  GDEFCORE_Changeset * cs = NULL;
+  auto source = [&](const GDEFCORE_Changeset * in, int view) {
+    char * text = NULL;
+    size_t len = 0;
+    GDEFCORE_Result rc = gdefcore_entity_source_language(catalog_, in, view, id,
+        strlen(id), &text, &len);
+    if (rc != GDEFCORE_OK) {
+      return std::string("<") + std::to_string(static_cast<int>(rc)) + ">";
+    }
+    std::string out = text == NULL ? std::string() : std::string(text, len);
+    gdefcore_text_free(catalog_, text);
+    return out;
+  };
+  const std::string none =
+      "<" + std::to_string(static_cast<int>(GDEFCORE_ERR_INVALID)) + ">";
+  DefineType(catalog_, "site.note", GDEFCORE_TYPE_CONTENT);
+  CreateEntity(catalog_, "site.note", id, &row);
+  EXPECT_EQ(none, source(NULL, GDEFCORE_VIEW_CURRENT));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  SaveTitle(cs, id, "fr", "Bonjour");
+  SaveTitle(cs, id, "de", "Hallo");
+  EXPECT_EQ("fr", source(cs, GDEFCORE_VIEW_PUBLISHED));
+  EXPECT_EQ(none, source(NULL, GDEFCORE_VIEW_CURRENT)) << "nothing applied yet";
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  EXPECT_EQ("fr", source(NULL, GDEFCORE_VIEW_PUBLISHED));
+  EXPECT_EQ("fr", source(NULL, GDEFCORE_VIEW_DRAFT));
+  char * text = NULL;
+  size_t len = 0;
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_entity_source_language(catalog_,
+      NULL, 99, id, strlen(id), &text, &len));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_entity_source_language(catalog_,
+      NULL, GDEFCORE_VIEW_CURRENT, id, strlen(id), NULL, &len));
+}
+
+/* A translation goes through a draft, the history and both reverts: a shared
+ * field reads the same in every language at every revision, and the
+ * translation is what that revision held. */
+TEST_F(Entity, DraftHistoryAndRevertCarryATranslation) {
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  uint64_t row = 0;
+  GDEFCORE_Changeset * cs = NULL;
+  GDEFCORE_Field fields[2] = {TitleField(), TitleField()};
+  fields[1].name = "code";
+  fields[1].name_len = 4;
+  fields[1].translatable = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog_, "site.pair", 9,
+      GDEFCORE_TYPE_CONTENT, fields, 2));
+  CreateEntity(catalog_, "site.pair", id, &row);
+  auto put = [&](const char * lang, const char * title, const char * code,
+                 bool draft) {
+    const char * texts[2] = {title, code};
+    size_t lens[2] = {strlen(title), code == NULL ? 0 : strlen(code)};
+    GDEFCORE_Value v[2];
+    memset(v, 0, sizeof v);
+    for (int i = 0; i < 2; i++) {
+      v[i].size = sizeof v[i];
+      v[i].field = i == 0 ? "title" : "code";
+      v[i].field_len = strlen(v[i].field);
+      v[i].texts = &texts[i];
+      v[i].text_lens = &lens[i];
+      v[i].count = 1;
+    }
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK,
+        (draft ? gdefcore_entity_save_draft : gdefcore_entity_save)(cs, id,
+            strlen(id), lang, strlen(lang), v, code == NULL ? 1 : 2));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+  };
+  auto at = [&](uint64_t seq, const char * lang, const char * field) {
+    char ** texts = NULL;
+    size_t * lens = NULL;
+    size_t n = 0;
+    if (gdefcore_entity_revision_values(catalog_, id, strlen(id), seq, lang,
+            strlen(lang), field, strlen(field), &texts, &lens,
+            &n) != GDEFCORE_OK) {
+      return std::string("<none>");
+    }
+    std::string out = n == 0 ? std::string() : std::string(texts[0], lens[0]);
+    gdefcore_values_free(catalog_, texts, lens, n);
+    return out;
+  };
+  auto now = [&](int view, const char * lang, const char * field) {
+    return ReadField(catalog_, NULL, view, id, lang, field, NULL);
+  };
+  put("en", "Hello", "A", false);
+  put("fr", "Bonjour", NULL, false);
+  put("en", "Howdy", "B", true);
+  EXPECT_EQ("A", now(GDEFCORE_VIEW_PUBLISHED, "fr", "code"));
+  EXPECT_EQ("B", now(GDEFCORE_VIEW_DRAFT, "fr", "code"));
+  EXPECT_EQ("Bonjour", now(GDEFCORE_VIEW_DRAFT, "fr", "title"));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_publish(cs, id, strlen(id)));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  EXPECT_EQ("B", now(GDEFCORE_VIEW_PUBLISHED, "fr", "code"));
+  EXPECT_EQ("Bonjour", at(2, "fr", "title"));
+  EXPECT_EQ("A", at(2, "fr", "code"));
+  EXPECT_EQ("B", at(3, "fr", "code"));
+  EXPECT_EQ("Howdy", at(3, "en", "title"));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_revert(catalog_, id, strlen(id), NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  EXPECT_EQ("Hello", now(GDEFCORE_VIEW_PUBLISHED, "en", "title"));
+  EXPECT_EQ("A", now(GDEFCORE_VIEW_PUBLISHED, "fr", "code"));
+  EXPECT_EQ("Bonjour", now(GDEFCORE_VIEW_PUBLISHED, "fr", "title"));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_revert_to(catalog_, id, strlen(id),
+      1, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  char ** langs = NULL;
+  size_t * llens = NULL;
+  size_t nlangs = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_languages(catalog_, id, strlen(id),
+      &langs, &llens, &nlangs));
+  ASSERT_EQ(1u, nlangs) << "before French there was none";
+  EXPECT_EQ("en", std::string(langs[0], llens[0]));
+  gdefcore_values_free(catalog_, langs, llens, nlangs);
+  EXPECT_EQ("", now(GDEFCORE_VIEW_PUBLISHED, "fr", "title"));
+}

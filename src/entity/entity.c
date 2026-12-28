@@ -57,6 +57,7 @@
 #include <time.h>
 
 #include "entity_internal.h"
+#include "layers.h"
 
 #define span_eq gdefcore_ent_span_eq
 #define dup_span gdefcore_ent_dup
@@ -3401,6 +3402,104 @@ GDEFCORE_Result gdefcore_entity_tree(GDEFCORE_Catalog * catalog,
   }
   rc = doc_tree(catalog, look.type, look.type_len, &doc, lang, lang_len,
       out_tree);
+  doc_free(catalog->alloc, &doc);
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_entity_source_language(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_Changeset * changeset, int view, const char * id,
+    size_t id_len, char ** out_lang, size_t * out_len) {
+  char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
+  const GDEFCORE_Doc * from = NULL;
+  GDEFCORE_Doc doc;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  char * name = NULL;
+  size_t i;
+  if (catalog == NULL || out_lang == NULL || out_len == NULL ||
+      (view != GDEFCORE_VIEW_PUBLISHED && view != GDEFCORE_VIEW_DRAFT &&
+          view != GDEFCORE_VIEW_CURRENT) ||
+      gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  memset(&doc, 0, sizeof doc);
+  for (i = 0; changeset != NULL && from == NULL && i < changeset->nops; i++) {
+    const GDEFCORE_Op * op = &changeset->ops[i];
+    if (op->id.p != NULL &&
+        span_eq(op->id.p, op->id.n, canon, GDEFCORE_PUBLIC_ID_LEN) &&
+        op->kind != GDEFCORE_OP_DEFINE) {
+      if (op->kind == GDEFCORE_OP_CLEAR) {
+        return GDEFCORE_ERR_INVALID;
+      }
+      from = &op->staged;
+    }
+  }
+  if (from == NULL) {
+    rc = view_doc(catalog, canon, view, NULL, &doc);
+    from = &doc;
+  }
+  if (rc == GDEFCORE_OK && from->source.n > 0) {
+    name = gdefcore_ent_dup(catalog->alloc, from->source.p, from->source.n);
+    rc = name == NULL ? GDEFCORE_ERR_OOM : GDEFCORE_OK;
+  }
+  if (rc == GDEFCORE_OK) {
+    *out_lang = name;
+    *out_len = name == NULL ? 0 : from->source.n;
+  }
+  doc_free(catalog->alloc, &doc);
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_ent_own_layer(GDEFCORE_Catalog * catalog,
+    const char * type, size_t type_len, const char * path, size_t path_len,
+    int * out_own) {
+  GDEFCORE_Decl * decls = NULL;
+  size_t ndecls = 0;
+  const GDEFCORE_Decl * d;
+  GDEFCORE_Result rc = load_type(catalog, type, type_len, NULL, &decls,
+      &ndecls, NULL, NULL, NULL);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  d = gdefcore_ent_decl_at(decls, ndecls, path, path_len);
+  *out_own = (d != NULL && d->translatable) ||
+      gdefcore_ent_localized(decls, ndecls, path, path_len);
+  decls_free(catalog->alloc, decls, ndecls);
+  return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_ent_draft_languages(GDEFCORE_Catalog * catalog,
+    const char * canon, char *** out_langs, size_t ** out_lens,
+    size_t * out_count) {
+  GDEFCORE_Doc doc;
+  char ** names;
+  size_t * lens;
+  size_t i;
+  GDEFCORE_Result rc = view_doc(catalog, canon, GDEFCORE_VIEW_DRAFT, NULL,
+      &doc);
+  *out_langs = NULL;
+  *out_lens = NULL;
+  *out_count = 0;
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  names = (char **)gcu_allocator_calloc(catalog->alloc, doc.nlangs + 1,
+      sizeof *names);
+  lens = (size_t *)gcu_allocator_calloc(catalog->alloc, doc.nlangs + 1,
+      sizeof *lens);
+  rc = names == NULL || lens == NULL ? GDEFCORE_ERR_OOM : GDEFCORE_OK;
+  for (i = 0; rc == GDEFCORE_OK && i < doc.nlangs; i++) {
+    names[i] = gdefcore_ent_dup(catalog->alloc, doc.langs[i].lang.p,
+        doc.langs[i].lang.n);
+    lens[i] = doc.langs[i].lang.n;
+    rc = names[i] == NULL ? GDEFCORE_ERR_OOM : GDEFCORE_OK;
+  }
+  if (rc != GDEFCORE_OK) {
+    gdefcore_values_free(catalog, names, lens, names == NULL ? 0 : doc.nlangs);
+  } else {
+    *out_langs = names;
+    *out_lens = lens;
+    *out_count = doc.nlangs;
+  }
   doc_free(catalog->alloc, &doc);
   return rc;
 }

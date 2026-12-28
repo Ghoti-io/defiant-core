@@ -66,12 +66,12 @@ plant item-rewritten-through-core $STO testGroups \
 # tree names: moving one rewrites the values of every item it passes.
 plant reorder-rewrites-values $STO testGroups \
   "$PO.AReorderChangesOrderKeysOnly" \
-  '      for (i = 1; f->ids == NULL && i < count &&' \
-  '      for (i = 1; i < count &&' \
-  '        if (f->ids != NULL) {
-          /* By id: a value that moved keeps its item (story S6d). */' \
-  '        if (0) {
-          /* By id: a value that moved keeps its item (story S6d). */'
+  '    for (i = 1; rc == GDEFCORE_OK && f->ids == NULL && i < count; i++) {' \
+  '    for (i = 1; rc == GDEFCORE_OK && i < count; i++) {' \
+  '    if (f->ids != NULL) {
+      /* By id: a value that moved keeps its item (story S6d). */' \
+  '    if (0) {
+      /* By id: a value that moved keeps its item (story S6d). */'
 
 # The field filter is applied to the root's values and not inside a group's
 # items, so a field the reader may not read is shown in every line.
@@ -93,13 +93,14 @@ plant hidden-field-in-group-item $ACC testGroups \
 # (the port closes what the tree leaves out).
 plant flat-save-drops-groups $STO testGroups \
   "$PO.AFlatSaveOfANestedTypeKeepsItsGroupItems" \
-  '    rc = build_groups(cat, type, l, seals, now, byid, nbyid, tree);' \
+  '    rc = build_groups(cat, type, l, seals, now, byid, nbyid, translation,
+        tree);' \
   '    rc = GDEFCORE_OK;'
 
 # A required field inside a group item, or a required group, is not checked.
 plant group-required-unchecked $ENT testGroups \
   "$PO.ATreeIsCheckedAgainstTheTypeAndAMisfitStagesNothing" \
-  '    if (!groups_have_required(&doc->langs[i], decls, ndecls)) {' \
+  '    if (!groups_have_required(&doc->langs[i], decls, ndecls, !source)) {' \
   '    if (0) {'
 
 # A constraint a field declares (length, range, pattern) is not enforced on a

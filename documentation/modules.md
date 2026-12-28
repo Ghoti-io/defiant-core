@@ -319,9 +319,10 @@ changeset on the migration's catalog and applies it with
 `gdefcore_migration_apply`, in the step's write: what it writes is stamped
 with the step's target. It reads its component's data in the shape it
 starts from. A read of an entity whose module declares upcasters runs them
-on each tree, from the version of the revision that wrote it (the newest
-revision up to the one read that changed that language) or of the draft, up
-to where the tenant's current data stands.
+on each language's tree, from the version of the newest revision up to the
+one read, or of the draft, up to where the tenant's current data stands. Core
+writes every language in every save, so the shared values and each
+translation are in that one version's shape.
 
 **One migration path.** `gdefcore_schema_migrate` brings a tenant forward:
 core first, then each module by name, every step in turn. It checks

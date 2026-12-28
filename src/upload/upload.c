@@ -35,6 +35,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../entity/layers.h"
+
 static const char kType[] = GDEFCORE_UPLOAD_TYPE;
 /* The language a file's own metadata is written in. A reference to a file is
  * read in every language the referring entity has. */
@@ -347,15 +349,17 @@ static int refs_add(struct Refs * r, const char * file, const char * referrer) {
 
 struct Paths {
   size_t n;
+  int own[PATHS_MAX]; /* each language holds its own (layers.h) */
   char p[PATHS_MAX][GDEFCORE_FIELD_PATH_MAX + 1];
   size_t len[PATHS_MAX];
 };
 
-static int path_wanted(const struct Paths * ps, const char * path, size_t len) {
+static int path_wanted(const struct Paths * ps, const char * path, size_t len,
+    int own_only) {
   size_t i;
   for (i = 0; i < ps->n; i++) {
     if (ps->len[i] == len && memcmp(ps->p[i], path, len) == 0) {
-      return 1;
+      return !own_only || ps->own[i];
     }
   }
   return 0;
@@ -381,6 +385,10 @@ static GDEFCORE_Result paths_of(GDEFCORE_Catalog * catalog, const char * type, s
     if (info.type == GDEFSTOR_FIELD_REFERENCE && !info.personal) {
       memcpy(ps->p[ps->n], info.path, info.path_len + 1);
       ps->len[ps->n] = info.path_len;
+      if (gdefcore_ent_own_layer(catalog, type, type_len, info.path,
+              info.path_len, &ps->own[ps->n]) != GDEFCORE_OK) {
+        return GDEFCORE_ERR_INTERNAL;
+      }
       ps->n++;
     }
   }
@@ -402,9 +410,11 @@ static int pair_seen(const struct Refs * r, const char * file, const char * refe
 /* The file references one language's tree of an entity holds, added to @p out.
  * With @p only_new, a pair (file, referrer) that is already there is not added
  * again: a draft names what the published revision names, and the count is of
- * references, not of the views that show them. */
+ * references, not of the views that show them. With @p own_only, only what the
+ * language holds itself is read: a translation's tree shows the shared values
+ * too, and they are counted with the source's. */
 static GDEFCORE_Result collect(GDEFCORE_Tree * tree, const char * referrer,
-    const struct Paths * ps, int only_new, struct Refs * out) {
+    const struct Paths * ps, int only_new, int own_only, struct Refs * out) {
   size_t items = gdefcore_tree_item_count(tree);
   size_t it;
   for (it = 0; it < items; it++) {
@@ -443,7 +453,7 @@ static GDEFCORE_Result collect(GDEFCORE_Tree * tree, const char * referrer,
         memcpy(path + plen, field, field_len);
         plen += field_len;
       }
-      if (!path_wanted(ps, path, plen) ||
+      if (!path_wanted(ps, path, plen, own_only) ||
           gdefcore_id_canonical(text, text_len, file) != GDEFCORE_OK) {
         continue;
       }
@@ -456,6 +466,60 @@ static GDEFCORE_Result collect(GDEFCORE_Tree * tree, const char * referrer,
     }
   }
   return GDEFCORE_OK;
+}
+
+/* The file references entity @p id holds in the @p view, each layer read once:
+ * the source's tree whole, and of every other language what it holds itself.
+ * A principal's read (@p request) counts only to say a file is there, so it
+ * reads every tree whole. An entity or a tree that is not readable adds
+ * nothing; running out of memory is the one failure said, since a count that
+ * missed a reference would free a file in use. */
+static GDEFCORE_Result entity_refs(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, int view, const char * id,
+    const struct Paths * ps, struct Refs * out) {
+  char ** langs = NULL;
+  size_t * llens = NULL;
+  size_t nlangs = 0;
+  char * source = NULL;
+  size_t source_len = 0;
+  int draft = view == GDEFCORE_VIEW_DRAFT;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  GDEFCORE_Result got;
+  size_t l;
+  got = (draft ? gdefcore_ent_draft_languages(catalog, id, &langs, &llens,
+                   &nlangs)
+             : gdefcore_entity_languages(catalog, id, GDEFCORE_PUBLIC_ID_LEN,
+                   &langs, &llens, &nlangs));
+  if (got != GDEFCORE_OK) {
+    return got == GDEFCORE_ERR_OOM ? got : GDEFCORE_OK;
+  }
+  if (request == NULL && nlangs > 0 &&
+      gdefcore_entity_source_language(catalog, NULL, view, id,
+          GDEFCORE_PUBLIC_ID_LEN, &source, &source_len) != GDEFCORE_OK) {
+    source = NULL;
+  }
+  for (l = 0; l < nlangs && rc == GDEFCORE_OK; l++) {
+    GDEFCORE_Tree * tree = NULL;
+    int own_only = source != NULL && (llens[l] != source_len ||
+        memcmp(langs[l], source, source_len) != 0);
+    got =
+        request != NULL
+            ? gdefcore_access_tree(catalog, request, id,
+                  GDEFCORE_PUBLIC_ID_LEN, langs[l], llens[l], &tree)
+            : gdefcore_entity_tree(catalog, NULL, view, id,
+                  GDEFCORE_PUBLIC_ID_LEN, langs[l], llens[l], &tree);
+    if (got != GDEFCORE_OK) {
+      rc = got == GDEFCORE_ERR_OOM ? got : GDEFCORE_OK;
+      continue;
+    }
+    rc = collect(tree, id, ps, draft, own_only, out);
+    gdefcore_tree_free(tree);
+  }
+  if (source != NULL) {
+    gdefcore_text_free(catalog, source);
+  }
+  gdefcore_values_free(catalog, langs, llens, nlangs);
+  return rc;
 }
 
 /* Every file reference of the entities of every content and configuration
@@ -496,44 +560,19 @@ static GDEFCORE_Result scan(GDEFCORE_Catalog * catalog, GDEFCORE_Request * reque
         continue;
       }
       for (e = 0; e < nids; e++) {
-        char ** langs = NULL;
-        size_t * llens = NULL;
-        size_t nlangs = 0;
-        size_t l;
         GDEFCORE_Result rr = GDEFCORE_OK;
-        if (strlen(ids[e]) != GDEFCORE_PUBLIC_ID_LEN ||
-            gdefcore_entity_languages(catalog, ids[e], GDEFCORE_PUBLIC_ID_LEN, &langs,
-                &llens, &nlangs) != GDEFCORE_OK) {
+        int pass;
+        if (strlen(ids[e]) != GDEFCORE_PUBLIC_ID_LEN) {
           continue;
         }
-        for (l = 0; l < nlangs && rr == GDEFCORE_OK; l++) {
-          GDEFCORE_Tree * tree = NULL;
-          int pass;
-          for (pass = 0; pass < (drafts && request == NULL ? 2 : 1) && rr == GDEFCORE_OK;
-               pass++) {
-            if (pass == 1) {
-              if (gdefcore_entity_tree(catalog, NULL, GDEFCORE_VIEW_DRAFT, ids[e],
-                      GDEFCORE_PUBLIC_ID_LEN, langs[l], llens[l], &tree) != GDEFCORE_OK) {
-                tree = NULL;
-              }
-            } else if (request != NULL) {
-              if (gdefcore_access_tree(catalog, request, ids[e], GDEFCORE_PUBLIC_ID_LEN,
-                      langs[l], llens[l], &tree) != GDEFCORE_OK) {
-                tree = NULL;
-              }
-            } else if (gdefcore_entity_tree(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, ids[e],
-                           GDEFCORE_PUBLIC_ID_LEN, langs[l], llens[l], &tree) !=
-                       GDEFCORE_OK) {
-              tree = NULL;
-            }
-            if (tree != NULL) {
-              rr = collect(tree, ids[e], ps, pass == 1, out);
-              gdefcore_tree_free(tree);
-              tree = NULL;
-            }
-          }
+        /* The published trees, then the draft's: a draft may hold a language
+         * the record does not yet. */
+        for (pass = 0; pass < (drafts && request == NULL ? 2 : 1) &&
+             rr == GDEFCORE_OK; pass++) {
+          rr = entity_refs(catalog, request,
+              pass == 1 ? GDEFCORE_VIEW_DRAFT : GDEFCORE_VIEW_PUBLISHED,
+              ids[e], ps, out);
         }
-        gdefcore_values_free(catalog, langs, llens, nlangs);
         if (rr != GDEFCORE_OK) {
           gdefcore_ids_free(catalog, ids, nids);
           free(ps);

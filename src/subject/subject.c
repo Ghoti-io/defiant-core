@@ -42,6 +42,7 @@
 #include <ghoti.io/defiant-core/subject.h>
 
 #include "subject_internal.h"
+#include "../entity/layers.h"
 
 #include <ghoti.io/archive/reader.h>
 #include <ghoti.io/archive/stream.h>
@@ -1558,12 +1559,15 @@ static GDEFCORE_Result draft_value(GDEFCORE_Subjects * subjects,
 
 /* The values naming the subject in one language of one draft: the draft's
  * own tree in that language (gdefcore_entity_tree(), the draft view), every
- * value at every depth whose stored subject is this one. */
+ * value at every depth whose stored subject is this one. With @p own_only,
+ * for a language other than the source, only what the language holds itself:
+ * its tree shows the shared values too, and they are written with the
+ * source's. */
 static GDEFCORE_Result draft_language(GDEFCORE_Subjects * subjects,
     GDEFCORE_Catalog * catalog, const char * sid, const uint8_t raw[kKey],
     const char * pid, size_t pid_len, const char * type, size_t type_len,
-    uint64_t base, const char * lang, size_t lang_len, int * first,
-    Buf * buf) {
+    uint64_t base, const char * lang, size_t lang_len, int own_only,
+    int * first, Buf * buf) {
   GDEFCORE_Tree * tree = NULL;
   size_t n;
   size_t i;
@@ -1619,6 +1623,14 @@ static GDEFCORE_Result draft_language(GDEFCORE_Subjects * subjects,
         memcpy(path + it.path_len + 1, f, fn);
       }
       path[path_len] = '\0';
+      if (own_only) {
+        int own = 0;
+        rc = gdefcore_ent_own_layer(catalog, type, type_len, path, path_len,
+            &own);
+        if (rc != GDEFCORE_OK || !own) {
+          continue;
+        }
+      }
       rc = draft_value(subjects, sid, raw, pid, pid_len, type, type_len, lang,
           lang_len, base, it.id, path, path_len, text, text_len, first, buf);
     }
@@ -1646,6 +1658,8 @@ static GDEFCORE_Result export_drafts(GDEFCORE_Subjects * subjects,
     size_t type_len = 0;
     GDEFSTOR_Draft * d = NULL;
     GDEFSTOR_DraftInfo info;
+    char * source = NULL;
+    size_t source_len = 0;
     size_t li;
     rc = from_stor(gdefstor_draft_list_item(list, i, &pid, &pid_len, &type,
         &type_len));
@@ -1659,6 +1673,10 @@ static GDEFCORE_Result export_drafts(GDEFCORE_Subjects * subjects,
     if (rc == GDEFCORE_OK) {
       rc = from_stor(gdefstor_draft_info(d, &info));
     }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_entity_source_language(catalog, NULL, GDEFCORE_VIEW_DRAFT,
+          pid, pid_len, &source, &source_len);
+    }
     for (li = 0; rc == GDEFCORE_OK && li < info.language_count; li++) {
       GDEFSTOR_DraftTree dt;
       memset(&dt, 0, sizeof dt);
@@ -1667,8 +1685,13 @@ static GDEFCORE_Result export_drafts(GDEFCORE_Subjects * subjects,
       if (rc == GDEFCORE_OK) {
         rc = draft_language(subjects, catalog, sid, raw, pid, pid_len, type,
             type_len, info.base_revision, dt.language, dt.language_len,
+            source != NULL &&
+                !span_eq(dt.language, dt.language_len, source, source_len),
             &first, buf);
       }
+    }
+    if (source != NULL) {
+      gdefcore_text_free(catalog, source);
     }
     gdefstor_draft_free(d);
   }
