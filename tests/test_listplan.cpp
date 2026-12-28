@@ -222,9 +222,8 @@ struct Site {
   }
 
   /** Create an entity (actor is its creator) and save it. Mode 0 saves it;
-   * mode 1 saves it as a draft, so it has no revision and is in no list;
-   * mode 2 saves it, unpublishes it and leaves a draft over it, which is
-   * what a draft save used to leave (an unpublished first revision). */
+   * mode 1 saves it without publishing; mode 2 saves it, unpublishes it and
+   * saves it again, which leaves a second, unpublished revision. */
   std::string Make(const char * type, const std::string & actor, const Vals & vals,
       int mode = 0, const char * lang = "en") {
     char id[GDEFCORE_PUBLIC_ID_LEN + 1];
@@ -455,7 +454,6 @@ static const size_t kNTexts = sizeof kTexts / sizeof kTexts[0];
 struct World {
   std::vector<std::string> people;
   std::vector<std::string> blogs;
-  std::vector<std::string> drafts;   /* never saved: no revision */
   std::vector<std::string> vaults;
 };
 
@@ -510,8 +508,8 @@ World MakeWorld(Site & site, Rng & rng, size_t nblogs) {
       v.push_back({"tags", tags});
     }
     std::string creator = rng.chance(85) ? w.people[rng.below(w.people.size())] : "";
-    /* Saved and published, saved with a draft over it and unpublished, or a
-     * draft that was never saved (in no list, never a revision). */
+    /* Saved and published, saved then unpublished and saved again, or saved
+     * without ever being published. */
     int mode = rng.chance(75) ? 0 : (rng.chance(80) ? 2 : 1);
     /* Some are written in French first: their source is not the language most
      * lists ask for, and they may or may not have an English translation. */
@@ -522,7 +520,7 @@ World MakeWorld(Site & site, Rng & rng, size_t nblogs) {
           {"group", {pick()}}}, 0, "en");
     }
     if (mode == 1) {
-      w.drafts.push_back(id);
+      w.blogs.push_back(id);
       continue;
     }
     if (rng.chance(30)) {

@@ -516,6 +516,25 @@ static GDEFCORE_Result stage_state(GDEFCORE_Catalog * catalog,
       strlen(kLang), vals, 2);
 }
 
+/* The first published row among @p ids, or the number of them. */
+static GDEFCORE_Result published_row(GDEFCORE_Catalog * catalog,
+    char * const * ids, size_t n, size_t * out_at) {
+  size_t i;
+  for (i = 0; i < n; i++) {
+    int state = 0;
+    GDEFCORE_Result rc = gdefcore_entity_state(catalog, ids[i],
+        GDEFCORE_PUBLIC_ID_LEN, &state);
+    if (rc != GDEFCORE_OK) {
+      return rc;
+    }
+    if (state == GDEFCORE_STATE_PUBLISHED) {
+      break;
+    }
+  }
+  *out_at = i;
+  return GDEFCORE_OK;
+}
+
 GDEFCORE_Result gdefcore_relation_add(GDEFCORE_Catalog * catalog,
     const char * module, size_t module_len, const char * relation,
     size_t relation_len, const char * const * values, const size_t * value_lens,
@@ -527,7 +546,9 @@ GDEFCORE_Result gdefcore_relation_add(GDEFCORE_Catalog * catalog,
   char state_id[GDEFCORE_PUBLIC_ID_LEN + 1];
   char ** ids = NULL;
   size_t n = 0;
+  size_t at = 0;
   size_t i;
+  int unpublished = 0;
   GDEFCORE_Changeset * cs = NULL;
   GDEFCORE_Value vals[1 + GDEFCORE_RELATION_COLUMNS_MAX];
   const char * slot[1 + GDEFCORE_RELATION_COLUMNS_MAX];
@@ -547,14 +568,20 @@ GDEFCORE_Result gdefcore_relation_add(GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = find_rows(catalog, relation, relation_len, stored, given, &decl, 1,
-      &ids, &n);
+  rc = find_rows(catalog, relation, relation_len, stored, given, &decl,
+      kRemoveBatch, &ids, &n);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
+  rc = published_row(catalog, ids, n, &at);
+  if (rc == GDEFCORE_OK && n > 0 && at == n) {
+    /* There, and not published, so it grants nothing: publish it. */
+    memcpy(row_id, ids[0], GDEFCORE_PUBLIC_ID_LEN + 1);
+    unpublished = 1;
+  }
   gdefcore_ids_free(catalog, ids, n);
-  if (n > 0) {
-    return GDEFCORE_OK; /* already there */
+  if (rc != GDEFCORE_OK || (n > 0 && !unpublished)) {
+    return rc; /* already there */
   }
   /* Only a row that is added is checked: one that is there stays, and can be
    * removed, whatever its values have become. */
@@ -563,7 +590,7 @@ GDEFCORE_Result gdefcore_relation_add(GDEFCORE_Catalog * catalog,
     return rc;
   }
   rc = state_entity(catalog, relation, relation_len, state_id);
-  if (rc == GDEFCORE_OK) {
+  if (rc == GDEFCORE_OK && !unpublished) {
     rc = gdefcore_entity_create(catalog, kRowType, strlen(kRowType), row_id,
         NULL);
   }
@@ -579,8 +606,10 @@ GDEFCORE_Result gdefcore_relation_add(GDEFCORE_Catalog * catalog,
         stored[i].len,
         &slot[1 + i], &slot_len[1 + i]);
   }
-  rc = gdefcore_entity_save(cs, row_id, GDEFCORE_PUBLIC_ID_LEN, kLang,
-      strlen(kLang), vals, 1 + count);
+  rc = unpublished
+           ? gdefcore_entity_publish(cs, row_id, GDEFCORE_PUBLIC_ID_LEN)
+           : gdefcore_entity_save(cs, row_id, GDEFCORE_PUBLIC_ID_LEN, kLang,
+                 strlen(kLang), vals, 1 + count);
   if (rc == GDEFCORE_OK) {
     /* The same changeset touches the relation, so its version moves with the
      * row or not at all. */

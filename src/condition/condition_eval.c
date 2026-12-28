@@ -478,8 +478,9 @@ static int eval_related(Ctx * ctx, const CNode * node) {
   size_t got = 0;
   GDEFSTOR_Value values[1 + GDEFCORE_RELATION_COLUMNS_MAX * kMaxFieldValues];
   size_t nvalues = 0;
-  GDEFSTOR_QueryNode leaves[1 + GDEFCORE_RELATION_COLUMNS_MAX];
-  const GDEFSTOR_QueryNode * kids[1 + GDEFCORE_RELATION_COLUMNS_MAX];
+  GDEFSTOR_QueryNode leaves[2 + GDEFCORE_RELATION_COLUMNS_MAX];
+  const GDEFSTOR_QueryNode * kids[2 + GDEFCORE_RELATION_COLUMNS_MAX];
+  GDEFSTOR_Value published;
   size_t nleaves = 0;
   GDEFSTOR_QueryNode root;
   GDEFSTOR_Query q;
@@ -547,6 +548,20 @@ static int eval_related(Ctx * ctx, const CNode * node) {
     leaves[nleaves].right.value_count = 1;
     kids[nleaves] = &leaves[nleaves];
     nvalues += 1;
+    nleaves += 1;
+    /* A row counts once it is published: one saved unpublished, or
+     * unpublished since, grants nothing. */
+    memset(&published, 0, sizeof published);
+    published.type = GDEFSTOR_FIELD_BOOLEAN;
+    published.integer = 1;
+    memset(&leaves[nleaves], 0, sizeof leaves[nleaves]);
+    leaves[nleaves].op = GDEFSTOR_QUERY_EQ;
+    leaves[nleaves].left.kind = GDEFSTOR_QUERY_META;
+    leaves[nleaves].left.meta = GDEFSTOR_META_PUBLISHED;
+    leaves[nleaves].right.kind = GDEFSTOR_QUERY_VALUES;
+    leaves[nleaves].right.values = &published;
+    leaves[nleaves].right.value_count = 1;
+    kids[nleaves] = &leaves[nleaves];
     nleaves += 1;
     for (i = 0; i < arity && !empty; i++) {
       size_t k;

@@ -98,16 +98,20 @@ submit rather than sealed a second time.
 
 ## Draft and publish
 
-`gdefcore_form_submit` writes the entity's draft (it checks no permission; the
-path in front of it does, above). A draft is never a revision (access SPEC
-decision 13): the newest revision and the published flag are left as they
-were, and readers, lists and conditions see none of it. The first submit for
-an entity nobody has saved makes the entity, with the submitter as its creator.
+`gdefcore_form_submit` saves without publishing (it checks no permission; the
+path in front of it does, above), and readers, lists and conditions see none of
+it. For a published entity that writes its draft, which is never a revision
+(access SPEC decision 13): the newest revision and the published flag are left
+as they were. An entity that is not published gets its next revision instead,
+unpublished; the first submit for one nobody has saved makes the entity, with
+the submitter as its creator. A required field may be left empty: publishing
+asks for it.
 A token's base is the entity's version when it was signed, which every write
 moves, a draft included: a submit once the entity has moved, a second submit of
 one token among them, is a conflict and writes nothing.
 
-`gdefcore_form_publish` applies the draft as the entity's next revision and sets
+`gdefcore_form_publish` publishes: it asks for every required field, applies
+the draft, where there is one, as the entity's next revision, and sets
 the published flag; the revision's author is whoever submitted the draft, so
 publishing does not make the publisher the author, and the entity's creator
 stays whoever made it. A draft made from a revision that is no longer

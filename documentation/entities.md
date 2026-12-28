@@ -157,7 +157,7 @@ access SPEC decision 13 leaves them):
 | revision | the port's record | the newest revision, which is always the content: there is no active-revision pointer, so no older revision is the content without a new revision that copies it |
 | creator | the port's record | whoever made the entity, set once and never again; none for the system |
 | version | core's counter `core.v:<id>` | moved by every write that touches the entity, a draft, a publish, an unpublish and a clear included, none of which need move the revision. `can()`'s memo, the render read set and a form's base are keyed on it. |
-| draft | the port's draft | at most one working copy, never a revision, recording the revision it was made from |
+| draft | the port's draft | only of a published entity: at most one working copy, never a revision, recording the revision it was made from |
 
 `gdefcore_entity_values` takes the view: `GDEFCORE_VIEW_PUBLISHED` is the
 newest revision while the entity is published (a miss otherwise),
@@ -186,13 +186,42 @@ does not make the publisher the author (defect 1.5.3).
 | Operation | Revision | Draft | Published | Version |
 | --- | --- | --- | --- | --- |
 | `gdefcore_entity_create` | none: the id is reserved by an empty draft, and there is no port entity | the reservation | no | 0 |
-| `gdefcore_entity_save_draft` | none | written; it builds on the draft there is, made from the newest revision. The first draft of a reserved id makes the port entity, with the actor as its creator | unchanged | +1 |
+| `gdefcore_entity_save_draft`, published | none | written; it builds on the draft there is, made from the newest revision | unchanged | +1 |
+| `gdefcore_entity_save_draft`, not published | the next, as a save writes it; nothing when the values are those the entity has. The first save of a reserved id makes the port entity, with the actor as its creator; a cleared entity comes back | none | no | +1 when anything was written |
 | `gdefcore_entity_save` ("save and publish") | the next, from the draft when it was made from the newest revision, else from the newest; nothing when the values are those the entity has, which `gdefcore_changeset_revision` says | consumed | yes | +1 when anything was written |
 | `gdefcore_entity_publish` | the draft applied as the next, only on the revision it was made from (a moved head is a conflict and writes nothing), with the draft's author as its author, validated against the type as it is now and refused for a new value of an erased subject (subjects.md); with no draft, none | applied | yes | +1 when anything was written |
-| `gdefcore_entity_unpublish` | none | unchanged | no | +1 when it was published |
+| `gdefcore_entity_unpublish` | none without a draft; with one, see below | gone | no | +1 when anything was written |
 | `gdefcore_changeset_revert_to(seq)` | a copy of `seq` as the next (none when the content is already that); a cleared entity is no longer deleted | unchanged | unchanged | +1 |
 | `gdefcore_changeset_revert` (legacy) | as `revert_to(newest - 1)`; a clear when the newest is the first | | | |
 | `gdefcore_entity_clear` (a revert of the first revision) | none: every revision stays | dropped | no, and deleted | +1 |
+
+### Saving without publishing, and required fields
+
+Drafts hold unfinished edits to published content. Content that is not
+published has no second copy to protect, so saving it without publishing
+writes its next revision, unpublished, and its history holds every save.
+
+A required field is what a **published** entity cannot be without. A save
+that publishes asks for it when it is staged; a save without publishing does
+not. A publish asks for it when it is applied, against the type as it is then,
+whether or not there is a draft, and the refusal names the field. The storage
+port holds the same rule over every write, so a revert that would leave a
+published entity without one is refused too. A field with no values is
+cleared; an empty text is a value.
+
+### Unpublishing an entity with a draft
+
+A draft is never silently destroyed. A content entity's draft made from the
+newest revision, that fits its type, becomes the next revision and the current
+values. A stale draft, one of a configuration or built-in type, or one a
+presave or validate hook refuses, is written to the history as a revision, and
+the current values are put back on top of it. A draft that cannot be written,
+because it does not fit its type as the type is now or names an erased
+subject, is deleted, and `gdefcore_changeset_draft_dropped()` names the
+entity. Revisions are the draft author's. An unpublish that writes one fires
+the write-path hooks as a save does; no hook refuses it.
+
+### Publishing a draft
 
 A draft is applied only on the revision it was made from (CAP-S4): a publish
 of a draft whose entity has a newer revision (a revert, or another writer

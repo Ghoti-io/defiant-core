@@ -1559,6 +1559,35 @@ TEST_F(Subject, AFindMatchesTheValueShownInItsLanguage) {
   EXPECT_EQ(none, found("de", "anne"));
 }
 
+/* A lookup finds published records; the saved one finds the unpublished too. */
+TEST_F(Subject, AFindIsOfPublishedRecordsAndFindSavedOfAll) {
+  char a[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char entity[GDEFCORE_PUBLIC_ID_LEN + 1];
+  Open();
+  DefinePerson();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_subject_create(subjects_, a));
+  MakeEntity(entity);
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, Stage(cs, a, entity, "ann", true));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  auto saved = [&]() {
+    char ** ids = NULL;
+    size_t n = 0;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_subject_find_saved(subjects_, catalog_, "site.person", 11,
+            kField, strlen(kField), "en", 2, "ann", 3, &ids, &n));
+    gdefcore_ids_free(catalog_, ids, n);
+    return n;
+  };
+  EXPECT_TRUE(Find(catalog_, "ann").empty());
+  EXPECT_EQ(1u, saved());
+  ASSERT_EQ(GDEFCORE_OK, Publish(entity));
+  EXPECT_EQ(std::vector<std::string>{entity}, Find(catalog_, "ann"));
+  EXPECT_EQ(1u, saved());
+}
+
 /* Erasing a subject leaves no blind match in any language of a translatable
  * personal value, and the port's lookup still names each with its language. */
 TEST_F(Subject, AnErasureLeavesNoMatchInAnyLanguage) {

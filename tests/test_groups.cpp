@@ -694,9 +694,31 @@ TEST(GroupsDeclare, ANestedTypeIsDeclaredOnThePortAsItsFieldTree) {
     ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_field(type, at, &info));
     EXPECT_EQ(w.type, info.type) << w.path;
     EXPECT_EQ(w.scale, info.scale) << w.path;
-    EXPECT_EQ(w.flags, info.flags) << w.path;
+    EXPECT_EQ(w.flags, info.flags & ~(unsigned)GDEFSTOR_FIELD_REQUIRED)
+        << w.path;
   }
   EXPECT_EQ(26u, gdefstor_type_field_count(type));
+  /* The port is told which fields are required, at every depth: it refuses a
+   * commit that leaves a published record without one. */
+  size_t required_fields = 0;
+  for (size_t i = 0; i < 26u; i++) {
+    GDEFCORE_FieldInfo core;
+    GDEFSTOR_FieldInfo port;
+    size_t at = 0;
+    memset(&core, 0, sizeof core);
+    core.size = sizeof core;
+    memset(&port, 0, sizeof port);
+    port.size = sizeof port;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_type_tree_field(s.catalog, kPo, strlen(kPo), i, &core));
+    ASSERT_EQ(GDEFSTOR_OK,
+        gdefstor_type_find(type, core.path, core.path_len, &at)) << core.path;
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_field(type, at, &port));
+    EXPECT_EQ(core.required != 0,
+        (port.flags & GDEFSTOR_FIELD_REQUIRED) != 0) << core.path;
+    required_fields += core.required != 0;
+  }
+  EXPECT_GT(required_fields, 0u) << "the control: some field is required";
   gdefstor_type_free(type);
   /* Core's own view: every field at every depth, and the flat calls see only
    * the root's fields that hold values. */

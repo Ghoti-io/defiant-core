@@ -366,17 +366,17 @@ TEST_F(Actions, RevisionViewNeedsThePermissionAndNotTheFlag) {
   std::string historian = Principal("historians");
   std::string reader = Principal("readers");
   std::string nobody = Principal();
-  /* A post readers do not see: two revisions, then unpublished, and a draft
-   * over it. */
+  /* A post readers do not see: two revisions, then unpublished. */
   std::string post = NewPost(Admin());
   ASSERT_EQ(GDEFCORE_OK, Write(Admin(), post, "first", "a", false));
   ASSERT_EQ(GDEFCORE_OK, Write(Admin(), post, "second", "a", false));
   ASSERT_EQ(GDEFCORE_OK, Change(gdefcore_entity_unpublish, post));
-  ASSERT_EQ(GDEFCORE_OK, Write(Admin(), post, "draft", "a", true));
   EXPECT_EQ("shown:first", View(Req(historian), post, 1, "title"));
   EXPECT_EQ("shown:second", View(Req(historian), post, 2, "title"));
-  /* A draft is not a revision, so there is no third to view. */
   EXPECT_EQ("<denied>", View(Req(historian), post, 3, "title"));
+  /* Saved while unpublished, without publishing: a third revision. */
+  ASSERT_EQ(GDEFCORE_OK, Write(Admin(), post, "third", "a", true));
+  EXPECT_EQ("shown:third", View(Req(historian), post, 3, "title"));
   /* Controls: readers do not see an unpublished entity, and `read` is not
    * the right to see history. */
   EXPECT_EQ("<denied>", Read(Req(reader), post));

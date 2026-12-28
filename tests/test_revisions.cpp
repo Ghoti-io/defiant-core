@@ -39,6 +39,8 @@
 
 #include <gtest/gtest.h>
 
+#include "fail_nth.h"
+
 #include <stdint.h>
 #include <string.h>
 
@@ -380,40 +382,278 @@ TEST_F(Revisions, CreateReservesTheIdWithADraft) {
   EXPECT_TRUE(Listed(id));
 }
 
-TEST_F(Revisions, TheFirstDraftMakesTheEntityWithNoRevision) {
+TEST_F(Revisions, TheFirstSaveWithoutPublishingWritesTheFirstRevision) {
   std::string id = Create();
   Draft(alice_, id, "first");
   Port p = PortEntity(id);
   EXPECT_TRUE(p.exists);
-  EXPECT_EQ(alice_, p.creator);   /* so that `own` has an answer for a draft */
-  EXPECT_EQ(0u, p.revision);
+  EXPECT_EQ(alice_, p.creator);
+  EXPECT_EQ(1u, p.revision);
   EXPECT_EQ(0, p.published);
-  EXPECT_EQ(0, DraftBase(id));
-  EXPECT_EQ(0u, Head(id));
-  EXPECT_EQ(0u, Count(id));
+  EXPECT_EQ(-1, DraftBase(id));    /* drafts are for published content only */
+  EXPECT_EQ(1u, Count(id));
   EXPECT_EQ(1u, Version(id));
   EXPECT_EQ(alice_, Creator(id));
-  EXPECT_EQ("<none>", Actor(id));
-  EXPECT_EQ("first", Title(GDEFCORE_VIEW_DRAFT, id));
-  EXPECT_EQ("<none>", Title(GDEFCORE_VIEW_CURRENT, id));
-  EXPECT_EQ("<none>", Title(GDEFCORE_VIEW_PUBLISHED, id));
-  EXPECT_FALSE(Listed(id));
-  /* Control: publishing applies the draft as the first revision. Its author
-   * is whoever wrote the draft, not the publisher (defect 1.5.3), and the
-   * creator stays the one who drafted it. */
-  Publish(bob_, id);
-  EXPECT_TRUE(Published(id));
-  EXPECT_EQ(1u, Head(id));
-  EXPECT_EQ(-1, DraftBase(id));
-  EXPECT_EQ("first", Title(GDEFCORE_VIEW_PUBLISHED, id));
-  EXPECT_EQ(alice_, Creator(id));
   EXPECT_EQ(alice_, Actor(id));
-  /* and a publish by the system (no actor) keeps the author too */
-  std::string other = Create();
-  Draft(alice_, other, "mine too");
-  Publish("", other);
-  EXPECT_EQ(alice_, Actor(other));
+  EXPECT_EQ("first", Title(GDEFCORE_VIEW_DRAFT, id));
+  EXPECT_EQ("first", Title(GDEFCORE_VIEW_CURRENT, id));
+  EXPECT_EQ("<none>", Title(GDEFCORE_VIEW_PUBLISHED, id));
   EXPECT_TRUE(Listed(id));
+  /* A second save is the next revision, still with no draft. */
+  Draft(bob_, id, "second");
+  EXPECT_EQ(2u, Head(id));
+  EXPECT_EQ(-1, DraftBase(id));
+  EXPECT_FALSE(Published(id));
+  EXPECT_EQ(bob_, Actor(id));
+  EXPECT_EQ(alice_, Creator(id));
+  /* Publishing writes no revision: there is no draft to apply. */
+  Publish(carol_, id);
+  EXPECT_TRUE(Published(id));
+  EXPECT_EQ(2u, Head(id));
+  EXPECT_EQ("second", Title(GDEFCORE_VIEW_PUBLISHED, id));
+  /* control: once published, the same save is a draft */
+  Draft(alice_, id, "third");
+  EXPECT_EQ(2u, Head(id));
+  EXPECT_EQ(2, DraftBase(id));
+}
+
+TEST_F(Revisions, ASaveWithoutPublishingOfAnUnpublishedRecordIsARevision) {
+  /* Unpublished since, and cleared since: neither has a draft. */
+  std::string id = Create();
+  Save(alice_, id, "one");
+  ASSERT_EQ(GDEFCORE_OK, Unpublish("", id));
+  Draft(bob_, id, "two");
+  EXPECT_EQ(2u, Head(id));
+  EXPECT_EQ(-1, DraftBase(id));
+  EXPECT_FALSE(Published(id));
+  std::string gone = Create();
+  Save(alice_, gone, "one");
+  Clear(gone);
+  ASSERT_EQ(1, PortEntity(gone).deleted);
+  Draft(bob_, gone, "back");
+  EXPECT_EQ(0, PortEntity(gone).deleted);
+  EXPECT_FALSE(Published(gone));
+  EXPECT_EQ(2u, Head(gone));
+  EXPECT_EQ(-1, DraftBase(gone));
+  EXPECT_EQ("back", Title(GDEFCORE_VIEW_CURRENT, gone));
+}
+
+TEST_F(Revisions, RequiredFieldsAreAskedAtPublishNotAtSave) {
+  std::string id = Create();
+  GDEFCORE_Value none;
+  memset(&none, 0, sizeof none);
+  none.size = sizeof none;
+  none.field = "title";
+  none.field_len = 5;
+  /* A save that publishes asks for it. */
+  GDEFCORE_Changeset * cs = Prepare(alice_);
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_entity_save(cs, id.c_str(), id.size(), "en", 2, &none, 1));
+  size_t n = 0;
+  const char * why = gdefcore_changeset_refusal(cs, &n);
+  ASSERT_NE(nullptr, why);
+  EXPECT_NE(std::string::npos, std::string(why, n).find("title"));
+  gdefcore_changeset_destroy(cs);
+  /* A save without publishing does not, and a record holding nothing is a
+   * revision. */
+  cs = Prepare(alice_);
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_save_draft(cs, id.c_str(), id.size(), "en", 2, &none, 1));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  EXPECT_EQ(1u, Head(id));
+  EXPECT_EQ(1u, Count(id));
+  EXPECT_FALSE(Published(id));
+  /* Publishing it is refused, naming the field, and nothing changes. */
+  uint64_t version = Version(id);
+  cs = Prepare(alice_);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_publish(cs, id.c_str(), id.size()));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_changeset_apply(cs, NULL, 0));
+  why = gdefcore_changeset_refusal(cs, &n);
+  ASSERT_NE(nullptr, why);
+  EXPECT_NE(std::string::npos,
+      std::string(why, n).find("title: required, and a published record"));
+  gdefcore_changeset_destroy(cs);
+  EXPECT_FALSE(Published(id));
+  EXPECT_EQ(version, Version(id));
+  /* control: with the field, it publishes */
+  Draft(alice_, id, "now");
+  Publish("", id);
+  EXPECT_TRUE(Published(id));
+  /* A draft of a published record may leave it out, and is refused at
+   * publish. */
+  cs = Prepare(alice_);
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_save_draft(cs, id.c_str(), id.size(), "en", 2, &none, 1));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  cs = Prepare(alice_);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_publish(cs, id.c_str(), id.size()));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  EXPECT_EQ("now", Title(GDEFCORE_VIEW_PUBLISHED, id));
+  EXPECT_EQ(2, DraftBase(id));
+  /* A revert that would leave a published record without it is refused. */
+  Draft(alice_, id, "now");
+  Publish("", id);
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, RevertTo("", id, 1));
+  EXPECT_EQ("now", Title(GDEFCORE_VIEW_PUBLISHED, id));
+}
+
+TEST_F(Revisions, ASaveOfNothingRoundTripsThroughAPatch) {
+  std::string id = Create();
+  GDEFCORE_Changeset * cs = Prepare(alice_);
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_save_draft(cs, id.c_str(), id.size(), "en", 2, NULL, 0));
+  GDEFCORE_Patch * files = NULL;
+  size_t count = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_serialize(cs, &files, &count));
+  gdefcore_changeset_destroy(cs);
+  GDEFCORE_Changeset * parsed = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_parse(catalog_, files, count, NULL, &parsed));
+  gdefcore_patch_free(catalog_, files, count);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(parsed, NULL, 0));
+  gdefcore_changeset_destroy(parsed);
+  EXPECT_EQ(1u, Count(id));
+  EXPECT_FALSE(Published(id));
+}
+
+TEST_F(Revisions, AnUnpublishMakesACurrentDraftTheContent) {
+  std::string id = Create();
+  Save(alice_, id, "one");
+  Draft(bob_, id, "drafted");
+  GDEFCORE_Changeset * cs = Prepare(carol_);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_unpublish(cs, id.c_str(), id.size()));
+  /* what is staged is what will be written, so the diff shows it */
+  char * diff = NULL;
+  size_t diff_len = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_diff(cs, &diff, &diff_len));
+  EXPECT_NE(std::string::npos, std::string(diff, diff_len).find("drafted"));
+  gdefcore_text_free(catalog_, diff);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  EXPECT_EQ(nullptr, gdefcore_changeset_draft_dropped(cs, NULL));
+  uint64_t written = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_revision(cs, id.c_str(), id.size(), &written));
+  EXPECT_EQ(2u, written);
+  gdefcore_changeset_destroy(cs);
+  EXPECT_FALSE(Published(id));
+  EXPECT_EQ(-1, DraftBase(id));
+  EXPECT_EQ(2u, Count(id));
+  EXPECT_EQ("drafted", Title(GDEFCORE_VIEW_CURRENT, id));
+  EXPECT_EQ(bob_, Actor(id));   /* the draft's author, not the unpublisher */
+  /* A draft that says what the content says writes nothing. */
+  std::string same = Create();
+  Save(alice_, same, "one");
+  Draft(bob_, same, "one");
+  ASSERT_EQ(GDEFCORE_OK, Unpublish("", same));
+  EXPECT_EQ(1u, Count(same));
+  EXPECT_EQ(-1, DraftBase(same));
+}
+
+TEST_F(Revisions, AnUnpublishKeepsAStaleDraftInTheHistory) {
+  std::string id = Create();
+  Save(alice_, id, "one");
+  Save(alice_, id, "two");
+  Draft(bob_, id, "drafted");
+  ASSERT_EQ(GDEFCORE_OK, RevertTo(alice_, id, 1));
+  ASSERT_EQ(3u, Head(id));
+  ASSERT_EQ(GDEFCORE_OK, Unpublish(carol_, id));
+  EXPECT_FALSE(Published(id));
+  EXPECT_EQ(-1, DraftBase(id));
+  EXPECT_EQ("one", Title(GDEFCORE_VIEW_CURRENT, id));
+  ASSERT_EQ(5u, Head(id));
+  /* revision 4 is the draft */
+  ASSERT_EQ(GDEFCORE_OK, RevertTo("", id, 4));
+  EXPECT_EQ("drafted", Title(GDEFCORE_VIEW_CURRENT, id));
+}
+
+TEST_F(Revisions, AnUnpublishDropsADraftThatDoesNotFitAndSaysSo) {
+  std::string id = Create();
+  SaveTagged(id, "one", {"t"});
+  {
+    GDEFCORE_Changeset * cs = Prepare(bob_);
+    const char * tag = "drafted";
+    size_t len = 7;
+    GDEFCORE_Value value;
+    memset(&value, 0, sizeof value);
+    value.size = sizeof value;
+    value.field = "tags";
+    value.field_len = 4;
+    value.texts = &tag;
+    value.text_lens = &len;
+    value.count = 1;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_save_draft(cs, id.c_str(), id.size(), "en", 2, &value,
+            1));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+  }
+  /* the type loses its tags, so the draft's change of them cannot be written */
+  GDEFCORE_Field fields[1];
+  memset(fields, 0, sizeof fields);
+  fields[0].size = sizeof fields[0];
+  fields[0].name = "title";
+  fields[0].name_len = 5;
+  fields[0].required = 1;
+  {
+    GDEFCORE_Changeset * cs = Prepare(alice_);
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_define(cs, "site.note", 9,
+        GDEFCORE_TYPE_CONTENT, fields, 1));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "site.note", 9));
+    gdefcore_changeset_destroy(cs);
+  }
+  uint64_t head = Head(id);
+  GDEFCORE_Changeset * cs = Prepare("");
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_unpublish(cs, id.c_str(), id.size()));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  size_t n = 0;
+  const char * dropped = gdefcore_changeset_draft_dropped(cs, &n);
+  ASSERT_NE(nullptr, dropped);
+  EXPECT_EQ(id + "\n", std::string(dropped, n));
+  gdefcore_changeset_destroy(cs);
+  EXPECT_FALSE(Published(id));
+  EXPECT_EQ(-1, DraftBase(id));
+  EXPECT_EQ(head, Head(id));
+}
+
+/* Running out of memory anywhere in an unpublish leaves the draft. */
+TEST_F(Revisions, AnUnpublishThatFailsKeepsTheDraft) {
+  FailNth fail;
+  GDEFCORE_Catalog * other = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_catalog_open(store_, (const uint8_t *)kTenant, 1, NULL,
+          &fail.alloc, &other));
+  std::string id = Create();
+  Save(alice_, id, "one");
+  Draft(bob_, id, "drafted");
+  int failed = 0;
+  for (long target = 1; target < 20000; target++) {
+    fail.armed = true;
+    fail.target = target;
+    fail.seen = 0;
+    GDEFCORE_Changeset * cs = NULL;
+    GDEFCORE_Result rc = gdefcore_changeset_prepare(other, NULL, 0, &cs);
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_entity_unpublish(cs, id.c_str(), id.size());
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_changeset_apply(cs, NULL, 0);
+    }
+    fail.armed = false;
+    gdefcore_changeset_destroy(cs);
+    if (rc == GDEFCORE_OK) {
+      break;
+    }
+    failed++;
+    ASSERT_EQ(1, DraftBase(id)) << "allocation " << target;
+    ASSERT_TRUE(Published(id)) << "allocation " << target;
+  }
+  EXPECT_GT(failed, 0);
+  EXPECT_FALSE(Published(id));
+  EXPECT_EQ("drafted", Title(GDEFCORE_VIEW_CURRENT, id));
+  gdefcore_catalog_destroy(other);
 }
 
 TEST_F(Revisions, ADraftIsNeverARevision) {
@@ -457,10 +697,11 @@ TEST_F(Revisions, SaveIsSaveAndPublish) {
   EXPECT_EQ(2u, Current(id));
   /* a save on top of a draft saves the working copy and consumes it */
   std::string other = Create();
+  Save(alice_, other, "a");
   Draft(alice_, other, "d");
   Save(bob_, other, "s");
   EXPECT_TRUE(Published(other));
-  EXPECT_EQ(1u, Head(other));
+  EXPECT_EQ(2u, Head(other));
   EXPECT_EQ(-1, DraftBase(other));
   EXPECT_EQ("s", Title(GDEFCORE_VIEW_DRAFT, other));
   EXPECT_EQ(alice_, Creator(other));
@@ -536,7 +777,7 @@ TEST_F(Revisions, TheVersionMovesWhereTheRevisionDoesNot) {
   EXPECT_EQ(0u, Version(id));
   Draft(alice_, id, "a");
   EXPECT_EQ(1u, Version(id));
-  EXPECT_EQ(0u, Head(id));
+  EXPECT_EQ(1u, Head(id));
   Publish("", id);
   EXPECT_EQ(2u, Version(id));
   EXPECT_EQ(1u, Head(id));
@@ -548,7 +789,7 @@ TEST_F(Revisions, TheVersionMovesWhereTheRevisionDoesNot) {
   EXPECT_EQ(2u, Head(id));
   ASSERT_EQ(GDEFCORE_OK, Unpublish("", id));
   EXPECT_EQ(5u, Version(id));
-  EXPECT_EQ(2u, Head(id));
+  EXPECT_EQ(3u, Head(id));             /* the draft became the content */
   std::string one = Create();
   Save(alice_, one, "x");
   uint64_t before = Version(one);

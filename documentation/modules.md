@@ -274,7 +274,9 @@ with `(related "blog.group-editor" (principal field.group))` (conditions.md).
   same changeset. The rows stay and come back with the module.
 - **Rows** are entities of the kernel type `core.relation_row`, one per row,
   written by the owning module through `gdefcore_relation_add()` and
-  `gdefcore_relation_remove()` (relation.h). They are business data (SPEC
+  `gdefcore_relation_remove()` (relation.h). A row counts only while it is
+  published: one saved unpublished, or unpublished since, grants nothing, and
+  adding it again publishes it. They are business data (SPEC
   decision 6): an entity column holds a public id and keeps holding it when
   the person it names is erased. **The owning-module rule:** the call names the
   module; the relation must be one that module declares and has enabled. A

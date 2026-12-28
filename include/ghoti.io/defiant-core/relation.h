@@ -95,7 +95,9 @@ GDEFCORE_API const char * gdefcore_relation_number_field(size_t index);
 /**
  * @brief Add a row to a relation.
  *
- * Adding a row that is already there changes nothing, not even the version.
+ * A row grants only while it is published. Adding a row that is already there
+ * and published changes nothing, not even the version. One that is there but
+ * not published (unpublished since) is published, and counts as added.
  * Each value is checked against its column: an entity column takes a public
  * id (stored in its canonical form; a column that names types
  * (GDEFCORE_Module_Relation_Column::targets) takes only the id of a record or
@@ -113,8 +115,8 @@ GDEFCORE_API const char * gdefcore_relation_number_field(size_t index);
  * @param value_lens Their lengths.
  * @param count How many; the relation's number of columns.
  * @param actor The row's creator (a public id), or NULL.
- * @param out_added Receives 1 when a row was added, 0 when it was there. May
- *   be NULL.
+ * @param out_added Receives 1 when a row was added or published, 0 when it
+ *   was already there and published. May be NULL.
  * @return ::GDEFCORE_OK; ::GDEFCORE_ERR_INVALID for a relation the module does
  *   not declare or has not enabled, a count that is not the columns, or a value
  *   that does not suit its column; or the changeset's error (a stale epoch

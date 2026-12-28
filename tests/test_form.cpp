@@ -865,6 +865,49 @@ TEST_F(Form, Slug) {
   EXPECT_NE(GDEFCORE_OK, gdefcore_form_alias(catalog_, bare, strlen(bare), &path, &n));
 }
 
+/* A required field left out is submitted, and publishing asks for it: neither
+ * the record nor its alias is published. */
+TEST_F(Form, ARequiredFieldLeftOutIsRefusedAtPublish) {
+  GDEFCORE_Field fields[2];
+  GDEFCORE_Value value;
+  const char * slot = NULL;
+  size_t len_slot = 0;
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  std::string token;
+  int conflict = 0;
+  int published = 1;
+  char * again = NULL;
+  size_t again_len = 0;
+  fields[0] = Field("title", 1, 0, 0, 0, 0, 0, NULL);
+  fields[1] = Field("body", 0, 0, 0, 0, 0, 0, NULL);
+  Login();
+  Define(fields, 2);
+  Create(id);
+  OneValue(&value, "body", "only", &slot, &len_slot);
+  token = Sign(id, &value, 1, "/bare", 5);
+  ASSERT_FALSE(token.empty());
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_form_resign(catalog_, request_, keyring_, root_, sizeof root_,
+          session_.data(), session_.size(), token.data(), token.size(), &value, 1,
+          &again, &again_len));
+  ASSERT_EQ(GDEFCORE_OK,
+      Submit(std::string(again, again_len), &conflict));
+  gdefcore_text_free(catalog_, again);
+  EXPECT_EQ(1u, Head(id));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_form_publish(catalog_, id, strlen(id)));
+  Read(id, "body", GDEFCORE_VIEW_PUBLISHED, &published);
+  EXPECT_EQ(0, published);
+  int state = 0;
+  char * alias = NULL;
+  size_t n = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_form_alias(catalog_, id, strlen(id), &alias, &n));
+  gdefcore_text_free(catalog_, alias);
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_state(catalog_, id, strlen(id), &state));
+  EXPECT_EQ(GDEFCORE_STATE_DRAFT, state);
+}
+
 TEST_F(Form, Publish) {
   GDEFCORE_Field field = Field("title", 1, 0, 0, 0, 0, 0, NULL);
   GDEFCORE_Value value;
@@ -896,7 +939,7 @@ TEST_F(Form, Publish) {
   token = Sign(first, &value, 1, NULL, 0);
   ASSERT_EQ(GDEFCORE_OK, Submit(token, &conflict));
   revision = Head(first);
-  EXPECT_EQ(0u, revision);   /* the submit wrote a draft */
+  EXPECT_EQ(1u, revision);   /* unpublished: the submit wrote a revision */
   token = Sign(second, &value, 1, NULL, 0);
   ASSERT_EQ(GDEFCORE_OK, Submit(token, &conflict));
   EXPECT_NE(GDEFCORE_OK, gdefcore_form_publish(catalog_, bare, strlen(bare)));
@@ -904,7 +947,7 @@ TEST_F(Form, Publish) {
   Read(bare, "title", GDEFCORE_VIEW_PUBLISHED, &published);
   EXPECT_EQ(0, published);
   ASSERT_EQ(GDEFCORE_OK, gdefcore_form_publish(catalog_, first, strlen(first)));
-  EXPECT_EQ(revision + 1, Head(first));   /* the publish applied the draft */
+  EXPECT_EQ(revision, Head(first));   /* there was no draft to apply */
   EXPECT_EQ(std::string("Hello World"),
       Read(first, "title", GDEFCORE_VIEW_PUBLISHED, NULL));
   ASSERT_EQ(GDEFCORE_OK,

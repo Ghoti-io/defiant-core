@@ -980,20 +980,20 @@ void Resave(Env & env, const std::string & id, const std::string & actor,
 /* An unpublished entity is evaluated on its current revision, so a grant can
  * hold for it, and `state` still says it is a draft. A newer draft beside the
  * current revision is not what a condition reads. */
-/* A condition reads the newest revision: never a draft, and nothing of an
- * entity that has no revision (decision 13: the newest revision is the
+/* A condition reads the newest revision, published or not: never a draft,
+ * which only a published entity has (decision 13: the newest revision is the
  * content). */
 TEST(Cond, TheNewestRevisionIsWhatIsRead) {
   Env env;
   const std::string group_a = "(= field.group \"a\")";
   const std::string published = "(= state \"published\")";
-  /* Never saved: its content is a draft, which no condition reads. */
+  /* Saved without publishing: the revision is read, and `state` says draft. */
   std::string drafted = env.Make(kBlog, "", V({{"title", "T"}, {"group", "a"}}), 1);
-  EXPECT_EQ((Answer{0, 0}), Eval(env, group_a, drafted));
-  EXPECT_EQ((Answer{1, 0}), Eval(env, "(= field.group \"\")", drafted));
+  EXPECT_EQ((Answer{1, 0}), Eval(env, group_a, drafted));
+  EXPECT_EQ((Answer{0, 0}), Eval(env, "(= field.group \"\")", drafted));
   EXPECT_EQ((Answer{0, 0}), Eval(env, published, drafted));
   EXPECT_EQ((Answer{1, 0}), Eval(env, "(= state \"draft\")", drafted));
-  /* control: once published, the same values are read */
+  /* control: publishing changes the state and not what is read */
   env.Publish(drafted);
   EXPECT_EQ((Answer{1, 0}), Eval(env, group_a, drafted));
   /* A published entity with a draft over it: the conditions read the newest

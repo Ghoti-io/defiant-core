@@ -100,7 +100,8 @@ plant flat-save-drops-groups $STO testGroups \
 # A required field inside a group item, or a required group, is not checked.
 plant group-required-unchecked $ENT testGroups \
   "$PO.ATreeIsCheckedAgainstTheTypeAndAMisfitStagesNothing" \
-  '    if (!groups_have_required(&doc->langs[i], decls, ndecls, !source)) {' \
+  '    if (!groups_have_required(&doc->langs[i], decls, ndecls, !source,
+            missing)) {' \
   '    if (0) {'
 
 # A constraint a field declares (length, range, pattern) is not enforced on a

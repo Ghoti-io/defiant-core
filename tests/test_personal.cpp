@@ -1200,8 +1200,8 @@ TEST_F(Personal, EverythingAboutThisPersonListsEveryValueAcrossTypesGroupsAndHis
 
 /* "Everything about this person" lists a draft's values too (story S8): a
  * draft is JSON outside the revision tables, so the subject lookup does not
- * see it. The draft of a published member and the draft that reserves a case
- * never saved are both listed, at every depth, with the draft's base; another
+ * see it. The drafts of a published member and of a published case are both
+ * listed, at every depth, with the draft's base; another
  * person's value in the same draft is not, and is in theirs (the control). */
 TEST_F(Personal, EverythingAboutThisPersonListsEveryDraftsValues) {
   std::string sa;
@@ -1229,6 +1229,7 @@ TEST_F(Personal, EverythingAboutThisPersonListsEveryDraftsValues) {
     gdefcore_changeset_destroy(cs);
   }
   std::string c = NewCase();
+  ASSERT_EQ(GDEFCORE_OK, SetPlain(c, "title", "case"));
   {
     GDEFCORE_Tree * t = NULL;
     GDEFCORE_Changeset * cs = NULL;
@@ -1271,7 +1272,7 @@ TEST_F(Personal, EverythingAboutThisPersonListsEveryDraftsValues) {
   for (const char * want : {"\"text\":\"Annie-draft\"",
            "\"text\":\"drafted case note\"", "\"text\":\"drafted phone\"",
            "\"field\":\"contacts.note\"", "\"type\":\"site.case\"",
-           "\"type\":\"site.member\"", "\"base\":0", "\"lang\":\"en\""}) {
+           "\"type\":\"site.member\"", "\"base\":1", "\"lang\":\"en\""}) {
     EXPECT_NE(std::string::npos, drafts.find(want)) << want << " in " << doc;
   }
   EXPECT_NE(std::string::npos, drafts.find("\"entity\":\"" + a + "\""));

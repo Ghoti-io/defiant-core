@@ -1289,6 +1289,8 @@ const Listed kListed[] = {
     {"gdefcore_subject_export", "Sweep.SubjectExportCarriesNoCanaryToTheUnauthorized"},
     {"gdefcore_subject_snapshot", "Sweep.SnapshotCarriesNoCanaryToTheUnauthorized"},
     {"gdefcore_subject_find", "Sweep.StoredProjectionHoldsNoPersonalPlaintext"},
+    {"gdefcore_subject_find_saved",
+        "Sweep.StoredProjectionHoldsNoPersonalPlaintext"},
     {"gdefcore_subject_reindex", "Sweep.StoredProjectionHoldsNoPersonalPlaintext"},
     {"gdefcore_subject_keyset", "keys, no data: the key set holds wrapped keys and a ledger"},
     {"gdefcore_keyring_export", "keys, no data: the keyring's wrap"},

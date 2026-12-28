@@ -88,8 +88,10 @@ subject is erased: a new value of an erased subject is refused, the write is
 aborted and the changeset or the draft is kept, so no blind row is ever
 written for an erased subject. A value the entity already holds (another
 field changed) is not a new value, and the port carries its row. Blind
-equality is `gdefcore_subject_find`; `gdefcore_subject_mac` is the value a
-lookup asks with.
+equality is `gdefcore_subject_find`, over published entities, and
+`gdefcore_subject_find_saved`, over every saved one; `gdefcore_subject_mac`
+is the value a lookup asks with. A record saved without being published gets
+its blind-index row with that revision.
 
 A field cannot become personal after it was declared, nor stop being: the
 redefinition is refused (AD-15), since a plain column has no subject beside

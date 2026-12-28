@@ -292,20 +292,35 @@ GDEFCORE_API GDEFCORE_Result gdefcore_subject_mac_sealed(
     size_t sealed_len, uint8_t out[GDEFCORE_SUBJECT_MAC_LEN]);
 
 /**
- * @brief Blind-index equality: the public ids of the entities of @p type
- * whose current value of personal field @p field, in @p lang, is @p plain.
+ * @brief Blind-index equality: the public ids of the published entities of
+ * @p type whose current value of personal field @p field, in @p lang, is
+ * @p plain.
  *
  * The MAC of @p plain (gdefcore_subject_mac()) is matched against the port's
  * blind rows of each entity's current value version (GDEFSTOR_QUERY_BLIND):
  * an older value does not match, and neither does any value of an erased
- * subject, whose rows are gone. Read as the system: no principal's filter
- * is applied (gdefcore_entity_query_current()). Free @p out_ids with
+ * subject, whose rows are gone. An entity saved but not published is not
+ * found: gdefcore_subject_find_saved() finds it. Read as the system: no
+ * principal's filter is applied (gdefcore_entity_query_current()). Free
+ * @p out_ids with
  * gdefcore_ids_free().
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_subject_find(GDEFCORE_Subjects * subjects,
     GDEFCORE_Catalog * catalog, const char * type, size_t type_len,
     const char * field, size_t field_len, const char * lang, size_t lang_len,
     const void * plain, size_t plain_len, char *** out_ids, size_t * out_count);
+
+/**
+ * @brief gdefcore_subject_find() over every saved entity, published or not.
+ *
+ * For a caller that manages records, such as one that must not make a second
+ * one of the same value, or that answers what is held about a person.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_subject_find_saved(
+    GDEFCORE_Subjects * subjects, GDEFCORE_Catalog * catalog,
+    const char * type, size_t type_len, const char * field, size_t field_len,
+    const char * lang, size_t lang_len, const void * plain, size_t plain_len,
+    char *** out_ids, size_t * out_count);
 
 /**
  * @brief Rebuild the blind index of the tenant in @p data from the values

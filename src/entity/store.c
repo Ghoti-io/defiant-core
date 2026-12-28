@@ -900,6 +900,10 @@ static GDEFCORE_Result build_specs(GDEFCORE_Catalog * cat,
                 (d->indexed && !d->personal ? GDEFSTOR_FIELD_INDEXED : 0u) |
                 (d->translatable ? GDEFSTOR_FIELD_TRANSLATABLE : 0u) |
                 (d->per_language ? GDEFSTOR_FIELD_PER_LANGUAGE : 0u) |
+                /* The port refuses a commit that leaves a published record
+                 * without one, which covers the writes staging does not ask
+                 * about, a revert among them. */
+                (d->required ? GDEFSTOR_FIELD_REQUIRED : 0u) |
                 (port_personal ? GDEFSTOR_FIELD_PERSONAL : 0u);
     if (port_personal && d->subject.n > 0) {
       /* Story S6d: the sibling reference that names the value's subject. */
@@ -2017,8 +2021,8 @@ GDEFCORE_Result gdefcore_ent_read_doc_look(GDEFCORE_Catalog * cat,
     return rc;
   }
   /* A cleared entity reads as one with no content now; its history stays. */
-  if (look.exists && look.revision > 0 && revision <= look.revision &&
-      !(revision == 0 && look.deleted)) {
+  if (draft != GDEFCORE_READ_DRAFT_ONLY && look.exists && look.revision > 0 &&
+      revision <= look.revision && !(revision == 0 && look.deleted)) {
     rc = gdefcore_ent_map(gdefstor_entity_languages(cat->store,
         (const char *)cat->tenant, cat->tenant_len, canon,
         GDEFCORE_PUBLIC_ID_LEN, revision, &langs));
@@ -3723,7 +3727,10 @@ static GDEFCORE_Result build_tree(GDEFCORE_Catalog * cat,
     if ((info.flags & GDEFSTOR_FIELD_MULTIPLE) == 0) {
       GDEFSTOR_Value v;
       GDEFSTOR_Value held;
-      if (f->nvals != 1) {
+      if (f->nvals == 0) {
+        continue; /* cleared: the tree leaves it out */
+      }
+      if (f->nvals > 1) {
         rc = GDEFCORE_ERR_INVALID;
         break;
       }

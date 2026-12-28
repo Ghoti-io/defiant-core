@@ -573,6 +573,33 @@ TEST_F(Uploads, ADraftThatNamesAFileHoldsItAsAPublishedRevisionDoes) {
   EXPECT_FALSE(Exists(stray));
 }
 
+/* A record that is not published holds what it names: in a field, in a many
+ * field, in a group and in a translation. */
+TEST_F(Uploads, AnUnpublishedRecordHoldsItsFiles) {
+  std::string one = Stage(editor_, "o.png", "image/png", "one");
+  std::string grouped = Stage(editor_, "g.png", "image/png", "grouped");
+  std::string french = Stage(editor_, "f.png", "image/png", "french");
+  std::string stray = Stage(editor_, "s.png", "image/png", "stray");
+  std::string g = Gallery(one, {}, {grouped});
+  Translate(g, "fr", "photo", french);
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_prepare(catalog_, admin_.data(), admin_.size(), &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_unpublish(cs, g.data(), g.size()));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  EXPECT_EQ(1u, Refs(one));
+  EXPECT_EQ(1u, Refs(grouped));
+  EXPECT_EQ(1u, Refs(french));
+  Swept s = Sweep(100000);
+  EXPECT_EQ(3u, s.promoted);
+  EXPECT_EQ(1u, s.removed);
+  EXPECT_TRUE(Exists(one));
+  EXPECT_TRUE(Exists(grouped));
+  EXPECT_TRUE(Exists(french));
+  EXPECT_FALSE(Exists(stray));
+}
+
 TEST_F(Uploads, AKeptFileNothingReferencesAnyMoreIsStagedAgainWithAFreshExpiry) {
   std::string id = Stage(editor_, "a.png", "image/png", "x", 1000);
   std::string g = Gallery(id);

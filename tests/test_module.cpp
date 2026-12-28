@@ -955,6 +955,89 @@ TEST_F(Module, WriteHooks) {
   EXPECT_EQ(std::string(), PublishedTitle(catalog_, id));
 }
 
+/* A save without publishing of @p title, applied. */
+static void DraftTitle(GDEFCORE_Catalog * catalog, GDEFCORE_Request * request,
+    const char * id, const char * title) {
+  const char * texts[1] = {title};
+  size_t lens[1] = {strlen(title)};
+  GDEFCORE_Value value;
+  memset(&value, 0, sizeof value);
+  value.size = sizeof value;
+  value.field = "title";
+  value.field_len = 5;
+  value.texts = texts;
+  value.text_lens = lens;
+  value.count = 1;
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+  gdefcore_changeset_set_request(cs, request);
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_save_draft(cs, id, strlen(id), "en", 2, &value, 1));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+}
+
+/* An unpublish that writes a revision is a save to the write-path hooks, and
+ * one that refuses does not stop the unpublish: the draft goes into the
+ * history and the current values stay. */
+TEST_F(Module, AnUnpublishThatWritesADraftFiresTheSaveHooks) {
+  Vote val;
+  Vote sav;
+  const char * names[] = {"sav", "val"};
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char other[GDEFCORE_PUBLIC_ID_LEN + 1];
+  GDEFCORE_Changeset * changeset = NULL;
+  memset(&val, 0, sizeof val);
+  memset(&sav, 0, sizeof sav);
+  DefineNote(catalog_);
+  InstallGuest(host_, "val", kCoreToken, "validate", GDEFCORE_HOOK_EVENT, 0, 0, NULL,
+      OnVote, &val, 0, NULL);
+  InstallGuest(host_, "sav", kCoreToken, "save", GDEFCORE_HOOK_EVENT, 0, 0, NULL,
+      OnVote, &sav, 0, NULL);
+  ASSERT_EQ(GDEFCORE_OK,
+      ApplyModules(host_, catalog_, request_, names, 2, "sav\nval"));
+  for (char * one : {id, other}) {
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_create(catalog_, "site.note", 9, one, NULL));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &changeset));
+    gdefcore_changeset_set_request(changeset, request_);
+    SaveTitle(changeset, one, "kept");
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(changeset, NULL, 0));
+    gdefcore_changeset_destroy(changeset);
+    DraftTitle(catalog_, request_, one, "drafted");
+  }
+  for (int refused = 0; refused < 2; refused++) {
+    const char * one = refused ? other : id;
+    val.calls = 0;
+    sav.calls = 0;
+    val.fail = refused;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &changeset));
+    gdefcore_changeset_set_request(changeset, request_);
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_unpublish(changeset, one, strlen(one)));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(changeset, NULL, 0));
+    gdefcore_changeset_destroy(changeset);
+    EXPECT_EQ(1, val.calls) << refused;
+    EXPECT_EQ(1, sav.calls) << refused;
+    char ** texts = NULL;
+    size_t * lens = NULL;
+    size_t count = 0;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_values(catalog_, NULL, GDEFCORE_VIEW_CURRENT, one,
+            strlen(one), "en", 2, "title", 5, &texts, &lens, &count));
+    ASSERT_EQ(1u, count);
+    EXPECT_EQ(std::string(refused ? "kept" : "drafted"),
+        std::string(texts[0], lens[0]));
+    gdefcore_values_free(catalog_, texts, lens, count);
+    size_t revisions = 0;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_revision_count(catalog_, one, strlen(one), &revisions));
+    EXPECT_EQ(refused ? 3u : 2u, revisions);
+  }
+}
+
 TEST_F(Module, Disable) {
   Vote vote;
   const char * names[] = {"off"};

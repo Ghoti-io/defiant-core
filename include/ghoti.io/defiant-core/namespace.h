@@ -229,6 +229,8 @@
 #define gdefcore_changeset_base_seq GHOTIIO_DEFCORE(gdefcore_changeset_base_seq)
 #define gdefcore_changeset_catalog GHOTIIO_DEFCORE(gdefcore_changeset_catalog)
 #define gdefcore_changeset_conflict GHOTIIO_DEFCORE(gdefcore_changeset_conflict)
+#define gdefcore_changeset_draft_dropped                                       \
+  GHOTIIO_DEFCORE(gdefcore_changeset_draft_dropped)
 #define gdefcore_changeset_define GHOTIIO_DEFCORE(gdefcore_changeset_define)
 #define gdefcore_changeset_destroy GHOTIIO_DEFCORE(gdefcore_changeset_destroy)
 #define gdefcore_changeset_module_at                                           \
@@ -561,6 +563,7 @@
 #define gdefcore_subject_erased GHOTIIO_DEFCORE(gdefcore_subject_erased)
 #define gdefcore_subject_export GHOTIIO_DEFCORE(gdefcore_subject_export)
 #define gdefcore_subject_find GHOTIIO_DEFCORE(gdefcore_subject_find)
+#define gdefcore_subject_find_saved GHOTIIO_DEFCORE(gdefcore_subject_find_saved)
 #define gdefcore_subject_free GHOTIIO_DEFCORE(gdefcore_subject_free)
 #define gdefcore_subject_key GHOTIIO_DEFCORE(gdefcore_subject_key)
 #define gdefcore_catalog_subjects GHOTIIO_DEFCORE(gdefcore_catalog_subjects)

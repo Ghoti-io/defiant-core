@@ -1040,9 +1040,9 @@ static VX compile_related(GDEFCORE_Plan * p, const GDEFCORE_Condition * c,
     const CNode * n) {
   const CNode * name = &c->nodes[c->kids[n->first]];
   size_t arity = (size_t)n->count - 1;
-  const GDEFSTOR_QueryNode * parts[3 + GDEFCORE_RELATION_COLUMNS_MAX];
+  const GDEFSTOR_QueryNode * parts[4 + GDEFCORE_RELATION_COLUMNS_MAX];
   int kinds[GDEFCORE_RELATION_COLUMNS_MAX];
-  GDEFSTOR_Value live[2];
+  GDEFSTOR_Value live[3];
   size_t nparts = 0;
   size_t i;
   int row_kind = 0;
@@ -1082,22 +1082,28 @@ static VX compile_related(GDEFCORE_Plan * p, const GDEFCORE_Condition * c,
   if (parts[0] == NULL) {
     return plain(NULL);
   }
-  /* A row that is there now: saved and not removed, as
-   * gdefcore_entity_query_current() reads them for the evaluator. */
+  /* A row that is there now: saved, not removed, and published, so a row
+   * saved unpublished grants nothing, as the evaluator reads them. */
   memset(live, 0, sizeof live);
   live[0].type = GDEFSTOR_FIELD_BOOLEAN;
   live[1].type = GDEFSTOR_FIELD_INTEGER;
   live[1].integer = 1;
+  live[2].type = GDEFSTOR_FIELD_BOOLEAN;
+  live[2].integer = 1;
   l = meta_operand(GDEFSTOR_META_DELETED, 0);
   r = values_operand(p, &live[0], 1);
   parts[1 + nparts] = mk_cmp(p, GDEFSTOR_QUERY_EQ, &l, &r);
   l = meta_operand(GDEFSTOR_META_REVISION, 0);
   r = values_operand(p, &live[1], 1);
   parts[2 + nparts] = mk_cmp(p, GDEFSTOR_QUERY_GE, &l, &r);
-  if (parts[1 + nparts] == NULL || parts[2 + nparts] == NULL) {
+  l = meta_operand(GDEFSTOR_META_PUBLISHED, 0);
+  r = values_operand(p, &live[2], 1);
+  parts[3 + nparts] = mk_cmp(p, GDEFSTOR_QUERY_EQ, &l, &r);
+  if (parts[1 + nparts] == NULL || parts[2 + nparts] == NULL ||
+      parts[3 + nparts] == NULL) {
     return plain(NULL);
   }
-  inner = fold_list(p, GDEFSTOR_QUERY_AND, parts, 3 + nparts);
+  inner = fold_list(p, GDEFSTOR_QUERY_AND, parts, 4 + nparts);
   if (inner == NULL) {
     return plain(NULL);
   }

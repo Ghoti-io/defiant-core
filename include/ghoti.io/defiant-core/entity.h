@@ -71,14 +71,17 @@ extern "C" {
 /** A touched entity gets a new revision, its newest, and is published. A
  * revert reports this too: it is a save of an earlier revision's content. */
 #define GDEFCORE_TOUCH_SAVE 1
-/** A touched entity's draft is written: no revision, nothing a reader sees. */
+/** A touched entity is saved without publishing: its draft is written when it
+ * is published, and its next revision, unpublished, when it is not. Either way
+ * a reader sees nothing new. */
 #define GDEFCORE_TOUCH_DRAFT 2
 /** A touched entity's draft, if it has one, is applied as its newest
  * revision, and the entity is published. */
 #define GDEFCORE_TOUCH_PUBLISH 4
 /** A touched entity is cleared by the changeset. */
 #define GDEFCORE_TOUCH_CLEAR 8
-/** A touched entity is unpublished. Its revisions do not change. */
+/** A touched entity is unpublished. A draft it has becomes its next revision,
+ * or goes into its history; without one its revisions do not change. */
 #define GDEFCORE_TOUCH_UNPUBLISH 16
 
 /** A changeset that only changes content field values. */
@@ -557,7 +560,7 @@ GDEFCORE_API GDEFCORE_Result gdefcore_changeset_define(
  *
  * @p lang is required, a language tag (language.h), and is stored in its one
  * spelling. An undeclared field or a missing required field stages
- * nothing. A value for a personal field is ::GDEFCORE_ERR_INVALID and stages
+ * nothing, since this publishes; a field with no values is cleared. A value for a personal field is ::GDEFCORE_ERR_INVALID and stages
  * nothing: a personal value is stored only sealed for its subject (see
  * gdefcore_subject_save() and gdefcore_changeset_accept_sealed()).
  */
@@ -633,17 +636,26 @@ GDEFCORE_API struct GDEFCORE_Subjects * gdefcore_catalog_subjects(
     const GDEFCORE_Catalog * catalog);
 
 /**
- * @brief Stage field values as the entity's draft (access SPEC decision 13).
+ * @brief Stage a save without publishing (access SPEC decision 13).
  *
- * Apply writes the draft: the entity's values as they would be, kept apart
- * from its revisions, recording the revision it was made from. It writes no
+ * What apply writes depends on whether the entity is published then.
+ *
+ * Published: the draft, the entity's values as they would be, kept apart from
+ * its revisions and recording the revision it was made from. It writes no
  * revision, moves no published flag, and nothing it holds is in a list, a
  * query or a reader's view; gdefcore_entity_publish() applies it. Staged on
- * an entity that has a draft, it builds on the draft. The first draft of an
- * entity whose id its draft reserves makes the entity, with the changeset's
- * actor as its creator and no revision. The arguments are the same as
- * gdefcore_entity_save(). A personal value is held in the draft as its
- * sealed text and its subject, and no blind-index value (AD-14).
+ * an entity that has a draft, it builds on the draft. A personal value is held
+ * in the draft as its sealed text and its subject, and no blind-index value
+ * (AD-14).
+ *
+ * Not published (never saved, unpublished, or cleared): the entity's next
+ * revision, as gdefcore_entity_save() writes it, and it stays unpublished.
+ * Drafts are only for published content, so nothing is left beside it. An
+ * entity whose id is reserved is made here, with the changeset's actor as its
+ * creator, and a cleared one comes back.
+ *
+ * Required fields are not asked for: publishing asks for them. The arguments
+ * are the same as gdefcore_entity_save().
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_entity_save_draft(
     GDEFCORE_Changeset * changeset, const char * id, size_t id_len,
@@ -657,7 +669,8 @@ GDEFCORE_API GDEFCORE_Result gdefcore_entity_save_draft(
  * The draft is applied only on the revision it was made from: when the
  * entity has a newer one, apply is a conflict and writes nothing. A draft
  * equal to the current values writes no revision. Without a draft only the
- * flag is set. An entity with no revision and no draft is
+ * flag is set, and the current values must have every field the type requires
+ * now. An entity with no revision and no draft is
  * ::GDEFCORE_ERR_INVALID. The revision's author is whoever wrote the draft
  * last (recorded with it), not the publisher (defect 1.5.3); the entity's
  * creator is whoever made it.
@@ -666,7 +679,8 @@ GDEFCORE_API GDEFCORE_Result gdefcore_entity_save_draft(
  * (AD-14): a value of a field the type no longer has (other than what the
  * entity holds there now), a value not of its field's type, or a required
  * field missing is ::GDEFCORE_ERR_INVALID with a refusal
- * (gdefcore_changeset_refusal()). Each personal value the draft changes gets
+ * (gdefcore_changeset_refusal()), and nothing is published. The refusal for a
+ * required field names it. Each personal value the draft changes gets
  * its blind-index MAC (gdefcore_catalog_bind_subjects()); one that names an
  * erased subject refuses the apply, which writes nothing and keeps the draft
  * (story S6c: an erased subject's key is gone, so no new value of theirs is
@@ -687,8 +701,8 @@ GDEFCORE_API GDEFCORE_Result gdefcore_entity_publish(
  * no longer the newest when its time came (CAP-S4). The draft is kept. */
 #define GDEFCORE_SCHEDULE_CONFLICT 3
 /** It was refused: the scheduler may no longer publish the entity, there was
- * nothing to publish, the draft did not fit its type as the type was then, or
- * it held a new value of an erased subject. The draft is kept. */
+ * nothing to publish, a required field was missing, the draft did not fit its
+ * type as the type was then, or it held a new value of an erased subject. The draft is kept. */
 #define GDEFCORE_SCHEDULE_REFUSED 4
 /** gdefcore_schedule_apply(): the job was not there (applied already,
  * cancelled, or moved to another time), and nothing was written. */
@@ -787,9 +801,25 @@ GDEFCORE_API GDEFCORE_Result gdefcore_schedule_run(GDEFCORE_Catalog * catalog,
 /**
  * @brief Stage clearing the published flag.
  *
- * Apply writes no revision, so the entity keeps its content and its creator
- * and readers stop seeing it. Unpublishing an entity that is not published
- * is allowed and writes nothing.
+ * The entity keeps its content and its creator and readers stop seeing it.
+ * Unpublishing an entity that is not published is allowed and writes nothing.
+ * Without a draft apply writes no revision.
+ *
+ * Only a published entity has drafts, so one with a draft keeps it another
+ * way, decided when this is staged:
+ *
+ * - a draft of a content entity, made from the newest revision, that fits its
+ *   type as the type is now, becomes the next revision and the current values
+ *   (required fields are not asked for);
+ * - a stale draft, a draft of a configuration or built-in type, or one a
+ *   presave or validate hook refuses, is written to the history as a revision,
+ *   and the current values are put back on top of it;
+ * - a draft that cannot be written, because it does not fit its type or names
+ *   an erased subject, is deleted and reported
+ *   (gdefcore_changeset_draft_dropped()).
+ *
+ * Revisions are written under the draft's author. An unpublish that writes one
+ * fires the write-path hooks as a save does, and no hook refuses it.
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_entity_unpublish(
     GDEFCORE_Changeset * changeset, const char * id, size_t id_len);
@@ -968,6 +998,18 @@ GDEFCORE_API GDEFCORE_Result gdefcore_changeset_diff(
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_changeset_rate(
     const GDEFCORE_Changeset * changeset, int * out_risk);
+
+/**
+ * @brief The records whose drafts the last apply dropped, or NULL.
+ *
+ * An unpublish keeps a record's draft: it becomes the current values, or goes
+ * into the history. One that can no longer be written, because it does not
+ * fit its type as the type is now or names an erased subject, is deleted, and
+ * the record is named here, one id per line. Valid until the next apply or
+ * destroy.
+ */
+GDEFCORE_API const char * gdefcore_changeset_draft_dropped(
+    const GDEFCORE_Changeset * changeset, size_t * out_len);
 
 /**
  * @brief Commit the changeset in one port write.

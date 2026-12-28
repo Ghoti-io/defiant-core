@@ -531,11 +531,8 @@ static GDEFCORE_Result bind_values(FormField * fields, size_t nfields,
       return GDEFCORE_ERR_INVALID;
     }
   }
-  for (i = 0; i < nfields; i++) {
-    if (fields[i].required && fields[i].count == 0) {
-      return GDEFCORE_ERR_INVALID;
-    }
-  }
+  /* A required field may be left out: what is submitted is saved without
+   * being published, and publishing is what asks for it. */
   return GDEFCORE_OK;
 }
 
@@ -1315,9 +1312,6 @@ static GDEFCORE_Result fields_still_ok(const FormField * fields, size_t n) {
   size_t i;
   size_t v;
   for (i = 0; i < n; i++) {
-    if (fields[i].required && fields[i].count == 0) {
-      return GDEFCORE_ERR_INVALID;
-    }
     for (v = 0; v < fields[i].count; v++) {
       GDEFCORE_Result rc = value_ok(&fields[i], fields[i].texts[v],
           fields[i].lens[v]);

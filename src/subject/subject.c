@@ -1944,13 +1944,19 @@ GDEFCORE_Result gdefcore_subject_mac_sealed(GDEFCORE_Subjects * subjects,
   return rc;
 }
 
-GDEFCORE_Result gdefcore_subject_find(GDEFCORE_Subjects * subjects,
-    GDEFCORE_Catalog * catalog, const char * type, size_t type_len,
-    const char * field, size_t field_len, const char * lang, size_t lang_len,
-    const void * plain, size_t plain_len, char *** out_ids, size_t * out_count) {
+/* gdefcore_subject_find(), of the published entities or of every saved one. */
+static GDEFCORE_Result subject_find(int published,
+    GDEFCORE_Subjects * subjects, GDEFCORE_Catalog * catalog,
+    const char * type, size_t type_len, const char * field, size_t field_len,
+    const char * lang, size_t lang_len, const void * plain, size_t plain_len,
+    char *** out_ids, size_t * out_count) {
   uint8_t mac[kMac];
   GDEFSTOR_QueryText text;
   GDEFSTOR_QueryNode node;
+  GDEFSTOR_QueryNode shown;
+  GDEFSTOR_QueryNode both;
+  const GDEFSTOR_QueryNode * kids[2];
+  GDEFSTOR_Value yes;
   GDEFSTOR_Query q;
   GDEFCORE_Chain chain;
   GDEFCORE_Result rc;
@@ -1980,7 +1986,23 @@ GDEFCORE_Result gdefcore_subject_find(GDEFCORE_Subjects * subjects,
   node.right.text_count = 1;
   memset(&q, 0, sizeof q);
   q.size = sizeof q;
-  q.where = &node;
+  memset(&yes, 0, sizeof yes);
+  yes.type = GDEFSTOR_FIELD_BOOLEAN;
+  yes.integer = 1;
+  memset(&shown, 0, sizeof shown);
+  shown.op = GDEFSTOR_QUERY_EQ;
+  shown.left.kind = GDEFSTOR_QUERY_META;
+  shown.left.meta = GDEFSTOR_META_PUBLISHED;
+  shown.right.kind = GDEFSTOR_QUERY_VALUES;
+  shown.right.values = &yes;
+  shown.right.value_count = 1;
+  kids[0] = &node;
+  kids[1] = &shown;
+  memset(&both, 0, sizeof both);
+  both.op = GDEFSTOR_QUERY_AND;
+  both.children = kids;
+  both.child_count = 2;
+  q.where = published ? &both : &node;
   /* The value matched is the one shown in that language (language.h). */
   q.languages = chain.tags;
   q.language_count = chain.n;
@@ -1988,6 +2010,22 @@ GDEFCORE_Result gdefcore_subject_find(GDEFCORE_Subjects * subjects,
       out_count, NULL);
   wipe(mac, sizeof mac);
   return rc;
+}
+
+GDEFCORE_Result gdefcore_subject_find(GDEFCORE_Subjects * subjects,
+    GDEFCORE_Catalog * catalog, const char * type, size_t type_len,
+    const char * field, size_t field_len, const char * lang, size_t lang_len,
+    const void * plain, size_t plain_len, char *** out_ids, size_t * out_count) {
+  return subject_find(1, subjects, catalog, type, type_len, field, field_len,
+      lang, lang_len, plain, plain_len, out_ids, out_count);
+}
+
+GDEFCORE_Result gdefcore_subject_find_saved(GDEFCORE_Subjects * subjects,
+    GDEFCORE_Catalog * catalog, const char * type, size_t type_len,
+    const char * field, size_t field_len, const char * lang, size_t lang_len,
+    const void * plain, size_t plain_len, char *** out_ids, size_t * out_count) {
+  return subject_find(0, subjects, catalog, type, type_len, field, field_len,
+      lang, lang_len, plain, plain_len, out_ids, out_count);
 }
 
 /* One subject's rows put back: every version naming it, opened with its key,

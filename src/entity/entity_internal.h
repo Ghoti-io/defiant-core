@@ -238,6 +238,9 @@ typedef struct GDEFCORE_Op {
   uint64_t target_seq; /* REVERT: the revision copied */
   uint64_t draft_base; /* DRAFT: the revision the draft is made from */
   uint64_t written;    /* after apply: the revision the op wrote, 0 for none */
+  int unpublish;       /* UNPUBLISH: what becomes of the record's draft */
+  GDEFCORE_Doc draft;  /* UNPUBLISH: the languages the draft holds */
+  int draft_dropped;   /* after apply: the draft could not be written */
   GDEFCORE_Decl * decls;
   size_t ndecls;
 } GDEFCORE_Op;
@@ -303,6 +306,11 @@ struct GDEFCORE_Changeset {
   int applied;
   GDEFCORE_Request * request;
   int accept_sealed;
+  /* Set while a parsed patch stages an op that is not a plain save: its
+   * required fields are asked when it is applied. */
+  int unchecked;
+  /* The records whose drafts the last apply dropped, one per line. */
+  GDEFCORE_Text dropped;
   GDEFCORE_SealNote * notes;
   size_t nnotes;
   struct GDEFCORE_Subjects * subjects; /* over the catalog's, when set */
@@ -313,7 +321,18 @@ struct GDEFCORE_Changeset {
   int job_outcome;
 };
 
+/* GDEFCORE_Op::unpublish. */
+#define GDEFCORE_UNPUBLISH_PLAIN 0   /* no draft */
+#define GDEFCORE_UNPUBLISH_CURRENT 1 /* the draft becomes the current values */
+#define GDEFCORE_UNPUBLISH_HISTORY 2 /* the draft goes into the history, the
+                                      * current values stay */
+#define GDEFCORE_UNPUBLISH_DROP 3    /* the draft cannot be written */
+
 /* ---- store.c ------------------------------------------------------------- */
+
+/* The `draft` argument of gdefcore_ent_read_doc(): 1 reads the draft over the
+ * revision; this reads only what the draft holds. */
+#define GDEFCORE_READ_DRAFT_ONLY 2
 
 /* The record namespace of type declarations, keyed by machine name, and the
  * counter of the config epoch. */

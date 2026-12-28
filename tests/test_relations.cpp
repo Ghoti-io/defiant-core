@@ -616,6 +616,82 @@ TEST_F(Relations, ListsAndCountsFollowTheRelationToo) {
   EXPECT_EQ(0u, total);
 }
 
+/* A row counts only while it is published, to a decision and to a list the
+ * same, planned or evaluated; adding it again publishes it. */
+TEST_F(Relations, AnUnpublishedRowGrantsNothing) {
+  Boot();
+  Declare(Perm("Read posts", "read", GDEFCORE_ACCESS_ANY));
+  Role("readers");
+  ASSERT_EQ(GDEFCORE_OK, GrantWhen("readers", "Read posts", kOwn));
+  std::string alice = Principal("readers");
+  std::string post = Save(Admin(), "p1", "g1");
+  ASSERT_EQ(GDEFCORE_OK, Add(kEditor, {alice, "g1"}));
+  EXPECT_TRUE(Can(alice, post));
+  auto listed = [&](int flags) {
+    GDEFCORE_Access_List q;
+    memset(&q, 0, sizeof q);
+    q.size = sizeof q;
+    q.type_name = kPost;
+    q.type_name_len = strlen(kPost);
+    q.lang = "en";
+    q.lang_len = 2;
+    q.flags = flags;
+    char ** ids = NULL;
+    size_t n = 0;
+    uint64_t total = 7;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_access_list_page(catalog_, Req(alice), &q, &ids, &n, &total));
+    gdefcore_access_free(catalog_, ids, n);
+    return n;
+  };
+  EXPECT_EQ(1u, listed(0));
+  EXPECT_EQ(1u, listed(GDEFCORE_ACCESS_LIST_EVALUATE));
+  /* Unpublish the one row. */
+  GDEFSTOR_Query all;
+  memset(&all, 0, sizeof all);
+  all.size = sizeof all;
+  char ** rows = NULL;
+  size_t nrows = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_query_current(catalog_, GDEFCORE_RELATION_ROW_TYPE,
+          strlen(GDEFCORE_RELATION_ROW_TYPE), &all, &rows, &nrows, NULL));
+  ASSERT_EQ(1u, nrows);
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_unpublish(cs, rows[0], strlen(rows[0])));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  gdefcore_ids_free(catalog_, rows, nrows);
+  EXPECT_FALSE(Can(alice, post));
+  EXPECT_EQ(0u, listed(0));
+  EXPECT_EQ(0u, listed(GDEFCORE_ACCESS_LIST_EVALUATE));
+  /* Added again, the same row is published: no second row. */
+  int added = -1;
+  ASSERT_EQ(GDEFCORE_OK, Add(kEditor, {alice, "g1"}, "t", std::string(), &added));
+  EXPECT_EQ(1, added);
+  EXPECT_EQ(1u, Rows());
+  EXPECT_TRUE(Can(alice, post));
+  EXPECT_EQ(1u, listed(0));
+  ASSERT_EQ(GDEFCORE_OK, Add(kEditor, {alice, "g1"}, "t", std::string(), &added));
+  EXPECT_EQ(0, added);
+  /* A row that is not published is removed all the same. */
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_query_current(catalog_, GDEFCORE_RELATION_ROW_TYPE,
+          strlen(GDEFCORE_RELATION_ROW_TYPE), &all, &rows, &nrows, NULL));
+  ASSERT_EQ(1u, nrows);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_unpublish(cs, rows[0], strlen(rows[0])));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  gdefcore_ids_free(catalog_, rows, nrows);
+  size_t removed = 0;
+  ASSERT_EQ(GDEFCORE_OK, Remove(kEditor, {alice, "g1"}, &removed));
+  EXPECT_EQ(1u, removed);
+  EXPECT_EQ(0u, Rows());
+}
+
 TEST_F(Relations, ADisabledModulesRelationDecidesNothing) {
   Boot(false);
   /* A grant of a role that rests on a relation; and one on its negation. */

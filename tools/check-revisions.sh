@@ -9,10 +9,10 @@
 # of the source by an exact text edit and requires the named test to fail:
 #
 #   publish-forgets-flag        Revisions.PublishAppliesTheDraftAsOneRevision
-#   publish-stores-publisher    Revisions.TheFirstDraftMakesTheEntityWithNoRevision
-#   draft-creator-dropped       Revisions.TheFirstDraftMakesTheEntityWithNoRevision
+#   publish-stores-publisher    Revisions.ADraftIsNeverARevision
+#   draft-creator-dropped       Revisions.TheFirstSaveWithoutPublishingWritesTheFirstRevision
 #   draft-writes-revision       Revisions.ADraftIsNeverARevision
-#   first-draft-makes-no-entity Revisions.TheFirstDraftMakesTheEntityWithNoRevision
+#   first-draft-makes-no-entity Revisions.TheFirstSaveWithoutPublishingWritesTheFirstRevision
 #   clear-leaves-flag           Revisions.ClearUnpublishesDeletesAndDropsTheDraft
 #   clear-keeps-draft           Revisions.ClearUnpublishesDeletesAndDropsTheDraft
 #   published-view-ignores-flag Revisions.UnpublishClearsTheFlagAndNothingElse
@@ -28,6 +28,9 @@
 #
 # and story S6c's scheduled publish (a draft applied at a time T, once):
 #
+#   publish-skips-required      Revisions.RequiredFieldsAreAskedAtPublishNotAtSave
+#   unpublish-drops-draft       Revisions.AnUnpublishMakesACurrentDraftTheContent
+#   required-not-declared       Revisions.RequiredFieldsAreAskedAtPublishNotAtSave
 #   schedule-applies-early      Schedule.ADraftScheduledForTIsAppliedAtOrAfterTOnce
 #   schedule-applies-twice      Schedule.ADraftScheduledForTIsAppliedAtOrAfterTOnce
 #   schedule-job-not-reread     Schedule.AJobGoneSinceItWasListedIsNotApplied
@@ -101,7 +104,7 @@ STO=src/entity/store.c
 # A publish writes the publisher as the revision's author (defect 1.5.3: the
 # author was lost, and a form publish, which has no actor, dropped it).
 plant publish-stores-publisher $ENT testRevisions \
-  'Revisions.TheFirstDraftMakesTheEntityWithNoRevision' \
+  'Revisions.ADraftIsNeverARevision' \
   '        authored.who = who;
         authored.who_len = who_len;' \
   '        (void)who;
@@ -121,39 +124,55 @@ plant publish-forgets-flag $ENT testRevisions \
     break;
   case GDEFCORE_OP_UNPUBLISH:'
 
-# The first draft makes the entity with no creator, so `own` has no answer
-# for a draft (and the publisher would not become it either).
+# The first save of a reserved id makes the entity with no creator, so `own`
+# has no answer for it (and the publisher would not become it either).
 plant draft-creator-dropped $ENT testRevisions \
-  'Revisions.TheFirstDraftMakesTheEntityWithNoRevision' \
-  '            op->type_name.n, op->id.p, op->id.n,
-            cs->actor.p == NULL ? "" : cs->actor.p, cs->actor.n, when, NULL));' \
-  '            op->type_name.n, op->id.p, op->id.n,
-            "", 0, when, NULL));'
+  'Revisions.TheFirstSaveWithoutPublishingWritesTheFirstRevision' \
+  '            op->type_name.n, op->id.p, op->id.n, meta.who, meta.who_len, when,
+            NULL));' \
+  '            op->type_name.n, op->id.p, op->id.n, "", 0, when,
+            NULL));'
 
 # A draft is written as a revision.
 plant draft-writes-revision $ENT testRevisions \
   'Revisions.ADraftIsNeverARevision' \
   '      rc = seals_refuse(cs, &seals, gdefcore_ent_put_draft(cat, write, op->id.p,
-          op->type_name.p, op->type_name.n, look.exists ? op->draft_base : 0,
-          &op->staged, &seals, stamp, stamp_len));
-    }' \
+          op->type_name.p, op->type_name.n, op->draft_base,
+          &op->staged, &seals, stamp, stamp_len));' \
   '      int moved_ = 0;
-      rc = look.exists
-               ? gdefcore_ent_save_doc(cat, write, op->id.p, op->type_name.p,
-                     op->type_name.n, op->draft_base, &meta, &op->staged,
-                     &seals, &rev, &moved_)
-               : gdefcore_ent_put_draft(cat, write, op->id.p, op->type_name.p,
-                     op->type_name.n, 0, &op->staged, &seals, stamp,
-                     stamp_len);
-    }'
+      rc = gdefcore_ent_save_doc(cat, write, op->id.p, op->type_name.p,
+          op->type_name.n, op->draft_base, &meta, &op->staged, &seals, &rev,
+          &moved_);'
 
-# The first draft leaves the id reserved and makes no entity.
+# The first save without publishing leaves the id reserved and makes no
+# entity.
 plant first-draft-makes-no-entity $ENT testRevisions \
-  'Revisions.TheFirstDraftMakesTheEntityWithNoRevision' \
-  '    if (!look.exists) {
-      /* The first draft of an id its empty draft reserves is when the' \
-  '    if (0 && !look.exists) {
-      /* The first draft of an id its empty draft reserves is when the'
+  'Revisions.TheFirstSaveWithoutPublishingWritesTheFirstRevision' \
+  '    if (look.exists && look.published && !look.deleted) {
+      GDEFCORE_Seals seals;' \
+  '    if (!look.exists || (look.published && !look.deleted)) {
+      GDEFCORE_Seals seals;'
+
+# A publish with no draft does not ask for the required fields.
+plant publish-skips-required $ENT testRevisions \
+  'Revisions.RequiredFieldsAreAskedAtPublishNotAtSave' \
+  '      rc = current_complete(cs, op, &look);' \
+  '      rc = GDEFCORE_OK;'
+
+# The port is not told a field is required, so a revert can leave a published
+# record without one.
+plant required-not-declared src/entity/store.c testRevisions \
+  'Revisions.RequiredFieldsAreAskedAtPublishNotAtSave' \
+  '                (d->required ? GDEFSTOR_FIELD_REQUIRED : 0u) |' \
+  ''
+
+# An unpublish deletes a draft it could have written.
+plant unpublish-drops-draft $ENT testRevisions \
+  'Revisions.AnUnpublishMakesACurrentDraftTheContent' \
+  '    op->unpublish = GDEFCORE_UNPUBLISH_CURRENT;
+    return GDEFCORE_OK;' \
+  '    op->unpublish = GDEFCORE_UNPUBLISH_DROP;
+    return stage_current(cat, op);'
 
 # A clear leaves the published flag set.
 plant clear-leaves-flag $ENT testRevisions \
@@ -189,18 +208,10 @@ plant current-view-reads-draft $ENT testRevisions \
 # A save does not set the flag.
 plant save-leaves-unpublished $ENT testRevisions \
   'Revisions.SaveIsSaveAndPublish' \
-  '    if (rc == GDEFCORE_OK) {
-      rc = set_state(write, op, cs, 1, 0, when, &changed);
-    }
-    break;
-  }
-  case GDEFCORE_OP_DRAFT: {' \
-  '    if (rc == GDEFCORE_OK) {
-      rc = set_state(write, op, cs, look.published, 0, when, &changed);
-    }
-    break;
-  }
-  case GDEFCORE_OP_DRAFT: {'
+  '    if (rc == GDEFCORE_OK && op->kind == GDEFCORE_OP_SAVE) {
+      rc = set_state(write, op, cs, 1, 0, when, &changed);' \
+  '    if (rc == GDEFCORE_OK && op->kind == GDEFCORE_OP_SAVE) {
+      rc = set_state(write, op, cs, look.published, 0, when, &changed);'
 
 # A save leaves the draft it consumed.
 plant save-keeps-draft $ENT testRevisions \
@@ -278,9 +289,7 @@ plant noop-save-writes-revision $STO testRevisions \
 # changeset's, so a changeset the port refuses still leaves the type.
 plant record-outside-its-write $ENT testEntity \
   'EntityRollback.ATypeRecordIsWrittenInItsChangesetsWrite' \
-  '  rc = map_stor(gdefstor_write_begin(changeset->catalog->store,
-      (const char *)changeset->catalog->tenant,
-      changeset->catalog->tenant_len, NULL, &write));' \
+  '  rc = dropped_room(changeset);' \
   '  for (i = 0; i < changeset->nops; i++) {
     GDEFCORE_Op * dop = &changeset->ops[i];
     GDEFSTOR_Write * own = NULL;
@@ -297,9 +306,7 @@ plant record-outside-its-write $ENT testEntity \
       }
     }
   }
-  rc = map_stor(gdefstor_write_begin(changeset->catalog->store,
-      (const char *)changeset->catalog->tenant,
-      changeset->catalog->tenant_len, NULL, &write));'
+  rc = dropped_room(changeset);'
 
 # An unpublish also deletes the entity.
 plant unpublish-deletes $ENT testRevisions \
@@ -494,7 +501,7 @@ plant schedule-conflict-retried $SCH testRevisions \
 # type is when it is applied.
 plant draft-fits-skipped $ENT testRevisions \
   'Schedule.AScheduledDraftIsValidatedWhenItIsApplied' \
-  '        rc = draft_fits(cs, op);' \
+  '        rc = draft_fits(cs, op, 1);' \
   '        rc = GDEFCORE_OK;'
 
 # A clear that leaves the entity's schedule: the publish at T brings the

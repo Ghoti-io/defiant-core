@@ -434,6 +434,7 @@ static void op_free(const GDEFCORE_Allocator * alloc, GDEFCORE_Op * op) {
   text_clear(alloc, &op->machine);
   doc_free(alloc, &op->staged);
   doc_free(alloc, &op->base);
+  doc_free(alloc, &op->draft);
   decls_free(alloc, op->decls, op->ndecls);
   op->decls = NULL;
   op->ndecls = 0;
@@ -604,9 +605,11 @@ static int directly_in(const GDEFCORE_Text * path, const char * group,
 }
 
 /* The required groups of the root, and the required fields and items of
- * every group item, are there (story S6d). */
+ * every group item, are there (story S6d). @p missing receives the name of
+ * one that is not, or NULL. */
 static int groups_have_required(const GDEFCORE_Lang * l,
-    const GDEFCORE_Decl * decls, size_t ndecls, int localized_only) {
+    const GDEFCORE_Decl * decls, size_t ndecls, int localized_only,
+    const GDEFCORE_Text ** missing) {
   const GDEFCORE_Tree * g = l->groups;
   size_t n = gdefcore_tree_item_count(g);
   size_t d;
@@ -617,6 +620,7 @@ static int groups_have_required(const GDEFCORE_Lang * l,
     if (decls[d].required && decls[d].type == GDEFSTOR_FIELD_GROUP &&
         directly_in(&decls[d].name, NULL, 0, &leaf, &ln) &&
         gdefcore_tree_child_count(g, 0, leaf, ln) == 0) {
+      *missing = &decls[d].name;
       return 0;
     }
   }
@@ -645,6 +649,7 @@ static int groups_have_required(const GDEFCORE_Lang * l,
       }
       if (decls[d].type == GDEFSTOR_FIELD_GROUP || decls[d].many) {
         if (gdefcore_tree_child_count(g, i, leaf, ln) == 0) {
+          *missing = &decls[d].name;
           return 0;
         }
       } else {
@@ -652,6 +657,7 @@ static int groups_have_required(const GDEFCORE_Lang * l,
         size_t len = 0;
         if (gdefcore_tree_get(g, i, leaf, ln, &text, &len) != GDEFCORE_OK ||
             text == NULL) {
+          *missing = &decls[d].name;
           return 0;
         }
       }
@@ -660,15 +666,19 @@ static int groups_have_required(const GDEFCORE_Lang * l,
   return 1;
 }
 
+/* Whether @p doc has what @p decls require of a published record. @p missing
+ * receives the name of a field it lacks, or NULL. */
 static int doc_has_required(const GDEFCORE_Doc * doc, const GDEFCORE_Decl * decls,
-    size_t ndecls) {
+    size_t ndecls, const GDEFCORE_Text ** missing) {
   size_t i;
   size_t j;
   size_t d;
+  *missing = NULL;
   if (doc->nlangs == 0) {
     for (d = 0; d < ndecls; d++) {
       if (decls[d].required &&
           memchr(decls[d].name.p, '.', decls[d].name.n) == NULL) {
+        *missing = &decls[d].name;
         return 0;
       }
     }
@@ -695,10 +705,12 @@ static int doc_has_required(const GDEFCORE_Doc * doc, const GDEFCORE_Decl * decl
         }
       }
       if (!found) {
+        *missing = &decls[d].name;
         return 0;
       }
     }
-    if (!groups_have_required(&doc->langs[i], decls, ndecls, !source)) {
+    if (!groups_have_required(&doc->langs[i], decls, ndecls, !source,
+            missing)) {
       return 0;
     }
   }
@@ -2204,6 +2216,7 @@ void gdefcore_changeset_destroy(GDEFCORE_Changeset * changeset) {
   changeset_free_ops(changeset);
   notes_free(changeset);
   text_clear(changeset->catalog->alloc, &changeset->job_key);
+  text_clear(changeset->catalog->alloc, &changeset->dropped);
   gcu_allocator_free(changeset->catalog->alloc, changeset);
 }
 
@@ -2613,18 +2626,55 @@ static GDEFCORE_Result staged_base(GDEFCORE_Changeset * changeset,
   return rc;
 }
 
+/* The refusal of a write that would publish a record without field @p name:
+ * ::GDEFCORE_ERR_INVALID, or ::GDEFCORE_ERR_OOM. */
+static GDEFCORE_Result refuse_required(GDEFCORE_Changeset * changeset,
+    const GDEFCORE_Text * name) {
+  char why[224];
+  int n = snprintf(why, sizeof why,
+      "%.*s: required, and a published record cannot be without it",
+      name == NULL ? 7 : (int)name->n, name == NULL ? "a field" : name->p);
+  if (n > 0 && gdefcore_changeset_set_refusal(changeset, why,
+                   strlen(why)) == GDEFCORE_ERR_OOM) {
+    return GDEFCORE_ERR_OOM;
+  }
+  return GDEFCORE_ERR_INVALID;
+}
+
+static GDEFCORE_Lang * doc_lang_reset(GDEFCORE_Catalog * cat,
+    GDEFCORE_Doc * doc, const char * lang, size_t lang_len);
+
 /* Stage @p tentative (taken, whatever the result) as what the op on the
- * entity writes, making the op when the changeset has none for it. */
+ * entity writes, making the op when the changeset has none for it. @p lang is
+ * the language the call wrote. A save that publishes (not @p draft) must have
+ * the required fields; a save without publishing need not. */
 static GDEFCORE_Result stage_finish(GDEFCORE_Changeset * changeset,
     const char * canon, Staging * st, GDEFCORE_Op * op,
-    GDEFCORE_Doc * tentative, int draft) {
+    GDEFCORE_Doc * tentative, const char * lang, size_t lang_len, int draft) {
   GDEFCORE_Catalog * cat = changeset->catalog;
   GDEFCORE_Result rc = GDEFCORE_OK;
   int created = 0;
-  if (!doc_has_required(tentative, st->decls, st->ndecls)) {
+  const GDEFCORE_Text * missing = NULL;
+  /* A record has a tree from its first revision, whatever it holds: one with
+   * no language gets an empty one, in its source. */
+  if (tentative->nlangs == 0) {
+    const char * tag = st->look.source_len != 0 ? st->look.source : lang;
+    size_t tag_len =
+        st->look.source_len != 0 ? st->look.source_len : lang_len;
+    if (doc_lang_reset(cat, tentative, tag, tag_len) == NULL ||
+        gdefcore_ent_doc_source(cat->alloc, tentative, tag, tag_len) !=
+            GDEFCORE_OK) {
+      rc = GDEFCORE_ERR_OOM;
+    }
+  }
+  if (rc == GDEFCORE_OK && !draft && !changeset->unchecked &&
+      !doc_has_required(tentative, st->decls, st->ndecls, &missing)) {
+    rc = refuse_required(changeset, missing);
+  }
+  if (rc != GDEFCORE_OK) {
     doc_free(cat->alloc, tentative);
     staging_free(cat, st);
-    return GDEFCORE_ERR_INVALID;
+    return rc;
   }
   if (op == NULL) {
     rc = add_op(changeset, &op);
@@ -2772,9 +2822,9 @@ static GDEFCORE_Result stage_values(GDEFCORE_Changeset * changeset,
       staging_free(cat, &st);
       return GDEFCORE_ERR_INVALID;
     }
-    /* A many field with no values clears that field. A single field
-     * still needs one value. A required field stays required. */
-    if (!decl->many && values[i].count != 1) {
+    /* No values clear a field. A single field takes at most one. A required
+     * field is asked for when the record is published. */
+    if (!decl->many && values[i].count > 1) {
       staging_free(cat, &st);
       return GDEFCORE_ERR_INVALID;
     }
@@ -2854,7 +2904,8 @@ static GDEFCORE_Result stage_values(GDEFCORE_Changeset * changeset,
       return rc;
     }
   }
-  return stage_finish(changeset, canon, &st, op, &tentative, draft);
+  return stage_finish(changeset, canon, &st, op, &tentative, lang, lang_len,
+      draft);
 }
 
 GDEFCORE_Result gdefcore_entity_save(GDEFCORE_Changeset * changeset,
@@ -3470,7 +3521,8 @@ static GDEFCORE_Result stage_tree(GDEFCORE_Changeset * changeset,
     staging_free(cat, &st);
     return rc;
   }
-  return stage_finish(changeset, canon, &st, op, &tentative, draft);
+  return stage_finish(changeset, canon, &st, op, &tentative, lang, lang_len,
+      draft);
 }
 
 GDEFCORE_Result gdefcore_tree_save(GDEFCORE_Changeset * changeset,
@@ -3993,6 +4045,85 @@ static const GDEFCORE_SealNote * note_of(const GDEFCORE_Changeset * cs,
  * entity's content becomes, so the diff, the template vet and the
  * personal-value check see the change as the changeset leaves it.
  */
+static GDEFCORE_Result draft_fits(GDEFCORE_Changeset * cs,
+    const GDEFCORE_Op * op, int required);
+
+/* Leave the record's current values as what @p op stages. */
+static GDEFCORE_Result stage_current(GDEFCORE_Catalog * cat,
+    GDEFCORE_Op * op) {
+  GDEFCORE_Doc now;
+  GDEFCORE_Result rc;
+  memset(&now, 0, sizeof now);
+  rc = doc_clone(cat->alloc, &op->base, &now);
+  if (rc == GDEFCORE_OK && op->staged.source.n != 0) {
+    rc = text_set(cat->alloc, &now.source, op->staged.source.p,
+        op->staged.source.n);
+  }
+  if (rc != GDEFCORE_OK) {
+    doc_free(cat->alloc, &now);
+    return rc;
+  }
+  doc_free(cat->alloc, &op->staged);
+  op->staged = now;
+  return GDEFCORE_OK;
+}
+
+/*
+ * What the unpublish @p op does with the record's draft, since only published
+ * content has drafts (GDEFCORE_Op::unpublish), and what it stages: the draft
+ * when that becomes the current values, the current values otherwise, so that
+ * hooks and vets see what is written. A draft becomes the current values of a
+ * content record when it was made from the newest revision and fits its type;
+ * a stale one, or one of a configuration or system type (whose current values
+ * are vetted as what is in force), goes into the history only.
+ */
+static GDEFCORE_Result decide_unpublish(GDEFCORE_Changeset * cs,
+    GDEFCORE_Op * op, const GDEFCORE_EntLook * look, int kind) {
+  GDEFCORE_Catalog * cat = cs->catalog;
+  GDEFCORE_Doc whole;
+  GDEFCORE_Result rc;
+  op->unpublish = GDEFCORE_UNPUBLISH_PLAIN;
+  doc_free(cat->alloc, &op->draft);
+  memset(&op->draft, 0, sizeof op->draft);
+  if (!look->exists || !look->has_draft) {
+    return GDEFCORE_OK;
+  }
+  memset(&whole, 0, sizeof whole);
+  rc = gdefcore_ent_read_doc(cat, op->id.p, 0, 1, &whole);
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_ent_read_doc(cat, op->id.p, 0, GDEFCORE_READ_DRAFT_ONLY,
+        &op->draft);
+  }
+  if (rc == GDEFCORE_OK && look->source_len != 0) {
+    rc = text_set(cat->alloc, &whole.source, look->source, look->source_len);
+    if (rc == GDEFCORE_OK) {
+      rc = text_set(cat->alloc, &op->draft.source, look->source,
+          look->source_len);
+    }
+  }
+  if (rc != GDEFCORE_OK) {
+    doc_free(cat->alloc, &whole);
+    return rc;
+  }
+  doc_free(cat->alloc, &op->staged);
+  op->staged = whole;
+  rc = draft_fits(cs, op, 0);
+  if (rc == GDEFCORE_ERR_INVALID) {
+    text_clear(cat->alloc, &cs->refusal);
+    op->unpublish = GDEFCORE_UNPUBLISH_DROP;
+  } else if (rc != GDEFCORE_OK) {
+    return rc;
+  } else if (!builtin_name(op->type_name.p, op->type_name.n) &&
+             kind_of(kind) != GDEFCORE_TYPE_CONFIG &&
+             look->draft_base == look->revision) {
+    op->unpublish = GDEFCORE_UNPUBLISH_CURRENT;
+    return GDEFCORE_OK;
+  } else {
+    op->unpublish = GDEFCORE_UNPUBLISH_HISTORY;
+  }
+  return stage_current(cat, op);
+}
+
 static GDEFCORE_Result stage_record_op(GDEFCORE_Changeset * changeset,
     const char * id, size_t id_len, int kind) {
   char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
@@ -4052,6 +4183,9 @@ static GDEFCORE_Result stage_record_op(GDEFCORE_Changeset * changeset,
     memset(&staged, 0, sizeof staged);
     memset(&base, 0, sizeof base);
     rc = op_from_staging(cat, op, canon, &st);
+    if (rc == GDEFCORE_OK && kind == GDEFCORE_OP_UNPUBLISH) {
+      rc = decide_unpublish(changeset, op, &st.look, st.kind);
+    }
     if (rc != GDEFCORE_OK) {
       op_free(cat->alloc, op);
       changeset->nops -= 1;
@@ -5356,6 +5490,89 @@ static GDEFCORE_Result fire_named(GDEFCORE_Changeset * changeset,
       changeset->request, changeset->catalog, hook, strlen(hook), &args);
 }
 
+/* Whether @p op is an unpublish that is to write a revision. */
+static int unpublish_writes(const GDEFCORE_Op * op) {
+  return op->kind == GDEFCORE_OP_UNPUBLISH &&
+         (op->unpublish == GDEFCORE_UNPUBLISH_CURRENT ||
+             op->unpublish == GDEFCORE_UNPUBLISH_HISTORY);
+}
+
+/* The write-path hooks before @p op is written. An unpublish that writes a
+ * revision fires them as a save does, but is never refused by one: a draft the
+ * hooks will not have as the current values goes into the history only. */
+static GDEFCORE_Result fire_before(GDEFCORE_Changeset * changeset,
+    GDEFCORE_Op * op) {
+  GDEFCORE_Result rc;
+  if (!hooked_op(op->kind) && !unpublish_writes(op)) {
+    return GDEFCORE_OK;
+  }
+  rc = fire_named(changeset, op, GDEFCORE_HOOK_PRESAVE);
+  if (rc == GDEFCORE_OK) {
+    rc = fire_named(changeset, op, GDEFCORE_HOOK_VALIDATE);
+  }
+  if (rc == GDEFCORE_ERR_INVALID && unpublish_writes(op)) {
+    text_clear(changeset->catalog->alloc, &changeset->refusal);
+    rc = GDEFCORE_OK;
+    if (op->unpublish == GDEFCORE_UNPUBLISH_CURRENT) {
+      rc = stage_current(changeset->catalog, op);
+      op->unpublish = GDEFCORE_UNPUBLISH_HISTORY;
+    }
+  }
+  return rc;
+}
+
+/* The write-path hooks once @p op is written. */
+static GDEFCORE_Result fire_after(GDEFCORE_Changeset * changeset,
+    const GDEFCORE_Op * op) {
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  if (revision_op(op->kind) ||
+      (op->kind == GDEFCORE_OP_UNPUBLISH && op->written > 0)) {
+    rc = fire_named(changeset, op, GDEFCORE_HOOK_SAVE);
+    if (rc == GDEFCORE_OK) {
+      rc = fire_named(changeset, op, GDEFCORE_HOOK_REVISION);
+    }
+  }
+  if (rc == GDEFCORE_OK && op->kind == GDEFCORE_OP_CLEAR) {
+    rc = fire_named(changeset, op, GDEFCORE_HOOK_DELETE);
+  }
+  return rc;
+}
+
+/* Room for the records an apply may drop a draft of, taken before the write so
+ * that reporting them cannot fail after it. */
+static GDEFCORE_Result dropped_room(GDEFCORE_Changeset * cs) {
+  size_t n = 0;
+  size_t i;
+  text_clear(cs->catalog->alloc, &cs->dropped);
+  for (i = 0; i < cs->nops; i++) {
+    n += cs->ops[i].kind == GDEFCORE_OP_UNPUBLISH &&
+         cs->ops[i].unpublish != GDEFCORE_UNPUBLISH_PLAIN;
+    cs->ops[i].draft_dropped = 0;
+  }
+  if (n == 0) {
+    return GDEFCORE_OK;
+  }
+  cs->dropped.p =
+      (char *)mem0(cs->catalog->alloc, n * (GDEFCORE_PUBLIC_ID_LEN + 1) + 1);
+  return cs->dropped.p == NULL ? GDEFCORE_ERR_OOM : GDEFCORE_OK;
+}
+
+/* Name the records whose drafts a committed apply dropped. */
+static void dropped_name(GDEFCORE_Changeset * cs) {
+  size_t i;
+  for (i = 0; cs->dropped.p != NULL && i < cs->nops; i++) {
+    if (cs->ops[i].draft_dropped) {
+      memcpy(cs->dropped.p + cs->dropped.n, cs->ops[i].id.p,
+          GDEFCORE_PUBLIC_ID_LEN);
+      cs->dropped.n += GDEFCORE_PUBLIC_ID_LEN;
+      cs->dropped.p[cs->dropped.n++] = '\n';
+    }
+  }
+  if (cs->dropped.n == 0) {
+    text_clear(cs->catalog->alloc, &cs->dropped);
+  }
+}
+
 /* Who, when and why for the revisions a changeset writes. */
 static GDEFSTOR_RevisionMeta revision_meta(const GDEFCORE_Changeset * cs,
     int64_t when) {
@@ -5498,11 +5715,13 @@ static int vals_equal(const GDEFCORE_Vals * a, const GDEFCORE_Vals * b) {
 /*
  * A draft is validated against its type as it is when it is applied (AD-14),
  * not as it was when the draft was written: every value it changes must be
- * of a field the type has now, of that field's type, and the fields the type
- * requires now must be there. A field the type no longer has may only hold
- * what the entity holds there now (the port keeps a retired field's data).
+ * of a field the type has now, of that field's type, and, with @p required
+ * (the draft is to be published), the fields the type requires now must be
+ * there. A field the type no longer has may only hold what the entity holds
+ * there now (the port keeps a retired field's data).
  */
-static GDEFCORE_Result draft_fits(GDEFCORE_Changeset * cs, const GDEFCORE_Op * op) {
+static GDEFCORE_Result draft_fits(GDEFCORE_Changeset * cs,
+    const GDEFCORE_Op * op, int required) {
   static const char kFits[] =
       "the draft does not fit its type as the type is now";
   GDEFCORE_Catalog * cat = cs->catalog;
@@ -5579,8 +5798,13 @@ static GDEFCORE_Result draft_fits(GDEFCORE_Changeset * cs, const GDEFCORE_Op * o
       }
     }
   }
-  if (ok && !doc_has_required(&op->staged, decls, ndecls)) {
-    ok = 0;
+  if (ok && required) {
+    const GDEFCORE_Text * missing = NULL;
+    if (!doc_has_required(&op->staged, decls, ndecls, &missing)) {
+      rc = refuse_required(cs, missing);
+      decls_free(cat->alloc, decls, ndecls);
+      return rc;
+    }
   }
   decls_free(cat->alloc, decls, ndecls);
   if (!ok) {
@@ -5588,6 +5812,39 @@ static GDEFCORE_Result draft_fits(GDEFCORE_Changeset * cs, const GDEFCORE_Op * o
     return GDEFCORE_ERR_INVALID;
   }
   return GDEFCORE_OK;
+}
+
+/* Publishing with no draft publishes the current values: they must have the
+ * fields the type requires now. */
+static GDEFCORE_Result current_complete(GDEFCORE_Changeset * cs,
+    const GDEFCORE_Op * op, const GDEFCORE_EntLook * look) {
+  GDEFCORE_Catalog * cat = cs->catalog;
+  GDEFCORE_Decl * decls = NULL;
+  size_t ndecls = 0;
+  GDEFCORE_Doc now;
+  const GDEFCORE_Text * missing = NULL;
+  GDEFCORE_Result rc;
+  if (builtin_name(op->type_name.p, op->type_name.n)) {
+    return GDEFCORE_OK;
+  }
+  memset(&now, 0, sizeof now);
+  rc = load_type(cat, op->type_name.p, op->type_name.n, NULL, &decls, &ndecls,
+      NULL, NULL, NULL);
+  if (rc == GDEFCORE_OK) {
+    /* By revision, so that a cleared record's values are read too: publishing
+     * one brings them back. */
+    rc = gdefcore_ent_read_doc(cat, op->id.p, look->revision, 0, &now);
+  }
+  if (rc == GDEFCORE_OK && look->source_len != 0) {
+    rc = text_set(cat->alloc, &now.source, look->source, look->source_len);
+  }
+  if (rc == GDEFCORE_OK &&
+      !doc_has_required(&now, decls, ndecls, &missing)) {
+    rc = refuse_required(cs, missing);
+  }
+  doc_free(cat->alloc, &now);
+  decls_free(cat->alloc, decls, ndecls);
+  return rc;
 }
 
 /* The stamp of revision @p op->target_seq's trees. */
@@ -5606,6 +5863,135 @@ static GDEFCORE_Result revert_stamp(GDEFCORE_Catalog * cat,
     rc = GDEFCORE_ERR_CORRUPT; /* a revision with no stamp */
   }
   gdefstor_history_free(h);
+  return rc;
+}
+
+/* @p doc as revision @p base + 1 of the op's record, with the blind rows of a
+ * save. @p refused is set when it cannot be written as it is (it does not fit
+ * the type, or names an erased subject), which leaves the write usable. */
+static GDEFCORE_Result save_draft_doc(GDEFCORE_Changeset * cs,
+    GDEFSTOR_Write * write, const GDEFCORE_Op * op, const GDEFCORE_Doc * doc,
+    uint64_t base, const GDEFSTOR_RevisionMeta * meta, uint64_t * out_rev,
+    int * conflict, int * refused) {
+  GDEFCORE_Seals seals;
+  GDEFCORE_Result rc = seals_for(cs, op, 1, &seals);
+  *out_rev = 0;
+  *refused = 0;
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = gdefcore_ent_save_doc(cs->catalog, write, op->id.p, op->type_name.p,
+      op->type_name.n, base, meta, doc, &seals, out_rev, conflict);
+  /* With no subjects to index a personal value it is the catalog that is
+   * wrong, not the draft, which is kept. */
+  if (rc == GDEFCORE_ERR_INVALID && (seals.erased || !seals.unknown)) {
+    *refused = seals.erased ? 1 : 2;
+    return GDEFCORE_OK;
+  }
+  return seals_refuse(cs, &seals, rc);
+}
+
+/* The port's revert of the op's record from revision @p base to @p to.
+ * @p out_rev is 0 when nothing differed. */
+static GDEFCORE_Result revert_to(GDEFCORE_Catalog * cat, GDEFSTOR_Write * write,
+    const GDEFCORE_Op * op, uint64_t base, uint64_t to,
+    const GDEFSTOR_RevisionMeta * meta, uint64_t * out_rev, int * conflict) {
+  GDEFCORE_Op target = *op;
+  GDEFSTOR_RevisionMeta m = *meta;
+  char stamp[GDEFSTOR_SCHEMA_MAX_BYTES + 1];
+  size_t stamp_len = 0;
+  GDEFSTOR_Result src;
+  GDEFCORE_Result rc;
+  *out_rev = 0;
+  target.target_seq = to;
+  rc = revert_stamp(cat, &target, stamp, &stamp_len);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  m.schema = stamp;
+  m.schema_len = stamp_len;
+  src = gdefstor_entity_revert(write, op->id.p, op->id.n, base, to, &m,
+      out_rev);
+  if (src == GDEFSTOR_ERR_CONFLICT) {
+    *conflict = 1;
+    return GDEFCORE_OK;
+  }
+  return map_stor(src);
+}
+
+/*
+ * What becomes of the draft of a record being unpublished, since only
+ * published content has drafts (op->unpublish, decided at staging).
+ *
+ * CURRENT: saved, by its author, as the next revision and the current values.
+ * HISTORY: saved by its author and the current values put back on top, so the
+ * history holds it and nothing shown changes. A stale draft may name items the
+ * head no longer has: the record is then taken back to the revision the draft
+ * was made from, where it applies as it was written, and put back the same way.
+ * DROP, or a save refused: the draft is deleted and reported.
+ */
+static GDEFCORE_Result unpublish_draft(GDEFCORE_Changeset * cs,
+    GDEFSTOR_Write * write, GDEFCORE_Op * op, const GDEFCORE_EntLook * look,
+    const GDEFSTOR_RevisionMeta * meta, uint64_t * out_rev, int * conflict) {
+  GDEFCORE_Catalog * cat = cs->catalog;
+  GDEFSTOR_RevisionMeta authored = *meta;
+  char who[GDEFCORE_PUBLIC_ID_LEN + 2];
+  size_t who_len = 0;
+  uint64_t head = look->revision;
+  uint64_t rev = 0;
+  int refused = 0;
+  GDEFCORE_Result rc = draft_author(cat, op, who, sizeof who, &who_len);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  authored.who = who;
+  authored.who_len = who_len;
+  if (op->unpublish == GDEFCORE_UNPUBLISH_CURRENT) {
+    rc = save_draft_doc(cs, write, op, &op->staged, head, &authored, &rev,
+        conflict, &refused);
+    if (rev > 0) {
+      head = rev;
+    }
+  } else if (op->unpublish == GDEFCORE_UNPUBLISH_HISTORY) {
+    rc = save_draft_doc(cs, write, op, &op->draft, head, &authored, &rev,
+        conflict, &refused);
+    if (rc == GDEFCORE_OK && !*conflict && refused == 2 &&
+        look->draft_base > 0 &&
+        look->draft_base < look->revision) {
+      rc = revert_to(cat, write, op, head, look->draft_base, meta, &rev,
+          conflict);
+      if (rev > 0) {
+        head = rev;
+      }
+      if (rc == GDEFCORE_OK && !*conflict) {
+        rc = save_draft_doc(cs, write, op, &op->draft, head, &authored, &rev,
+            conflict, &refused);
+      }
+    }
+    if (rc == GDEFCORE_OK && !*conflict && rev > 0) {
+      head = rev;
+    }
+    if (rc == GDEFCORE_OK && !*conflict && head != look->revision) {
+      rc = revert_to(cat, write, op, head, look->revision, meta, &rev,
+          conflict);
+      if (rev > 0) {
+        head = rev;
+      }
+    }
+  } else {
+    refused = 1;
+  }
+  if (rc != GDEFCORE_OK || *conflict) {
+    return rc;
+  }
+  if (head != look->revision) {
+    *out_rev = head;
+  }
+  op->draft_dropped = refused != 0;
+  rc = map_stor(gdefstor_draft_delete(write, op->id.p, op->id.n));
+  if (rc == GDEFCORE_OK) {
+    rc = drop_draft_author(write, op);
+  }
   return rc;
 }
 
@@ -5688,6 +6074,32 @@ static GDEFCORE_Result apply_op(GDEFCORE_Changeset * cs, GDEFSTOR_Write * write,
     return GDEFCORE_OK;
   }
   switch (op->kind) {
+  case GDEFCORE_OP_DRAFT:
+    /* A draft holds unfinished edits to published content. A save without
+     * publishing of a record that is not published is its next revision, and
+     * is written below as a save is, only not published. */
+    if (look.exists && look.published && !look.deleted) {
+      GDEFCORE_Seals seals;
+      rc = seals_for(cs, op, 0, &seals);
+      if (rc != GDEFCORE_OK) {
+        return rc;
+      }
+      /* A draft is not a revision (AD-14): the values go in the draft, which
+       * records the revision it is made from, and nothing else is written. */
+      if (look.has_draft && look.draft_base != op->draft_base) {
+        *conflict = 1;
+        return GDEFCORE_OK;
+      }
+      rc = seals_refuse(cs, &seals, gdefcore_ent_put_draft(cat, write, op->id.p,
+          op->type_name.p, op->type_name.n, op->draft_base,
+          &op->staged, &seals, stamp, stamp_len));
+      if (rc == GDEFCORE_OK) {
+        rc = put_draft_author(write, cs, op);
+      }
+      changed = 1;
+      break;
+    }
+    /* fall through */
   case GDEFCORE_OP_SAVE: {
     GDEFCORE_Seals seals;
     rc = seals_for(cs, op, 1, &seals);
@@ -5735,47 +6147,12 @@ static GDEFCORE_Result apply_op(GDEFCORE_Changeset * cs, GDEFSTOR_Write * write,
         changed = 1;
       }
     }
-    if (rc == GDEFCORE_OK) {
+    if (rc == GDEFCORE_OK && op->kind == GDEFCORE_OP_SAVE) {
       rc = set_state(write, op, cs, 1, 0, when, &changed);
+    } else if (rc == GDEFCORE_OK && look.exists && look.deleted) {
+      /* A cleared record saved without publishing comes back unpublished. */
+      rc = set_state(write, op, cs, 0, 0, when, &changed);
     }
-    break;
-  }
-  case GDEFCORE_OP_DRAFT: {
-    GDEFCORE_Seals seals;
-    rc = seals_for(cs, op, 0, &seals);
-    if (rc != GDEFCORE_OK) {
-      return rc;
-    }
-    /* A draft is not a revision (AD-14): the values go in the draft, which
-     * records the revision it is made from, and nothing else is written. */
-    if (look.has_draft && look.draft_base != op->draft_base) {
-      *conflict = 1;
-      return GDEFCORE_OK;
-    }
-    rc = GDEFCORE_OK;
-    if (!look.exists) {
-      /* The first draft of an id its empty draft reserves is when the
-       * entity is made, with the actor as its creator and no revision yet
-       * (access SPEC decision 13), so that what an `own` grant asks of a
-       * draft has an answer. The reservation gives way to the entity. */
-      if (look.has_draft) {
-        rc = map_stor(gdefstor_draft_delete(write, op->id.p, op->id.n));
-      }
-      if (rc == GDEFCORE_OK) {
-        rc = map_stor(gdefstor_entity_create(write, op->type_name.p,
-            op->type_name.n, op->id.p, op->id.n,
-            cs->actor.p == NULL ? "" : cs->actor.p, cs->actor.n, when, NULL));
-      }
-    }
-    if (rc == GDEFCORE_OK) {
-      rc = seals_refuse(cs, &seals, gdefcore_ent_put_draft(cat, write, op->id.p,
-          op->type_name.p, op->type_name.n, look.exists ? op->draft_base : 0,
-          &op->staged, &seals, stamp, stamp_len));
-    }
-    if (rc == GDEFCORE_OK) {
-      rc = put_draft_author(write, cs, op);
-    }
-    changed = 1;
     break;
   }
   case GDEFCORE_OP_PUBLISH:
@@ -5804,7 +6181,7 @@ static GDEFCORE_Result apply_op(GDEFCORE_Changeset * cs, GDEFSTOR_Write * write,
          * gives each changed personal value its blind-index MAC (the port's
          * draft apply takes none, story S6c), and refuses one of an erased
          * subject. */
-        rc = draft_fits(cs, op);
+        rc = draft_fits(cs, op, 1);
         if (rc == GDEFCORE_OK) {
           rc = seals_for(cs, op, 1, &seals);
         }
@@ -5835,14 +6212,30 @@ static GDEFCORE_Result apply_op(GDEFCORE_Changeset * cs, GDEFSTOR_Write * write,
       changed = 1;
     } else if (!look.exists || look.revision == 0) {
       rc = GDEFCORE_ERR_INVALID;
+    } else {
+      rc = current_complete(cs, op, &look);
     }
     if (rc == GDEFCORE_OK) {
       rc = set_state(write, op, cs, 1, 0, when, &changed);
     }
     break;
   case GDEFCORE_OP_UNPUBLISH:
+    op->draft_dropped = 0;
+    /* A draft written since staging, which decided there was none. */
+    if (look.exists && look.has_draft &&
+        op->unpublish == GDEFCORE_UNPUBLISH_PLAIN) {
+      *conflict = 1;
+      return GDEFCORE_OK;
+    }
     if (look.exists) {
       rc = set_state(write, op, cs, 0, look.deleted, when, &changed);
+      if (rc == GDEFCORE_OK && look.has_draft) {
+        rc = unpublish_draft(cs, write, op, &look, &meta, &rev, conflict);
+        if (rc == GDEFCORE_OK && *conflict) {
+          return GDEFCORE_OK;
+        }
+        changed = 1;
+      }
     }
     break;
   case GDEFCORE_OP_CLEAR:
@@ -6044,9 +6437,12 @@ GDEFCORE_Result gdefcore_changeset_apply(GDEFCORE_Changeset * changeset,
       return rc;
     }
   }
-  rc = map_stor(gdefstor_write_begin(changeset->catalog->store,
-      (const char *)changeset->catalog->tenant,
-      changeset->catalog->tenant_len, NULL, &write));
+  rc = dropped_room(changeset);
+  if (rc == GDEFCORE_OK) {
+    rc = map_stor(gdefstor_write_begin(changeset->catalog->store,
+        (const char *)changeset->catalog->tenant,
+        changeset->catalog->tenant_len, NULL, &write));
+  }
   if (rc != GDEFCORE_OK) {
     if (changeset->catalog->host != NULL) {
       gdefcore_module_clear_pending(changeset->catalog->host);
@@ -6083,23 +6479,12 @@ GDEFCORE_Result gdefcore_changeset_apply(GDEFCORE_Changeset * changeset,
     if (module_op_kind(op->kind)) {
       continue;
     }
-    if (hooked_op(op->kind)) {
-      rc = fire_named(changeset, op, GDEFCORE_HOOK_PRESAVE);
-      if (rc == GDEFCORE_OK) {
-        rc = fire_named(changeset, op, GDEFCORE_HOOK_VALIDATE);
-      }
-    }
+    rc = fire_before(changeset, op);
     if (rc == GDEFCORE_OK) {
       rc = apply_op(changeset, write, op, when, &conflict);
     }
-    if (rc == GDEFCORE_OK && !conflict && revision_op(op->kind)) {
-      rc = fire_named(changeset, op, GDEFCORE_HOOK_SAVE);
-      if (rc == GDEFCORE_OK) {
-        rc = fire_named(changeset, op, GDEFCORE_HOOK_REVISION);
-      }
-    }
-    if (rc == GDEFCORE_OK && !conflict && op->kind == GDEFCORE_OP_CLEAR) {
-      rc = fire_named(changeset, op, GDEFCORE_HOOK_DELETE);
+    if (rc == GDEFCORE_OK && !conflict) {
+      rc = fire_after(changeset, op);
     }
   }
   if (rc == GDEFCORE_OK && !conflict &&
@@ -6165,6 +6550,7 @@ GDEFCORE_Result gdefcore_changeset_apply(GDEFCORE_Changeset * changeset,
   }
   changeset->applied = 1;
   changeset->epoch = next_epoch;
+  dropped_name(changeset);
   {
     GDEFCORE_Result grant_rc = gdefcore_access_commit_staged(changeset);
     GDEFCORE_Result first = grant_rc;
@@ -6180,7 +6566,8 @@ GDEFCORE_Result gdefcore_changeset_apply(GDEFCORE_Changeset * changeset,
       }
       for (i = 0; i < changeset->nops; i++) {
         GDEFCORE_Op * op = &changeset->ops[i];
-        if (hooked_op(op->kind)) {
+        if (hooked_op(op->kind) ||
+            (op->kind == GDEFCORE_OP_UNPUBLISH && op->written > 0)) {
           hook_rc = fire_named(changeset, op, GDEFCORE_HOOK_AFTER_COMMIT);
           if (hook_rc != GDEFCORE_OK && first == GDEFCORE_OK) {
             first = hook_rc;
@@ -6335,6 +6722,14 @@ GDEFCORE_Result gdefcore_changeset_set_refusal(GDEFCORE_Changeset * changeset,
       : GDEFCORE_ERR_OOM;
 }
 
+const char * gdefcore_changeset_draft_dropped(
+    const GDEFCORE_Changeset * changeset, size_t * out_len) {
+  if (out_len != NULL) {
+    *out_len = changeset == NULL ? 0 : changeset->dropped.n;
+  }
+  return changeset == NULL ? NULL : changeset->dropped.p;
+}
+
 const char * gdefcore_changeset_conflict(const GDEFCORE_Changeset * changeset,
     size_t * out_len) {
   if (changeset == NULL || changeset->conflict.p == NULL) {
@@ -6379,6 +6774,25 @@ GDEFCORE_Result gdefcore_changeset_rebase(GDEFCORE_Changeset * changeset) {
       }
       if (rc == GDEFCORE_OK && op->have_ver) {
         rc = gdefcore_ent_version(changeset->catalog, op->id.p, &op->base_ver);
+      }
+    }
+    if (rc == GDEFCORE_OK && op->kind == GDEFCORE_OP_UNPUBLISH) {
+      /* The record, and its draft, may not be what they were. */
+      Staging st;
+      rc = staging_load(changeset->catalog, op->id.p, &st);
+      if (rc == GDEFCORE_OK) {
+        GDEFCORE_Doc now;
+        memset(&now, 0, sizeof now);
+        rc = current_doc(changeset->catalog, op->id.p, &st.look, &now);
+        if (rc == GDEFCORE_OK) {
+          doc_free(changeset->catalog->alloc, &op->base);
+          op->base = now;
+          rc = stage_current(changeset->catalog, op);
+        }
+        if (rc == GDEFCORE_OK) {
+          rc = decide_unpublish(changeset, op, &st.look, st.kind);
+        }
+        staging_free(changeset->catalog, &st);
       }
     }
     if (rc != GDEFCORE_OK) {
@@ -6645,7 +7059,16 @@ static GDEFCORE_Result layer_files(const GDEFCORE_Changeset * cs,
   size_t li;
   size_t fi;
   size_t vi;
-  if (op->base_seq == 0 && op->staged.source.n > 0 && op->staged.nlangs > 1) {
+  /* The source is named when the language files cannot say it: a new record
+   * in several languages, or a record holding nothing. */
+  int holds = 0;
+  for (li = 0; li < op->staged.nlangs; li++) {
+    holds = holds || op->staged.langs[li].nfields != 0 ||
+            (op->staged.langs[li].groups != NULL &&
+                op->staged.langs[li].groups->nlists != 0);
+  }
+  if (op->staged.source.n > 0 &&
+      (!holds || (op->base_seq == 0 && op->staged.nlangs > 1))) {
     rc = layer_file(cs, op, "source", NULL, NULL, 0, NULL, op->staged.source.p,
         op->staged.source.n, files, count);
   }
@@ -6658,7 +7081,7 @@ static GDEFCORE_Result layer_files(const GDEFCORE_Changeset * cs,
       if (d == NULL) {
         continue;
       }
-      if (d->many && f->nvals == 0) {
+      if (f->nvals == 0) {
         rc = layer_file(cs, op, "empty", &l->lang, f->name.p, f->name.n, NULL,
             "", 0, files, count);
       }
@@ -7300,7 +7723,7 @@ static GDEFCORE_Result stage_parsed_lang(GDEFCORE_Changeset * cs,
       continue;
     }
     d = gdefcore_ent_decl_at(st.decls, st.ndecls, field, field_len);
-    if (d == NULL || (!d->per_language && !d->many)) {
+    if (d == NULL) {
       rc = GDEFCORE_ERR_CORRUPT;
       break;
     }
@@ -7322,7 +7745,7 @@ static GDEFCORE_Result stage_parsed_lang(GDEFCORE_Changeset * cs,
       bunch[nb].name_len = field_len;
       /* No values, so no items to name: a translation's list still says
        * which it means. */
-      bunch[nb].has_ids = d->translatable;
+      bunch[nb].has_ids = d->translatable && d->many;
       nb += 1;
     }
   }
@@ -8173,8 +8596,11 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
       int reverting =
           span_eq((const char *)files[i].bytes, files[i].len, "revert", 6);
       cs->accept_sealed = 1;
+      cs->unchecked = !span_eq((const char *)files[i].bytes, files[i].len,
+          "save", 4);
       rc = stage_parsed_saves(cs, files, count, canon, &cap);
       cs->accept_sealed = 0;
+      cs->unchecked = 0;
       if (rc != GDEFCORE_OK) {
         gdefcore_changeset_destroy(cs);
         return rc;

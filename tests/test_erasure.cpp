@@ -2198,9 +2198,9 @@ TEST_F(Erasure, FormSubjectRoute) {
   blinds_before = BlindCount(a_);
   ASSERT_EQ(3u, blinds_before);
 
-  /* Create through the form. The draft holds ciphertext, the published row
-   * holds nothing yet, and the index has no row for it: a draft is never a
-   * revision and carries no MAC (story S6c). Publishing it writes the row. */
+  /* Create through the form. The record is not published, so the submit
+   * writes a revision: it holds ciphertext and has its index row, and nothing
+   * is published yet. Publishing it writes no second row. */
   ASSERT_EQ(GDEFCORE_OK, SignFor(a_, ef_, kCanaryForm, &token));
   ASSERT_EQ(GDEFCORE_OK, SubmitFor(token, &conflict));
   EXPECT_EQ(0, conflict);
@@ -2209,7 +2209,7 @@ TEST_F(Erasure, FormSubjectRoute) {
   EXPECT_EQ("s1:", draft.substr(0, 3));
   EXPECT_EQ(std::string::npos, draft.find(kCanaryForm));
   EXPECT_EQ("", Stored(ef_, GDEFCORE_VIEW_PUBLISHED));
-  EXPECT_EQ(blinds_before, BlindCount(a_));
+  EXPECT_EQ(blinds_before + 1, BlindCount(a_));
   Publish(ef_);
   ASSERT_FALSE(HasFatalFailure());
   EXPECT_EQ(blinds_before + 1, BlindCount(a_));
@@ -2529,9 +2529,10 @@ TEST_F(Erasure, FormSubjectBinding) {
   EXPECT_EQ("", Stored(entity, GDEFCORE_VIEW_DRAFT));
 
   /* The untouched token is the control: it submits, for a and only a (the
-   * draft has no blind row; its publish writes one). */
+   * record is not published, so the submit is a revision with its blind
+   * row). */
   ASSERT_EQ(GDEFCORE_OK, SubmitFor(token, &conflict));
-  EXPECT_EQ(0u, BlindCount(a_));
+  EXPECT_EQ(1u, BlindCount(a_));
   Publish(entity);
   EXPECT_EQ(1u, BlindCount(a_));
   EXPECT_EQ(0u, BlindCount(b_));
