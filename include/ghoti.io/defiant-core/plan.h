@@ -29,8 +29,8 @@
  * what the principal may see. This is the part that turns the language of
  * condition.h into that query's predicate tree.
  *
- * A plan is an arena for one list: the entity type, the language the fields
- * are read in, and the principal and clock a condition's operands take. It
+ * A plan is an arena for one list: the entity type, and the principal and
+ * clock a condition's operands take. It
  * builds nodes and owns them until gdefcore_plan_free(). Nothing here reads
  * the store: it compiles. The evaluator (gdefcore_condition_eval()) is the
  * reference; the compiled predicate selects exactly the entities it holds
@@ -45,13 +45,14 @@
  *   set, else "draft".
  * - `creator` is the entity's creator and `revision.creator` the author of
  *   its newest revision, each none (not the empty text) when absent; a field
- *   with no value in the plan's language is the single empty text.
+ *   with no value is the single empty text.
  * - Fields are typed, and compared as condition.h says.
  * - `now` and `principal` are the plan's, as constants.
  *
  * The predicate is of the port's form over entities: it reads the current
- * trees of the plan's language, and a relation as an EXISTS over its rows,
- * which are kept in their own language (relation.h).
+ * trees in the fallback order of the query it is put in
+ * (GDEFSTOR_Query::languages), and a relation as an EXISTS over its rows,
+ * whose columns are read in their source (relation.h).
  *
  * Every builder returns NULL when it could not build (out of memory, or a
  * plan grown past ::GDEFCORE_PLAN_MAX_NODES, or something the query form
@@ -87,18 +88,14 @@ typedef struct GDEFCORE_Plan GDEFCORE_Plan;
  *   which are personal and which hold several values. Borrowed until the plan
  *   is freed.
  * @param type_name The entity type. Copied.
- * @param lang The language fields are read in. Copied. The port's query
- *   binds one language (GDEFSTOR_Query::language) and the plan's nodes carry
- *   none, so a query built from them must bind this one; a relation's EXISTS
- *   names its rows' own.
  * @param principal The request's principal, or NULL for none. Copied.
  * @param now The request clock, in seconds.
  * @param out_plan Receives the plan.
  * @return ::GDEFCORE_OK, ::GDEFCORE_ERR_INVALID or ::GDEFCORE_ERR_OOM.
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_plan_create(GDEFCORE_Catalog * catalog,
-    const char * type_name, size_t type_name_len, const char * lang,
-    size_t lang_len, const char * principal, size_t principal_len, int64_t now,
+    const char * type_name, size_t type_name_len, const char * principal,
+    size_t principal_len, int64_t now,
     GDEFCORE_Plan ** out_plan);
 
 /** @brief Free a plan and every node it built. NULL is ignored. */

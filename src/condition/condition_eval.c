@@ -42,6 +42,7 @@
 #include <ghoti.io/defiant-core/relation.h>
 
 #include "condition_internal.h"
+#include "../entity/entity_internal.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -145,7 +146,7 @@ static int read_field(Ctx * ctx, const CNode * node, Vals * vals) {
    * is about what the entity is, and whether readers may see it is a separate
    * question the reader-facing actions ask for themselves. The NULL is the
    * changeset: staged data can never enter. */
-  rc = gdefcore_entity_values(ctx->catalog, NULL, GDEFCORE_VIEW_CURRENT,
+  rc = gdefcore_ent_values_resolved(ctx->catalog, GDEFCORE_VIEW_CURRENT,
       ctx->id, GDEFCORE_PUBLIC_ID_LEN, ctx->lang, ctx->lang_len, name,
       name_len, &texts, &lens, &n);
   if (rc == GDEFCORE_ERR_INVALID) {
@@ -600,8 +601,6 @@ static int eval_related(Ctx * ctx, const CNode * node) {
       q.size = sizeof q;
       q.where = &root;
       q.limit = 1;
-      q.language = GDEFCORE_RELATION_LANG;
-      q.language_len = strlen(GDEFCORE_RELATION_LANG);
       rc = gdefcore_entity_query_current(ctx->catalog, GDEFCORE_RELATION_ROW_TYPE,
           strlen(GDEFCORE_RELATION_ROW_TYPE), &q, &ids, &nids, NULL);
       if (rc != GDEFCORE_OK) {
@@ -702,8 +701,9 @@ int gdefcore_condition_eval_with(GDEFCORE_Catalog * catalog,
   ctx.catalog = catalog;
   ctx.request = request;
   ctx.c = condition;
-  ctx.lang = local.lang == NULL || local.lang_len == 0 ? "en" : local.lang;
-  ctx.lang_len = local.lang == NULL || local.lang_len == 0 ? 2 : local.lang_len;
+  /* NULL reads each record's source. */
+  ctx.lang = local.lang_len == 0 ? NULL : local.lang;
+  ctx.lang_len = local.lang == NULL ? 0 : local.lang_len;
   if (local.entity != NULL) {
     if (gdefcore_id_canonical(local.entity, local.entity_len, ctx.id) !=
         GDEFCORE_OK) {

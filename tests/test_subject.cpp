@@ -1210,8 +1210,9 @@ TEST_F(Subject, BlindEqualityFindsOnlyTheNewValueAfterASaveAndADraftApply) {
   EXPECT_EQ(it, Find(catalog_, "cy"));
   EXPECT_EQ(none, Find(catalog_, "bob"));
   EXPECT_EQ(3u, BlindCount(subject));
-  /* Another language's value is another language's. */
-  EXPECT_EQ(none, Find(catalog_, "cy", "site.person", "fr"));
+  /* A language with no value of its own reads the source. */
+  EXPECT_EQ(it, Find(catalog_, "cy", "site.person", "fr"));
+  EXPECT_EQ(none, Find(catalog_, "bob", "site.person", "fr"));
 }
 
 /* No blind row is ever written for an erased subject. A value sealed, told
@@ -1509,6 +1510,49 @@ TEST_F(Subject, ARestoreRebuildsTheBlindIndexOfWhatCanBeDecrypted) {
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return ksrig::RunAll();
+}
+
+/* A lookup in a language matches the value shown in it: the translation where
+ * there is one, else the source's, and never a source value a translation
+ * hides. */
+TEST_F(Subject, AFindMatchesTheValueShownInItsLanguage) {
+  char a[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char translated[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char only[GDEFCORE_PUBLIC_ID_LEN + 1];
+  Open();
+  DefinePerson();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_subject_create(subjects_, a));
+  MakeEntity(translated);
+  MakeEntity(only);
+  auto save = [&](const char * entity, const char * lang, const char * plain) {
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_subject_save(subjects_, catalog_, a, strlen(a), entity,
+            strlen(entity), kField, strlen(kField), lang, strlen(lang), plain,
+            strlen(plain)));
+  };
+  save(translated, "en", "ann");
+  save(translated, "fr", "anne");
+  save(only, "en", "ann");
+  auto found = [&](const char * lang, const char * plain) {
+    std::set<std::string> out;
+    char ** ids = NULL;
+    size_t n = 0;
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_subject_find(subjects_, catalog_,
+        "site.person", 11, kField, strlen(kField), lang, strlen(lang), plain,
+        strlen(plain), &ids, &n)) << lang;
+    for (size_t i = 0; i < n; i++) {
+      out.insert(ids[i]);
+    }
+    gdefcore_ids_free(catalog_, ids, n);
+    return out;
+  };
+  const std::set<std::string> none;
+  EXPECT_EQ((std::set<std::string>{translated, only}), found("en", "ann"));
+  EXPECT_EQ(std::set<std::string>{only}, found("fr", "ann"));
+  EXPECT_EQ(std::set<std::string>{translated}, found("fr", "anne"));
+  EXPECT_EQ(none, found("en", "anne"));
+  EXPECT_EQ((std::set<std::string>{translated, only}), found("de", "ann"));
+  EXPECT_EQ(none, found("de", "anne"));
 }
 
 /* Erasing a subject leaves no blind match in any language of a translatable

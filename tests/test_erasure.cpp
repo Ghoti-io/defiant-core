@@ -633,8 +633,6 @@ class Erasure : public ::testing::Test {
         GDEFSTOR_Query q;
         memset(&q, 0, sizeof q);
         q.size = sizeof q;
-        q.language = "en";
-        q.language_len = 2;
         GDEFSTOR_QueryResult * r = NULL;
         ASSERT_EQ(GDEFSTOR_OK,
             gdefstor_entity_query(site_, tenant, sizeof storage_, tk, tkn, &q, &r));

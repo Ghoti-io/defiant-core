@@ -285,8 +285,6 @@ static GDEFCORE_Result find_rows(GDEFCORE_Catalog * catalog,
   memset(&q, 0, sizeof q);
   q.size = sizeof q;
   q.where = &keep.root;
-  q.language = kLang;
-  q.language_len = strlen(kLang);
   q.limit = limit;
   return gdefcore_entity_query_current(catalog, kRowType, strlen(kRowType), &q,
       ids, n, NULL);
@@ -311,8 +309,6 @@ static GDEFCORE_Result find_state(GDEFCORE_Catalog * catalog,
   memset(&q, 0, sizeof q);
   q.size = sizeof q;
   q.where = &leaf;
-  q.language = kLang;
-  q.language_len = strlen(kLang);
   q.limit = 1;
   rc = gdefcore_entity_query_current(catalog, kStateType, strlen(kStateType), &q,
       &ids, &n, NULL);

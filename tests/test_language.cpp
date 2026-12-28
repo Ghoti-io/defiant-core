@@ -782,4 +782,67 @@ TEST_F(Language, APatchKeepsWhatWasCleared) {
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
+}/* A condition reads a language's own value where the record has one and the
+ * source's where it has none, list item by list item and per-language list by
+ * list; with no language it reads the source. */
+TEST_F(Language, AConditionFallsBackToTheSource) {
+  ASSERT_EQ(GDEFCORE_OK,
+      Save("en", {{"title", {"Hello"}}, {"code", {"c1"}}, {"tags", {"a", "b"}},
+                     {"words", {"one"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save("fr", {{"title", {"Bonjour"}}}));
+  Items source = TagItems("en");
+  ASSERT_EQ(2u, source.size());
+  GDEFCORE_Tree * t = Read("fr");
+  ASSERT_NE(nullptr, t);
+  size_t at = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_tree_add(t, 0, "tags", 4, source[1].first, &at));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_set(t, at, NULL, 0, "B-fr", 4));
+  ASSERT_EQ(GDEFCORE_OK, SaveTree("fr", t));
+  gdefcore_tree_free(t);
+  GDEFCORE_Request * req = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_request_create((const uint8_t *)kTenant, 1, 0,
+      0, NULL, &req));
+  auto holds = [&](const char * lang, const std::string & text) {
+    GDEFCORE_Condition * cond = NULL;
+    GDEFCORE_Condition_Error err;
+    memset(&err, 0, sizeof err);
+    err.size = sizeof err;
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_condition_parse(text.data(), text.size(),
+        &cond, &err)) << text;
+    GDEFCORE_Condition_Subject subject;
+    memset(&subject, 0, sizeof subject);
+    subject.size = sizeof subject;
+    subject.entity = id_.data();
+    subject.entity_len = id_.size();
+    subject.lang = lang;
+    subject.lang_len = lang == NULL ? 0 : strlen(lang);
+    int failed = 0;
+    int out = gdefcore_condition_eval(catalog_, req, cond, &subject, &failed);
+    EXPECT_EQ(0, failed) << text;
+    gdefcore_condition_free(cond);
+    return out;
+  };
+  EXPECT_TRUE(holds("fr", "(= field.title \"Bonjour\")"));
+  EXPECT_FALSE(holds("fr", "(= field.title \"Hello\")"));
+  EXPECT_TRUE(holds(NULL, "(= field.title \"Hello\")"));
+  EXPECT_TRUE(holds("de", "(= field.title \"Hello\")"));
+  EXPECT_TRUE(holds("fr", "(= field.code \"c1\")"));
+  /* fr translates the second tag only, and has no words of its own. */
+  EXPECT_TRUE(holds("fr", "(= field.tags \"a\")"));
+  EXPECT_TRUE(holds("fr", "(= field.tags \"B-fr\")"));
+  EXPECT_FALSE(holds("fr", "(= field.tags \"b\")"));
+  EXPECT_TRUE(holds(NULL, "(= field.tags \"b\")"));
+  EXPECT_TRUE(holds("fr", "(= field.words \"one\")"));
+  /* An empty list of its own hides the source's. */
+  t = Read("fr");
+  ASSERT_NE(nullptr, t);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_set_list(t, 0, "words", 5));
+  ASSERT_EQ(GDEFCORE_OK, SaveTree("fr", t));
+  gdefcore_tree_free(t);
+  EXPECT_FALSE(holds("fr", "(= field.words \"one\")"));
+  EXPECT_TRUE(holds("de", "(= field.words \"one\")"));
+  gdefcore_request_destroy(req);
 }
+
+

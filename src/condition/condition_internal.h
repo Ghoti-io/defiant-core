@@ -27,6 +27,7 @@
 #ifndef GHOTI_IO_GDEFCORE_SRC_CONDITION_CONDITION_INTERNAL_H
 #define GHOTI_IO_GDEFCORE_SRC_CONDITION_CONDITION_INTERNAL_H
 
+#include <ghoti.io/defiant-core/plan.h>
 #include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/condition.h>
 #include <ghoti.io/defiant-core/entity.h>
@@ -133,5 +134,10 @@ int cond_texty_type(int type);
 int cond_types_meet(int ta, int sa, int tb, int sb);
 /* `now` (seconds) as a value of a field of @p type: 0 when it is none. */
 int cond_now_as(int type, int scale, int64_t now, GDEFSTOR_Value * out);
+
+/* Whether the field operands @p plan builds from now on read each record's
+ * source (a grant's conditions) or follow the query's fallback order (a list's
+ * own filter, sort and condition). A plan begins following the order. */
+void gdefcore_plan_read_source(GDEFCORE_Plan * plan, int source);
 
 #endif /* GHOTI_IO_GDEFCORE_SRC_CONDITION_CONDITION_INTERNAL_H */

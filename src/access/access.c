@@ -41,6 +41,8 @@
 #include <ghoti.io/defiant-core/subject.h>
 
 #include "access_internal.h"
+#include "../condition/condition_internal.h"
+#include "../entity/entity_internal.h"
 
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/cutil/mutex.h>
@@ -217,6 +219,18 @@ static GDEFCORE_Result read_lang(GDEFCORE_Catalog * catalog, const char * id,
     return GDEFCORE_OK;
   }
   return rc;
+}
+
+/* The published values a list filters and sorts by: in @p lang where the
+ * record has one, else in its source. None, and no failure, for a record that
+ * cannot be read. */
+static GDEFCORE_Result read_resolved(GDEFCORE_Catalog * catalog,
+    const char * id, const char * lang, size_t lang_len, const char * field,
+    char *** out_texts, size_t ** out_lens, size_t * out_count) {
+  GDEFCORE_Result rc = gdefcore_ent_values_resolved(catalog,
+      GDEFCORE_VIEW_PUBLISHED, id, GDEFCORE_PUBLIC_ID_LEN, lang, lang_len,
+      field, strlen(field), out_texts, out_lens, out_count);
+  return rc == GDEFCORE_ERR_INVALID ? GDEFCORE_OK : rc;
 }
 
 static GDEFCORE_Result read_values(GDEFCORE_Catalog * catalog, const char * id,
@@ -1658,11 +1672,6 @@ typedef struct Governed {
 typedef struct Eval {
   GDEFCORE_Catalog * catalog;
   GDEFCORE_Request * request;
-  /* The language a grant's condition reads fields in: always "en", whoever
-   * asks and whatever language the answer is wanted in, so that access never
-   * depends on the request language. */
-  const char * lang;
-  size_t lang_len;
   /* The language the caller asked in: what a list's own filter, sort and
    * written condition read. Never used to decide a grant. */
   const char * list_lang;
@@ -1688,10 +1697,8 @@ static void eval_init(Eval * ev, GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * lang, size_t lang_len) {
   ev->catalog = catalog;
   ev->request = request;
-  ev->lang = kLang;
-  ev->lang_len = strlen(kLang);
-  ev->list_lang = lang == NULL ? kLang : lang;
-  ev->list_lang_len = lang == NULL ? strlen(kLang) : lang_len;
+  ev->list_lang = lang;
+  ev->list_lang_len = lang == NULL ? 0 : lang_len;
   ev->id = NULL;
   ev->nslots = 0;
   ev->failed = 0;
@@ -1927,8 +1934,10 @@ static int expr_holds(Eval * ev, const Grant * grant, const char * id,
   subject.entity_len = id_len;
   subject.type_name = grant->type_name;
   subject.type_name_len = grant->type_len;
-  subject.lang = ev->lang;
-  subject.lang_len = ev->lang_len;
+  /* A grant reads the record's source, whatever language is asked for, so
+   * that access never depends on it. */
+  subject.lang = NULL;
+  subject.lang_len = 0;
   r = gdefcore_condition_eval_with(ev->catalog, ev->request, slot->cond, &subject,
       ev->values, ev->nvalues, &failed);
   if (failed) {
@@ -4635,37 +4644,24 @@ static GDEFCORE_Result list_planned(Eval * ev, GDEFCORE_Catalog * catalog,
   GDEFSTOR_QuerySort sort_copy[2];
   size_t nsorts = 0;
   GDEFSTOR_Query sq;
+  GDEFSTOR_QueryLanguage list_language;
   char ** ids = NULL;
   size_t n = 0;
   uint64_t total = 0;
   GDEFCORE_Result rc;
   *out_done = 0;
-  /* The query binds one language. A grant's condition reads fields in "en"
-   * and the list's own filter, sort and condition in the list's language, so
-   * when the two differ and a condition grant could apply, only the entity by
-   * entity path can say. */
-  if (!same(ev->lang, ev->lang_len, ev->list_lang, ev->list_lang_len)) {
-    size_t g;
-    for (g = 0; g < ngrants; g++) {
-      if (grants[g].condition == kCondExpr) {
-        return GDEFCORE_OK;
-      }
-    }
-    for (g = 0; g < ev->nceiling; g++) {
-      if (ev->ceiling[g].condition == kCondExpr) {
-        return GDEFCORE_OK;
-      }
-    }
-  }
   rc = gdefcore_plan_create(catalog, q->type_name, q->type_name_len,
-      ev->list_lang, ev->list_lang_len, principal, principal_len, gdefcore_request_time(request),
-      &plan);
+      principal, principal_len, gdefcore_request_time(request), &plan);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
   parts[nparts++] = gdefcore_plan_published(plan);
+  /* A grant's conditions read the source; the list's own filter, sort and
+   * condition read in the list's language. */
+  gdefcore_plan_read_source(plan, 1);
   parts[nparts++] = access_node(ev, plan, grants, ngrants, q->type_name,
       q->type_name_len);
+  gdefcore_plan_read_source(plan, 0);
   if (q->filter_text != NULL && q->filter_field != NULL &&
       q->filter_field_len > 0) {
     parts[nparts++] = gdefcore_plan_field_is(plan, q->filter_field,
@@ -4734,8 +4730,12 @@ static GDEFCORE_Result list_planned(Eval * ev, GDEFCORE_Catalog * catalog,
   sq.sorts = nsorts > 0 ? sort_copy : NULL;
   sq.sort_count = nsorts;
   /* The port ends in creation order, as gdefcore_entity_ids() lists. */
-  sq.language = ev->list_lang;
-  sq.language_len = ev->list_lang_len;
+  list_language.tag = ev->list_lang;
+  list_language.len = ev->list_lang_len;
+  if (ev->list_lang_len > 0) {
+    sq.languages = &list_language;
+    sq.language_count = 1;
+  }
   sq.offset = spec->count_only ? 0 : q->offset;
   sq.limit = spec->count_only ? 1 : spec->limit;
   rc = gdefcore_entity_query_current(catalog, q->type_name, q->type_name_len,
@@ -4860,7 +4860,7 @@ static GDEFCORE_Result list_memory(Eval * ev, GDEFCORE_Catalog * catalog,
       }
       memcpy(field_name, local->filter_field, local->filter_field_len);
       field_name[local->filter_field_len] = '\0';
-      rc = read_lang(catalog, ids[i], ev->list_lang, ev->list_lang_len, field_name,
+      rc = read_resolved(catalog, ids[i], ev->list_lang, ev->list_lang_len, field_name,
           &texts, &lens, &n);
       if (rc != GDEFCORE_OK) {
         gdefcore_values_free(catalog, texts, lens, n);
@@ -4925,7 +4925,7 @@ static GDEFCORE_Result list_memory(Eval * ev, GDEFCORE_Catalog * catalog,
         }
         memcpy(field_name, sort_fields[k], sort_lens[k]);
         field_name[sort_lens[k]] = '\0';
-        rc = read_lang(catalog, ids[i], ev->list_lang, ev->list_lang_len, field_name,
+        rc = read_resolved(catalog, ids[i], ev->list_lang, ev->list_lang_len, field_name,
             &texts, &lens, &n);
         if (rc != GDEFCORE_OK) {
           gdefcore_values_free(catalog, texts, lens, n);

@@ -135,7 +135,9 @@ typedef struct GDEFCORE_Condition_Subject {
   size_t entity_len;         ///< Length of @ref entity.
   const char * type_name;    ///< Type of the hypothetical entity, or NULL.
   size_t type_name_len;      ///< Length of @ref type_name.
-  const char * lang;         ///< Language of field values. NULL means `en`.
+  /** Language of field values: its own where the record has one, else the
+   * record's source's. NULL reads the source. */
+  const char * lang;
   size_t lang_len;           ///< Length of @ref lang.
 } GDEFCORE_Condition_Subject;
 

@@ -641,7 +641,7 @@ std::set<std::string> Compiled(Site & site, GDEFCORE_Condition * cond,
   std::set<std::string> out;
   GDEFCORE_Plan * plan = NULL;
   EXPECT_EQ(GDEFCORE_OK,
-      gdefcore_plan_create(site.catalog, type, strlen(type), lang, strlen(lang),
+      gdefcore_plan_create(site.catalog, type, strlen(type),
           principal.empty() ? NULL : principal.data(), principal.size(), now,
           &plan));
   const GDEFSTOR_QueryNode * node = gdefcore_plan_condition(plan, cond);
@@ -654,10 +654,12 @@ std::set<std::string> Compiled(Site & site, GDEFCORE_Condition * cond,
     memset(&q, 0, sizeof q);
     q.size = sizeof q;
     q.where = node;
-    /* The plan reads fields in its language only when the query binds it
-     * (the port's query binds one language, story S6a2). */
-    q.language = lang;
-    q.language_len = strlen(lang);
+    /* The plan reads fields in the fallback order of the query it is in. */
+    GDEFSTOR_QueryLanguage language = {lang, strlen(lang)};
+    if (language.len > 0) {
+      q.languages = &language;
+      q.language_count = 1;
+    }
     EXPECT_EQ(GDEFCORE_OK,
         gdefcore_entity_query_current(site.catalog, type, strlen(type), &q, &ids,
             &n, NULL));
@@ -718,7 +720,9 @@ TEST(ListPlan, ConditionsAgreeWithTheEvaluator) {
       /* Anonymous, a person, and a clock either side of the embargoes. */
       const std::string who = rng.chance(20) ? "" : w.people[rng.below(w.people.size())];
       const int64_t now = rng.chance(50) ? 5000 : 6001;
-      const char * lang = rng.chance(75) ? "en" : "fr";
+      /* "" reads each record's source; no record has a "de" tree. */
+      static const char * const langs[] = {"en", "en", "en", "fr", "de", ""};
+      const char * lang = langs[rng.below(6)];
       GDEFCORE_Request * req = site.Req(who, now);
       bool unsupported = false;
       bool plan_failed = false;
@@ -828,12 +832,12 @@ TEST(ListPlan, APersonalFieldIsNeverComparedAndNeverGrants) {
     /* And not as a filter or a sort of the list, nor in its own condition. */
     GDEFCORE_Plan * plan = NULL;
     ASSERT_EQ(GDEFCORE_OK, gdefcore_plan_create(site.catalog, kVault,
-                               strlen(kVault), "en", 2, NULL, 0, 0, &plan));
+                               strlen(kVault), NULL, 0, 0, &plan));
     EXPECT_TRUE(gdefcore_plan_field_is(plan, "ssn", 3, "x", 1) == NULL);
     EXPECT_TRUE(gdefcore_plan_unsupported(plan));
     gdefcore_plan_free(plan);
     ASSERT_EQ(GDEFCORE_OK, gdefcore_plan_create(site.catalog, kVault,
-                               strlen(kVault), "en", 2, NULL, 0, 0, &plan));
+                               strlen(kVault), NULL, 0, 0, &plan));
     EXPECT_TRUE(gdefcore_plan_sort_field(plan, "ssn", 3, 0) == NULL);
     gdefcore_plan_free(plan);
     site.Role("r");
@@ -883,7 +887,6 @@ std::string ReaderOf(Site & site, const std::string & role,
 
 TEST(ListPlan, ListsAgreeWithTheEvaluatedList) {
   size_t compared = 0;
-  size_t en_compared = 0;
   size_t planned = 0;
   size_t nonempty = 0;
   size_t paged = 0;
@@ -912,7 +915,8 @@ TEST(ListPlan, ListsAgreeWithTheEvaluatedList) {
     for (int round = 0; round < 360; round++) {
       const Who & who = whos[rng.below(whos.size())];
       Q q;
-      q.lang = rng.chance(75) ? "en" : "fr";
+      static const char * const langs[] = {"en", "en", "en", "fr", "de", ""};
+      q.lang = langs[rng.below(6)];
       static const char * sortable[] = {"title", "group", "rank", "embargo", "tags"};
       if (rng.chance(40)) {
         q.filter_field = sortable[rng.below(5)];
@@ -952,17 +956,7 @@ TEST(ListPlan, ListsAgreeWithTheEvaluatedList) {
       if (want.rc == GDEFCORE_OK) {
         EXPECT_EQ("evaluated", want.how);
       }
-      /* A list in another language than "en" is answered by the store only
-       * when no grant has a condition: a grant reads fields in "en" and the
-       * query binds one language, so it is decided entity by entity. The
-       * promise to answer almost every list by the store is made of the "en"
-       * ones. */
-      if (q.lang == "en") {
-        en_compared += 1;
-        if (got.how == "planned") {
-          planned += 1;
-        }
-      }
+      planned += got.how == "planned" ? 1 : 0;
       compared += 1;
       nonempty += want.ids.empty() ? 0 : 1;
       paged += (q.offset > 0 || q.limit > 0) && !want.ids.empty() ? 1 : 0;
@@ -974,8 +968,7 @@ TEST(ListPlan, ListsAgreeWithTheEvaluatedList) {
   EXPECT_EQ(360u * Backends().size(), compared);
   /* Almost every list is answered by the store: the sweep is of the compiled
    * list and not of the fallback agreeing with itself. */
-  EXPECT_GE(planned, en_compared * 9 / 10);
-  EXPECT_GE(en_compared, compared / 2);
+  EXPECT_GE(planned, compared * 9 / 10);
   EXPECT_GE(nonempty, 100u * Backends().size());
   EXPECT_GE(paged, 50u * Backends().size());
 }
@@ -1506,7 +1499,7 @@ TEST(ListPlan, TheQueryIsOfThePortsCurrentTables) {
     site.Make(kBlog, "", V({{"title", "U"}, {"rank", "4"}}));
     GDEFCORE_Plan * plan = NULL;
     ASSERT_EQ(GDEFCORE_OK, gdefcore_plan_create(site.catalog, kBlog, strlen(kBlog),
-                               "en", 2, alice.data(), alice.size(), 0, &plan));
+                               alice.data(), alice.size(), 0, &plan));
     const GDEFSTOR_QueryNode * kids[2] = {gdefcore_plan_published(plan),
         gdefcore_plan_creator_is_principal(plan)};
     const GDEFSTOR_QueryNode * where = gdefcore_plan_and(plan, kids, 2);
@@ -1515,8 +1508,6 @@ TEST(ListPlan, TheQueryIsOfThePortsCurrentTables) {
     memset(&q, 0, sizeof q);
     q.size = sizeof q;
     q.where = where;
-    q.language = "en";
-    q.language_len = 2;
     GDEFSTOR_QueryResult * r = NULL;
     ASSERT_EQ(GDEFSTOR_OK, gdefstor_entity_query(site.store, "t", 1, kBlog,
                                strlen(kBlog), &q, &r));
@@ -1533,8 +1524,6 @@ TEST(ListPlan, TheQueryIsOfThePortsCurrentTables) {
     q.size = sizeof q;
     q.sorts = sort;
     q.sort_count = 1;
-    q.language = "en";
-    q.language_len = 2;
     char ** ids = NULL;
     size_t n = 0;
     ASSERT_EQ(GDEFCORE_OK,
@@ -1622,14 +1611,15 @@ TEST(ListPlan, ADraftIsNeverInAList) {
 }
 
 /*
- * A grant's condition reads fields in "en", whatever language the list or the
- * read is asked in, so that who may see an entity never depends on the language
- * of the request. Here the entity's `group` is "open" in English for one note
- * and in French for the other; the grant admits "open". A French list, an English
- * list, the evaluated list and the direct decision must all agree on the English
- * one. Planned or evaluated, the answer is the same set.
+ * A grant's condition reads fields in each record's source, whatever language
+ * the list or the read is asked in, so that who may see an entity never depends
+ * on the language of the request. Two notes are written in English and two in
+ * French, and of each pair one is "open" in its source and the other only in
+ * its translation; the grant admits "open". The compiled list, the evaluated
+ * list and the direct decision, in either language, admit the two that are
+ * open in their source.
  */
-TEST(ListPlan, AGrantReadsFieldsInEnglishWhateverTheListsLanguage) {
+TEST(ListPlan, AGrantReadsTheSourceWhateverTheListsLanguage) {
   for (int backend : Backends()) {
     Site site(backend);
     site.Role("seer");
@@ -1641,24 +1631,32 @@ TEST(ListPlan, AGrantReadsFieldsInEnglishWhateverTheListsLanguage) {
     site.Save(a, "", V({{"title", "a-fr"}, {"group", "closed"}}), 0, "fr");
     std::string b = site.Make(kBlog, "", V({{"title", "b"}, {"group", "closed"}}));
     site.Save(b, "", V({{"title", "b-fr"}, {"group", "open"}}), 0, "fr");
+    std::string c = site.Make(kBlog, "",
+        V({{"title", "c-fr"}, {"group", "open"}}), 0, "fr");
+    site.Save(c, "", V({{"title", "c"}, {"group", "closed"}}), 0, "en");
+    std::string d = site.Make(kBlog, "",
+        V({{"title", "d-fr"}, {"group", "closed"}}), 0, "fr");
+    site.Save(d, "", V({{"title", "d"}, {"group", "open"}}), 0, "en");
     GDEFCORE_Request * r = site.Req(p);
-    for (const char * lang : {"en", "fr"}) {
+    for (const char * lang : {"en", "fr", "de", ""}) {
       for (int flags : {0, (int)GDEFCORE_ACCESS_LIST_EVALUATE}) {
         Q q;
         q.lang = lang;
         q.flags = flags;
         Listed l = List(site, site.Req(p), q);
         ASSERT_EQ(GDEFCORE_OK, l.rc);
-        EXPECT_EQ(std::vector<std::string>({a}), l.ids)
+        EXPECT_EQ(std::vector<std::string>({a, c}), l.ids)
             << "backend " << backend << " lang " << lang << " flags " << flags;
-        EXPECT_EQ(1u, l.total);
+        EXPECT_EQ(2u, l.total);
+        EXPECT_EQ(flags == 0 ? "planned" : "evaluated", l.how);
         /* Counted the same. */
         uint64_t total = 99;
         GDEFCORE_Access_List al = ToQuery(q);
         ASSERT_EQ(GDEFCORE_OK, gdefcore_access_count(site.catalog, site.Req(p), &al, &total));
-        EXPECT_EQ(1u, total) << "lang " << lang << " flags " << flags;
+        EXPECT_EQ(2u, total) << "lang " << lang << " flags " << flags;
         /* The list's own filter reads in the list's language: the title is
-         * the French one in a French list. */
+         * the French one in a French list, and the source's in one of a
+         * language the record lacks. */
         Q f = q;
         f.filter_field = "title";
         f.filter_text = std::string("a") + (std::string(lang) == "fr" ? "-fr" : "");
@@ -1666,17 +1664,16 @@ TEST(ListPlan, AGrantReadsFieldsInEnglishWhateverTheListsLanguage) {
         ASSERT_EQ(GDEFCORE_OK, lf.rc);
         EXPECT_EQ(std::vector<std::string>({a}), lf.ids) << "lang " << lang;
         /* So does the list's own written condition. */
-        Q c = q;
-        c.condition = std::string("(= field.title \"a") +
+        Q w = q;
+        w.condition = std::string("(= field.title \"a") +
             (std::string(lang) == "fr" ? "-fr" : "") + "\")";
-        Listed lc = List(site, site.Req(p), c);
+        Listed lc = List(site, site.Req(p), w);
         ASSERT_EQ(GDEFCORE_OK, lc.rc);
         EXPECT_EQ(std::vector<std::string>({a}), lc.ids)
             << "lang " << lang << " flags " << flags;
       }
     }
-    /* With no conditional grant in the way a list in French is answered by
-     * the store, and its filter, sort and condition read in French there. */
+    /* A list in French filters and reads its condition in French. */
     {
       site.Role("all");
       ASSERT_EQ(GDEFCORE_OK, site.Declare("Read any", "read", GDEFCORE_ACCESS_ANY, ""));
@@ -1700,11 +1697,12 @@ TEST(ListPlan, AGrantReadsFieldsInEnglishWhateverTheListsLanguage) {
       EXPECT_EQ("planned", l.how);
     }
     /* A direct decision and a direct read answer as the lists do. */
-    for (const std::string & id : {a, b}) {
+    for (const std::string & id : {a, b, c, d}) {
+      const bool open = id == a || id == c;
       int allowed = -1;
       ASSERT_EQ(GDEFCORE_OK, gdefcore_access_can(site.catalog, r, "read", 4, kBlog,
           strlen(kBlog), id.c_str(), &allowed));
-      EXPECT_EQ(id == a ? 1 : 0, allowed) << "backend " << backend;
+      EXPECT_EQ(open ? 1 : 0, allowed) << "backend " << backend;
       for (const char * lang : {"en", "fr"}) {
         char ** texts = NULL;
         size_t * lens = NULL;
@@ -1716,7 +1714,8 @@ TEST(ListPlan, AGrantReadsFieldsInEnglishWhateverTheListsLanguage) {
         if (rc == GDEFCORE_OK) {
           gdefcore_values_free(site.catalog, texts, lens, n);
         }
-        EXPECT_EQ(id == a, saw) << "backend " << backend << " lang " << lang;
+        /* The direct read is exact: it has a title to see either way. */
+        EXPECT_EQ(open, saw) << "backend " << backend << " lang " << lang;
       }
     }
   }

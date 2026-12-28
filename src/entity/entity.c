@@ -3935,6 +3935,66 @@ static GDEFCORE_Result values_from(GDEFCORE_Catalog * cat, const char * type,
   return rc;
 }
 
+GDEFCORE_Result gdefcore_ent_values_resolved(GDEFCORE_Catalog * catalog,
+    int view, const char * id, size_t id_len, const char * lang,
+    size_t lang_len, const char * field, size_t field_len, char *** out_texts,
+    size_t ** out_lens, size_t * out_count) {
+  char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
+  GDEFCORE_EntLook look;
+  GDEFCORE_Doc doc;
+  GDEFCORE_Doc composed;
+  GDEFCORE_Decl * decls = NULL;
+  size_t ndecls = 0;
+  GDEFSTOR_QueryLanguage chain;
+  size_t nchain = lang == NULL || lang_len == 0 ? 0 : 1;
+  size_t i;
+  int sourced = 0;
+  GDEFCORE_Result rc;
+  *out_texts = NULL;
+  *out_lens = NULL;
+  *out_count = 0;
+  if (gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  rc = view_doc(catalog, canon, view, &look, &doc);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  chain.tag = lang;
+  chain.len = lang_len;
+  for (i = 0; i < doc.nlangs; i++) {
+    sourced |= span_eq(doc.langs[i].lang.p, doc.langs[i].lang.n, doc.source.p,
+        doc.source.n);
+  }
+  if (!sourced || builtin_name(look.type, look.type_len)) {
+    /* No source tree to fall back to, or a type whose values are all in one
+     * language: the tag asked for, else the source. */
+    const char * at = nchain > 0 && !sourced ? lang : doc.source.p;
+    size_t at_len = nchain > 0 && !sourced ? lang_len : doc.source.n;
+    rc = values_of(catalog,
+        doc_field(&doc, at, at_len, field, field_len), out_texts, out_lens,
+        out_count);
+    doc_free(catalog->alloc, &doc);
+    return rc;
+  }
+  rc = load_type(catalog, look.type, look.type_len, NULL, &decls, &ndecls,
+      NULL, NULL, NULL);
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_ent_compose_chain(catalog->alloc, decls, ndecls, &doc,
+        &chain, nchain, &composed);
+    if (rc == GDEFCORE_OK) {
+      rc = values_of(catalog,
+          doc_field(&composed, composed.langs[0].lang.p,
+              composed.langs[0].lang.n, field, field_len),
+          out_texts, out_lens, out_count);
+      doc_free(catalog->alloc, &composed);
+    }
+    decls_free(catalog->alloc, decls, ndecls);
+  }
+  doc_free(catalog->alloc, &doc);
+  return rc;
+}
+
 void gdefcore_values_free(GDEFCORE_Catalog * catalog, char ** texts,
     size_t * lens, size_t count) {
   size_t i;
@@ -7536,10 +7596,6 @@ GDEFCORE_Result gdefcore_entity_query_current(GDEFCORE_Catalog * catalog,
   both.child_count = nkids;
   q = *query;
   q.where = &both;
-  if (q.language == NULL) {
-    q.language = "en";
-    q.language_len = 2;
-  }
   src = gdefstor_entity_query(catalog->store, (const char *)catalog->tenant,
       catalog->tenant_len, type_name, type_name_len, &q, &result);
   if (src != GDEFSTOR_OK) {

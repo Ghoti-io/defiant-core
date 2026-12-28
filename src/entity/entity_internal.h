@@ -35,6 +35,7 @@
 #include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/module.h>
+#include <ghoti.io/defiant-storage/query.h>
 #include <ghoti.io/defiant-storage/model.h>
 
 #include <ghoti.io/cutil/atomic.h>
@@ -430,6 +431,27 @@ GDEFCORE_Result gdefcore_ent_lang_empty(const GDEFCORE_Allocator * alloc,
 GDEFCORE_Result gdefcore_ent_compose(const GDEFCORE_Allocator * alloc,
     const GDEFCORE_Decl * decls, size_t ndecls, const GDEFCORE_Doc * doc,
     const char * lang, size_t lang_len, GDEFCORE_Doc * out);
+
+/*
+ * @p doc resolved by a fallback order, into @p out, a doc of one language
+ * named by the order's first tag (the source when it is empty): each value
+ * from the first language of @p chain that has it, the source's after them,
+ * and no language after the source. A per-language list is taken whole from
+ * the first that has one. ERR_INVALID for a doc with no source tree.
+ */
+GDEFCORE_Result gdefcore_ent_compose_chain(const GDEFCORE_Allocator * alloc,
+    const GDEFCORE_Decl * decls, size_t ndecls, const GDEFCORE_Doc * doc,
+    const GDEFSTOR_QueryLanguage * chain, size_t nchain, GDEFCORE_Doc * out);
+
+/*
+ * The values of @p field of a stored entity, resolved: language @p lang where
+ * it has a value and the source's where it has none, or with @p lang NULL or
+ * empty the source's. As gdefcore_entity_values() otherwise.
+ */
+GDEFCORE_Result gdefcore_ent_values_resolved(GDEFCORE_Catalog * catalog,
+    int view, const char * id, size_t id_len, const char * lang,
+    size_t lang_len, const char * field, size_t field_len, char *** out_texts,
+    size_t ** out_lens, size_t * out_count);
 
 /*
  * Whether @p in, staged in a language that is not the source, changes nothing

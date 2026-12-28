@@ -1951,6 +1951,7 @@ GDEFCORE_Result gdefcore_subject_find(GDEFCORE_Subjects * subjects,
   GDEFSTOR_QueryText text;
   GDEFSTOR_QueryNode node;
   GDEFSTOR_Query q;
+  GDEFSTOR_QueryLanguage language;
   GDEFCORE_Result rc;
   if (out_ids == NULL || out_count == NULL || catalog == NULL || lang == NULL ||
       lang_len == 0) {
@@ -1975,8 +1976,14 @@ GDEFCORE_Result gdefcore_subject_find(GDEFCORE_Subjects * subjects,
   memset(&q, 0, sizeof q);
   q.size = sizeof q;
   q.where = &node;
-  q.language = lang;
-  q.language_len = lang_len;
+  /* The value matched is the one shown in that language: its own, else the
+   * record's source's. */
+  language.tag = lang;
+  language.len = lang_len;
+  if (lang_len > 0) {
+    q.languages = &language;
+    q.language_count = 1;
+  }
   rc = gdefcore_entity_query_current(catalog, type, type_len, &q, out_ids,
       out_count, NULL);
   wipe(mac, sizeof mac);

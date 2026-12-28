@@ -74,8 +74,7 @@ struct GDEFCORE_Plan {
   const GDEFCORE_Allocator * alloc;
   char type[160];
   size_t type_len;
-  char lang[80];
-  size_t lang_len;
+  int read_source; /* field operands built now read each record's source */
   char principal[GDEFCORE_PUBLIC_ID_LEN + 1];
   size_t principal_len;
   int has_principal;
@@ -134,15 +133,14 @@ static char * plan_str(GDEFCORE_Plan * p, const char * s, size_t n) {
 }
 
 GDEFCORE_Result gdefcore_plan_create(GDEFCORE_Catalog * catalog,
-    const char * type_name, size_t type_name_len, const char * lang,
-    size_t lang_len, const char * principal, size_t principal_len, int64_t now,
+    const char * type_name, size_t type_name_len, const char * principal,
+    size_t principal_len, int64_t now,
     GDEFCORE_Plan ** out_plan) {
   GDEFCORE_Plan * p;
   GDEFCORE_Limits limits;
   const GDEFCORE_Allocator * alloc = gdefcore_allocator_default();
   if (catalog == NULL || type_name == NULL || type_name_len == 0 ||
-      type_name_len >= sizeof p->type || lang == NULL || lang_len == 0 ||
-      lang_len >= sizeof p->lang || out_plan == NULL ||
+      type_name_len >= sizeof p->type || out_plan == NULL ||
       principal_len > GDEFCORE_PUBLIC_ID_LEN ||
       (principal == NULL && principal_len != 0)) {
     return GDEFCORE_ERR_INVALID;
@@ -155,8 +153,6 @@ GDEFCORE_Result gdefcore_plan_create(GDEFCORE_Catalog * catalog,
   p->alloc = alloc;
   memcpy(p->type, type_name, type_name_len);
   p->type_len = type_name_len;
-  memcpy(p->lang, lang, lang_len);
-  p->lang_len = lang_len;
   if (principal != NULL && principal_len > 0) {
     memcpy(p->principal, principal, principal_len);
     p->principal_len = principal_len;
@@ -181,6 +177,10 @@ void gdefcore_plan_free(GDEFCORE_Plan * plan) {
     c = next;
   }
   gcu_allocator_free(plan->alloc, plan);
+}
+
+void gdefcore_plan_read_source(GDEFCORE_Plan * plan, int source) {
+  plan->read_source = source;
 }
 
 int gdefcore_plan_unsupported(const GDEFCORE_Plan * plan) {
@@ -474,6 +474,7 @@ static int field_operand(GDEFCORE_Plan * p, const char * name, size_t name_len,
   out->kind = GDEFSTOR_QUERY_FIELD;
   out->field = key;
   out->field_len = name_len;
+  out->flags = p->read_source ? GDEFSTOR_QUERY_SOURCE : 0;
   return 0;
 }
 
@@ -983,7 +984,8 @@ static GDEFSTOR_QueryOperand row_field(const char * name, int flags) {
   o.kind = GDEFSTOR_QUERY_FIELD;
   o.field = name;
   o.field_len = strlen(name);
-  o.flags = flags;
+  /* A relation's columns are read in the source. */
+  o.flags = flags | GDEFSTOR_QUERY_SOURCE;
   return o;
 }
 
@@ -1030,7 +1032,7 @@ static const GDEFSTOR_QueryNode * column_is(GDEFCORE_Plan * p, size_t i,
 /*
  * (related "name" (operand ...)): there is a row of the relation whose columns
  * are among the operand's texts, as an EXISTS over the relation's rows (read
- * in their own language), with the entity being decided as the outer row. A
+ * in their source), with the entity being decided as the outer row. A
  * relation that no enabled module declares with this many columns, or an
  * operand that cannot be read, is a failure, as it is for the evaluator.
  */
@@ -1109,8 +1111,6 @@ static VX compile_related(GDEFCORE_Plan * p, const GDEFCORE_Condition * c,
   }
   exists->exists_type = GDEFCORE_RELATION_ROW_TYPE;
   exists->exists_type_len = strlen(GDEFCORE_RELATION_ROW_TYPE);
-  exists->exists_language = GDEFCORE_RELATION_LANG;
-  exists->exists_language_len = strlen(GDEFCORE_RELATION_LANG);
   return plain(exists);
 }
 

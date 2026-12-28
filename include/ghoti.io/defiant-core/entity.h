@@ -1157,8 +1157,9 @@ GDEFCORE_API void gdefcore_catalog_limits(const GDEFCORE_Catalog * catalog,
  * puts that principal's access filter into the query's tree
  * (gdefcore_access_list() does, through plan.h). Rows are the entities whose
  * newest revision exists and that are not deleted, whether or not they are
- * published; a tree that reads META PUBLISHED decides that. The query binds
- * one language (GDEFSTOR_Query::language; NULL reads `en`). The order ends
+ * published; a tree that reads META PUBLISHED decides that. The query reads
+ * in its fallback order (GDEFSTOR_Query::languages; none reads each record's
+ * source). The order ends
  * in creation order, which is the order of gdefcore_entity_ids(). Free
  * @p out_ids with gdefcore_ids_free().
  *

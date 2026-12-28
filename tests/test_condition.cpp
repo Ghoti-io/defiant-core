@@ -1193,9 +1193,9 @@ TEST(Cond, ReadsTheLanguageOfTheCall) {
   EXPECT_EQ((Answer{1, 0}), Eval(env, "(= field.group \"en-g\")", e, NULL, "en"));
   EXPECT_EQ((Answer{1, 0}), Eval(env, "(= field.group \"fr-g\")", e, NULL, "fr"));
   EXPECT_EQ((Answer{0, 0}), Eval(env, "(= field.group \"en-g\")", e, NULL, "fr"));
-  /* A language the entity has nothing in reads as absent. */
-  EXPECT_EQ((Answer{0, 0}), Eval(env, "(= field.group \"en-g\")", e, NULL, "de"));
-  EXPECT_EQ((Answer{1, 0}), Eval(env, "(= field.group \"\")", e, NULL, "de"));
+  /* A language the entity has nothing in reads the source. */
+  EXPECT_EQ((Answer{1, 0}), Eval(env, "(= field.group \"en-g\")", e, NULL, "de"));
+  EXPECT_EQ((Answer{0, 0}), Eval(env, "(= field.group \"\")", e, NULL, "de"));
 }
 
 TEST(Cond, HiddenEqualsMissing) {

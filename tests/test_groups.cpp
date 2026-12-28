@@ -615,8 +615,6 @@ class Site {
     memset(&q, 0, sizeof q);
     q.size = sizeof q;
     q.where = &eq;
-    q.language = "en";
-    q.language_len = 2;
     EXPECT_EQ(GDEFCORE_OK, gdefcore_entity_query_current(catalog, kPo,
         strlen(kPo), &q, &ids, &count, NULL));
     for (size_t i = 0; i < count; i++) {
