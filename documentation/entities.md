@@ -200,7 +200,8 @@ version the entity has since left is a conflict, whatever the epoch says.
 | `entity/<id>/target` | the decimal sequence a `revert` copies |
 | `entity/<id>/lang/<lang>/<field>/<index>` | one field value |
 | `entity/<id>/item/<lang>/<field>/<index>` | the decimal item id of that value, for a translatable or per-language list |
-| `entity/<id>/empty/<lang>/<field>` | no bytes: that per-language list is empty |
+| `entity/<id>/empty/<lang>/<field>` | no bytes: that list is empty |
+| `entity/<id>/clear/<lang>/<field>` | no bytes: the language had that field and no longer has it |
 | `entity/<id>/source` | the source language of a new record that has more than one |
 | `entity/<id>/subject/<lang>/<field>/<index>` | the canonical public id of the subject of that value, for a personal field (story S6c; an addition to `/1`) |
 | `type/<machine>/kind` | `content` or `config`, then ` subjects` for a type whose entities are subjects (story S7) |

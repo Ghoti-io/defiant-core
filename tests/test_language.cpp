@@ -680,6 +680,103 @@ TEST_F(Language, ASharedGroupWithPerLanguagePartsReadsAsOne) {
   gdefcore_tree_free(t);
 }
 
+/* What a tree or a flat save leaves out or empties is gone after a patch
+ * too: a single field, a list, a group. */
+TEST_F(Language, APatchKeepsWhatWasCleared) {
+  const char * const kRows = "site.rows";
+  GDEFCORE_Field line[1] = {Field("sku", 0, 0, 0)};
+  GDEFCORE_Field fields[7] = {Field("title", 0, 1, 0), Field("code", 0, 0, 0),
+      Field("nums", 1, 0, 0), Field("words", 1, 0, 1),
+      Field("tags", 1, 1, 0), Field("lines", 1, 0, 0),
+      Field("blocks", 1, 0, 1)};
+  for (int i : {5, 6}) {
+    fields[i].type = GDEFSTOR_FIELD_GROUP;
+    fields[i].children = line;
+    fields[i].child_count = 1;
+  }
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog_, kRows, strlen(kRows),
+      GDEFCORE_TYPE_CONTENT, fields, 7));
+  auto fill = [&]() {
+    char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_create(catalog_, kRows, strlen(kRows), id, NULL));
+    id_ = id;
+    GDEFCORE_Tree * t = NULL;
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_tree_create(catalog_, &t));
+    size_t at = 0;
+    for (const char * f : {"title", "code"}) {
+      EXPECT_EQ(GDEFCORE_OK, gdefcore_tree_set(t, 0, f, strlen(f), "x", 1));
+    }
+    for (const char * f : {"nums", "words", "tags", "lines", "blocks"}) {
+      EXPECT_EQ(GDEFCORE_OK,
+          gdefcore_tree_add(t, 0, f, strlen(f), 0, &at));
+      const bool group = f[0] == 'l' || f[0] == 'b';
+      EXPECT_EQ(GDEFCORE_OK, gdefcore_tree_set(t, at, group ? "sku" : NULL,
+          group ? 3 : 0, "x", 1));
+    }
+    EXPECT_EQ(GDEFCORE_OK, SaveTree("en", t));
+    gdefcore_tree_free(t);
+  };
+  auto gone = [&](const char * lang) {
+    GDEFCORE_Tree * t = Read(lang);
+    ASSERT_NE(nullptr, t);
+    for (const char * f : {"code", "nums", "words", "tags", "lines",
+             "blocks"}) {
+      const char * text = NULL;
+      size_t len = 0;
+      (void)gdefcore_tree_get(t, 0, f, strlen(f), &text, &len);
+      EXPECT_EQ(nullptr, text) << f;
+      EXPECT_EQ(0u, gdefcore_tree_child_count(t, 0, f, strlen(f))) << f;
+    }
+    EXPECT_EQ(0, gdefcore_tree_has_list(t, 0, "words", 5));
+    EXPECT_EQ(0, gdefcore_tree_has_list(t, 0, "blocks", 6));
+    gdefcore_tree_free(t);
+  };
+
+  /* A tree that leaves everything out. */
+  fill();
+  ASSERT_EQ(GDEFCORE_OK,
+      ThroughPatch(catalog_, [&](GDEFCORE_Changeset * cs) {
+        GDEFCORE_Tree * t = NULL;
+        GDEFCORE_Result rc = gdefcore_tree_create(catalog_, &t);
+        if (rc == GDEFCORE_OK) {
+          rc = gdefcore_tree_save(cs, id_.data(), id_.size(), "en", 2, t);
+        }
+        gdefcore_tree_free(t);
+        return rc;
+      }));
+  gone("en");
+  EXPECT_EQ(Strings(), Values("en", "title"));
+
+  /* A flat save that empties a shared list. */
+  ASSERT_EQ(GDEFCORE_OK,
+      ThroughPatch(catalog_, [&](GDEFCORE_Changeset * cs) {
+        return Stage(cs, id_, "en", "nums", {"7"});
+      }));
+  ASSERT_EQ(Strings{"7"}, Values("en", "nums"));
+  ASSERT_EQ(GDEFCORE_OK,
+      ThroughPatch(catalog_, [&](GDEFCORE_Changeset * cs) {
+        return Stage(cs, id_, "en", "nums", {});
+      }));
+  EXPECT_EQ(Strings(), Values("en", "nums"));
+
+  /* A translation that leaves out what it had said. */
+  ASSERT_EQ(GDEFCORE_OK, Save("en", {{"title", {"Hi"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save("fr", {{"title", {"Salut"}}}));
+  ASSERT_EQ(GDEFCORE_OK,
+      ThroughPatch(catalog_, [&](GDEFCORE_Changeset * cs) {
+        GDEFCORE_Tree * t = NULL;
+        GDEFCORE_Result rc = gdefcore_tree_create(catalog_, &t);
+        if (rc == GDEFCORE_OK) {
+          rc = gdefcore_tree_save(cs, id_.data(), id_.size(), "fr", 2, t);
+        }
+        gdefcore_tree_free(t);
+        return rc;
+      }));
+  EXPECT_EQ(Strings(), Values("fr", "title"));
+  EXPECT_EQ(Strings{"Hi"}, Values("en", "title"));
+}
+
 } /* namespace */
 
 int main(int argc, char ** argv) {
