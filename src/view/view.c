@@ -1681,8 +1681,6 @@ GDEFCORE_Result gdefcore_view_run(GDEFCORE_Catalog * catalog, GDEFCORE_Request *
     q.size = sizeof q;
     q.type_name = def.type;
     q.type_name_len = def.type_len;
-    q.lang = kLang;
-    q.lang_len = 2;
     q.sort_field = def.sort_len > 0 ? def.sort : NULL;
     q.sort_field_len = def.sort_len;
     q.sort_descending = def.sort_descending;
@@ -1724,7 +1722,7 @@ GDEFCORE_Result gdefcore_view_run(GDEFCORE_Catalog * catalog, GDEFCORE_Request *
     size_t base = kept * r->cols;
     GDEFCORE_Tree * tree = NULL;
     GDEFCORE_Result rr = gdefcore_access_tree(catalog, request, ids[row], strlen(ids[row]),
-        kLang, 2, &tree);
+        NULL, 0, &tree);
     if (rr == GDEFCORE_ERR_INVALID) {
       /* An entity with no content to show answers as one with no values:
        * empty cells. The rows themselves came from the filtered list, so a

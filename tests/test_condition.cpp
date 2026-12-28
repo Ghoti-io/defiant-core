@@ -40,6 +40,8 @@
 
 #include <gtest/gtest.h>
 
+#include "declare_languages.h"
+
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1170,6 +1172,7 @@ TEST(Cond, AbsentFieldIsNotAWildcard) {
 
 TEST(Cond, ReadsTheLanguageOfTheCall) {
   Env env;
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(env.catalog, "en fr"));
   std::string e = env.Make(kBlog, "", V({{"title", "T"}, {"group", "en-g"}}));
   {
     GDEFCORE_Changeset * cs = NULL;
@@ -1484,7 +1487,7 @@ struct AEnv : Env {
     size_t * lens = (size_t *)0x1;
     size_t count = 99;
     GDEFCORE_Result rc = gdefcore_access_read(catalog, r, id.data(), id.size(),
-        "en", 2, field, strlen(field), &texts, &lens, &count, NULL);
+        "en", 2, field, strlen(field), &texts, &lens, &count, NULL, NULL);
     std::string out = gdefcore_result_string(rc);
     if (texts == (char **)0x1 && lens == (size_t *)0x1 && count == 99) {
       out += "|untouched";

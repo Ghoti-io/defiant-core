@@ -499,6 +499,21 @@ GDEFCORE_API GDEFCORE_Result gdefcore_request_attach(GDEFCORE_Request * request,
 GDEFCORE_API void * gdefcore_request_attached(const GDEFCORE_Request * request,
     const char * name);
 
+/**
+ * @brief The language this request's reads are shown in (language.h), put in
+ * its one spelling. NULL with a length of 0 unsets it, and a request with none
+ * reads in the site's default.
+ *
+ * ::GDEFCORE_ERR_INVALID, with the request unchanged, for a text that is not a
+ * language tag.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_request_set_language(
+    GDEFCORE_Request * request, const char * lang, size_t len);
+
+/** @brief The language set on @p request, NUL-terminated, or NULL. */
+GDEFCORE_API const char * gdefcore_request_language(
+    const GDEFCORE_Request * request, size_t * out_len);
+
 #ifdef __cplusplus
 }
 #endif

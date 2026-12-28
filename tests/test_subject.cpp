@@ -39,6 +39,8 @@
 
 #include <gtest/gtest.h>
 
+#include "declare_languages.h"
+
 #include "keystore_rig.h"
 
 #include <stdint.h>
@@ -1408,6 +1410,7 @@ TEST_F(Subject, AReindexReadsSharedSourceAndTranslatedValues) {
   char entity[GDEFCORE_PUBLIC_ID_LEN + 1];
   size_t rows = 0;
   Open();
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr"));
   GDEFCORE_Field fields[3];
   memset(fields, 0, sizeof fields);
   const char * names[3] = {"legal", "pen", kWho};
@@ -1520,6 +1523,7 @@ TEST_F(Subject, AFindMatchesTheValueShownInItsLanguage) {
   char translated[GDEFCORE_PUBLIC_ID_LEN + 1];
   char only[GDEFCORE_PUBLIC_ID_LEN + 1];
   Open();
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr"));
   DefinePerson();
   ASSERT_EQ(GDEFCORE_OK, gdefcore_subject_create(subjects_, a));
   MakeEntity(translated);

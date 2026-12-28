@@ -174,7 +174,7 @@ class Actions : public GrantsFixture {
     int status = 0;
     GDEFCORE_Result rc = gdefcore_access_revision_values(catalog_, req, id.data(),
         id.size(), seq, "en", 2, field, strlen(field), &status, &texts, &lens,
-        &count);
+        &count, NULL);
     std::string out;
     if (rc != GDEFCORE_OK) {
       return "<denied>";

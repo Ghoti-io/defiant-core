@@ -233,7 +233,12 @@ typedef struct GDEFCORE_Access_Matrix_Row {
  * size is ::GDEFCORE_ERR_INVALID. A member a list does not use is zero or
  * NULL (no offset, no limit, no second sort).
  *
- * Order is the sort keys, each the first value of its field in @ref lang
+ * Fields are filtered, sorted and tested by the value a read in @ref lang
+ * shows (language.h): a record missing that language by the one it falls back
+ * to. Grants, and the columns a relation reads, are decided on each record's
+ * source.
+ *
+ * Order is the sort keys, each the first value of its field as shown
  * (none before any value), compared as bytes, ascending unless asked for the
  * reverse, and then creation order. So a page is always a slice of one order.
  * Paging is @ref offset and @ref limit over that order; a @ref limit above
@@ -250,7 +255,7 @@ typedef struct GDEFCORE_Access_List {
   size_t size;                  ///< Must be `sizeof(GDEFCORE_Access_List)`.
   const char * type_name;       ///< Entity type. Required.
   size_t type_name_len;         ///< Length of @ref type_name.
-  const char * lang;            ///< Language of field values. Required.
+  const char * lang;            ///< Tag read in; NULL is the request's.
   size_t lang_len;              ///< Length of @ref lang.
   const char * filter_field;    ///< Field to match, or NULL.
   size_t filter_field_len;      ///< Length of @ref filter_field.
@@ -301,13 +306,18 @@ typedef struct GDEFCORE_Access_List {
  * gdefcore_values_free().
  *
  * @param seq A recorded revision sequence of the entity.
- * @param lang The language, e.g. `en`. Required.
+ * @param lang The language asked for, e.g. `en`; NULL, with a length of 0, is
+ * the request's. The revision is read resolved (language.h), over the
+ * translations it held.
+ * @param out_languages May be NULL. Else takes the language of each text,
+ * NUL-terminated, or NULL with no texts; free with
+ * gdefcore_values_free(catalog, languages, NULL, count).
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_access_revision_values(
     GDEFCORE_Catalog * catalog, GDEFCORE_Request * request, const char * id,
     size_t id_len, uint64_t seq, const char * lang, size_t lang_len,
     const char * field, size_t field_len, int * out_status, char *** out_texts,
-    size_t ** out_lens, size_t * out_count);
+    size_t ** out_lens, size_t * out_count, char *** out_languages);
 
 /** @brief Free a list of texts from this header. NULL is ignored. */
 GDEFCORE_API void gdefcore_access_free(GDEFCORE_Catalog * catalog,
@@ -662,15 +672,23 @@ GDEFCORE_API GDEFCORE_Result gdefcore_access_principal_roles(
  * (gdefcore_request_record_subject()); never the ciphertext, and with no
  * subjects bound no value (a count of 0). Free texts with
  * gdefcore_values_free(), and wipe a personal one first.
+ *
+ * The values are read resolved (language.h): from the language asked for,
+ * @p lang or with NULL and a length of 0 the request's, else from those it
+ * falls back to. A tag that is not one is ::GDEFCORE_ERR_INVALID and nothing
+ * is read. Asking for another order than the request's marks the request
+ * uncacheable. @p out_languages (which may be NULL) takes the language of
+ * each text, NUL-terminated, or NULL with no texts; free it with
+ * gdefcore_values_free(catalog, languages, NULL, count).
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_access_read(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * id, size_t id_len,
     const char * lang, size_t lang_len, const char * field, size_t field_len,
     char *** out_texts, size_t ** out_lens, size_t * out_count,
-    int * out_locked);
+    int * out_locked, char *** out_languages);
 
 /**
- * @brief Read one language of an entity as a tree through the access filter
+ * @brief Read an entity, in one language, as a tree through the access filter
  * (story S6d).
  *
  * The entity as gdefcore_access_read() sees it (published, a read grant
@@ -684,8 +702,13 @@ GDEFCORE_API GDEFCORE_Result gdefcore_access_read(GDEFCORE_Catalog * catalog,
  * decrypted after that check, as by gdefcore_access_read(): its plaintext, or
  * ::GDEFCORE_SUBJECT_ERASED, never the stored text (story S7). A field that
  * gdefcore_access_read() would report locked is absent from its item with
- * its value, and marked there (gdefcore_tree_locked()). An entity with
- * no content in @p lang is
+ * its value, and marked there (gdefcore_tree_locked()).
+ *
+ * The tree is read resolved (language.h), in the language @p lang or with NULL
+ * and a length of 0 the request's: each value and per-language list from the
+ * first language of the chain that has it, as gdefcore_tree_value_language()
+ * and gdefcore_tree_list_language() tell. Such a tree cannot be saved. An
+ * entity of a built-in type with no content in the language is
  * ::GDEFCORE_ERR_INVALID. Free @p out_tree with gdefcore_tree_free().
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_access_tree(GDEFCORE_Catalog * catalog,

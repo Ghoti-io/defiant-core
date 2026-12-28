@@ -43,6 +43,7 @@
 
 #include "subject_internal.h"
 #include "../entity/layers.h"
+#include "../language/language_internal.h"
 
 #include <ghoti.io/archive/reader.h>
 #include <ghoti.io/archive/stream.h>
@@ -1951,7 +1952,7 @@ GDEFCORE_Result gdefcore_subject_find(GDEFCORE_Subjects * subjects,
   GDEFSTOR_QueryText text;
   GDEFSTOR_QueryNode node;
   GDEFSTOR_Query q;
-  GDEFSTOR_QueryLanguage language;
+  GDEFCORE_Chain chain;
   GDEFCORE_Result rc;
   if (out_ids == NULL || out_count == NULL || catalog == NULL || lang == NULL ||
       lang_len == 0) {
@@ -1959,6 +1960,10 @@ GDEFCORE_Result gdefcore_subject_find(GDEFCORE_Subjects * subjects,
   }
   *out_ids = NULL;
   *out_count = 0;
+  rc = gdefcore_lang_chain(catalog, NULL, lang, lang_len, &chain);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
   rc = gdefcore_subject_mac(subjects, field, field_len, plain, plain_len, mac);
   if (rc != GDEFCORE_OK) {
     return rc;
@@ -1976,14 +1981,9 @@ GDEFCORE_Result gdefcore_subject_find(GDEFCORE_Subjects * subjects,
   memset(&q, 0, sizeof q);
   q.size = sizeof q;
   q.where = &node;
-  /* The value matched is the one shown in that language: its own, else the
-   * record's source's. */
-  language.tag = lang;
-  language.len = lang_len;
-  if (lang_len > 0) {
-    q.languages = &language;
-    q.language_count = 1;
-  }
+  /* The value matched is the one shown in that language (language.h). */
+  q.languages = chain.tags;
+  q.language_count = chain.n;
   rc = gdefcore_entity_query_current(catalog, type, type_len, &q, out_ids,
       out_count, NULL);
   wipe(mac, sizeof mac);

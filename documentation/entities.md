@@ -76,6 +76,39 @@ true. Where something walks all of an entity's content (the subject export,
 the count of references to an upload) it takes each shared value once, from
 the source, and each translatable or per-language value once per language.
 
+### Reading across languages
+
+Every language tag taken by a call is well-formed or refused
+(`GDEFCORE_ERR_INVALID`, nothing read), and has one spelling, RFC 5646's:
+`fr-ca` and `FR-CA` are `fr-CA` (language.h). The port compares tags byte for
+byte and only ever sees that spelling. Two spellings of one language in one
+changeset patch are refused.
+
+The setting `core.languages` declares a site's languages, the default first,
+`en` until changed: at most 64 tags of at most 8 subtags each, stored in their
+one spelling. A list that is not one is not saved, by any route, and the
+refusal names the tag. A language nobody declared can still be saved.
+
+A **resolved** read answers in the first language of a chain that has the
+value. The chain is the declared languages among the tag asked for and its
+truncations (`fr-CA`, then `fr`), then the record's source, where it stops.
+The tag asked for is the call's, or with NULL the request's
+(`gdefcore_request_set_language()`), which unset is the site's default.
+A translatable value and each item of a shared list fall back one by one; a
+per-language list falls back whole, to the first language that has a list,
+empty or not. Taking a language out of `core.languages` skips it in chains and
+keeps its translations. `gdefcore_access_read()`, `_tree()`,
+`_revision_values()`, a list's filter, sort and condition, views and rendering
+read resolved, and say which language each value came from. The render key
+holds the request's chain; a read with another chain marks the request
+uncacheable.
+
+Everything else is **exact**, one language's own content with nothing filled
+in: `gdefcore_entity_*` reads, forms, diffs, drafts, history, staging and
+export. A resolved tree cannot be saved, or every value it borrowed would
+become a translation. Grants and the columns a relation reads are decided on
+the source, so a decision is the same in every language.
+
 ## The entity record
 
 An entity is a record plus append-only revisions (SPEC decisions 9-11, as

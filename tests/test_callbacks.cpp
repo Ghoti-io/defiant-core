@@ -123,7 +123,7 @@ extern "C" GDEFCORE_Result PaidCallback(GDEFCORE_Callback_Call * call,
     int locked = 0;
     GDEFCORE_Result rc = gdefcore_access_read(b->catalog, request,
         q->entities[0], strlen(q->entities[0]), "en", 2, "body", 4, &texts,
-        &lens, &n, &locked);
+        &lens, &n, &locked, NULL);
     b->nested = rc != GDEFCORE_OK ? "<denied>"
                                   : (n == 0 ? "<absent>" : std::string(texts[0], lens[0]));
     gdefcore_values_free(b->catalog, texts, lens, n);
@@ -226,14 +226,14 @@ class Callbacks : public GrantsFixture {
   /** A field as @p req reads it: "<denied>", "<locked>", "<absent>", or the
    * first value. A locked answer that carries a value says so. */
   std::string Body(GDEFCORE_Request * req, const std::string & id,
-      const char * field = "body") {
+      const char * field = "body", const char * lang = "en") {
     char ** texts = NULL;
     size_t * lens = NULL;
     size_t count = 0;
     int locked = -1;
     GDEFCORE_Result rc = gdefcore_access_read(catalog_, req, id.data(),
-        id.size(), "en", 2, field, strlen(field), &texts, &lens, &count,
-        &locked);
+        id.size(), lang, strlen(lang), field, strlen(field), &texts, &lens,
+        &count, &locked, NULL);
     std::string out;
     if (rc != GDEFCORE_OK) {
       return "<denied>";
@@ -352,6 +352,8 @@ TEST_F(Callbacks, APrincipalWhoHasNotPaidSeesTheTitleAndLockedNeverTheBody) {
   g_billing.paid.insert(std::make_pair(payer_, a));
   EXPECT_EQ("Tides", Body(Req(reader_), a, "title"));
   EXPECT_EQ("<locked>", Body(Req(reader_), a));
+  /* A value only the source has is locked from any language. */
+  EXPECT_EQ("<locked>", Body(Req(reader_), a, "body", "fr-CA"));
   EXPECT_EQ("the secret of the tides", Body(Req(payer_), a));
   /* Locked says a value is there: a body with none is plain absent. */
   EXPECT_EQ("<absent>", Body(Req(reader_), empty));

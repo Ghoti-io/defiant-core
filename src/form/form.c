@@ -31,6 +31,7 @@
 #include <ghoti.io/defiant-core/layout.h>
 
 #include "form_internal.h"
+#include "../language/language_internal.h"
 
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/regex/compile.h>
@@ -1639,21 +1640,6 @@ GDEFCORE_Result gdefcore_form_tree_for(GDEFCORE_Catalog * catalog,
   return GDEFCORE_OK;
 }
 
-static int form_lang_ok(const char * s, size_t n) {
-  size_t i;
-  if (s == NULL || n == 0 || n > 35) {
-    return 0;
-  }
-  for (i = 0; i < n; i++) {
-    char c = s[i];
-    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || c == '-')) {
-      return 0;
-    }
-  }
-  return 1;
-}
-
 /* Whether any personal field holds a value. */
 static int personal_valued(const FormField * fields, size_t n) {
   size_t i;
@@ -1682,12 +1668,15 @@ static GDEFCORE_Result sign_opened(GDEFCORE_Catalog * catalog,
   size_t type_len = 0;
   Opened opened;
   GDEFCORE_Result rc;
+  char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
   memset(&opened, 0, sizeof opened);
   if (catalog == NULL || request == NULL || keyring == NULL || out_token == NULL ||
       out_token_len == NULL || form_id == NULL || form_id_len == 0 ||
-      form_id_len > kMaxFormId || !form_lang_ok(lang, lang_len)) {
+      form_id_len > kMaxFormId ||
+      !gdefcore_lang_canon(lang, lang_len, tag, &lang_len)) {
     return GDEFCORE_ERR_INVALID;
   }
+  lang = tag;
   rc = principal_of(catalog, request, keyring, root, root_len, session,
       session_len, &principal, &principal_len, &session_expiry);
   if (rc != GDEFCORE_OK) {
@@ -1993,7 +1982,12 @@ static GDEFCORE_Result save_alias(GDEFCORE_Changeset * changeset,
   size_t lens1[1];
   size_t lens2[1];
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
   GDEFCORE_Result rc;
+  if (!gdefcore_lang_canon(lang, lang_len, tag, &lang_len)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  lang = tag;
   if (*io_id == NULL) {
     rc = gdefcore_entity_create(catalog, kAliasType, strlen(kAliasType), id,
         NULL);
@@ -4259,8 +4253,9 @@ static GDEFCORE_Result resolve_alias(GDEFCORE_Catalog * catalog,
       gdefcore_text_free(catalog, field);
       continue;
     }
-    rc = gdefcore_access_read(catalog, request, target, target_len, lang, lang_len,
-        field, field_len, &texts, &lens, &n, NULL);
+    /* Shown is what a reader is shown: in the request's languages. */
+    rc = gdefcore_access_read(catalog, request, target, target_len, NULL, 0,
+        field, field_len, &texts, &lens, &n, NULL, NULL);
     gdefcore_text_free(catalog, field);
     gdefcore_values_free(catalog, texts, lens, n);
     gdefcore_text_free(catalog, lang);

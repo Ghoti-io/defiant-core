@@ -807,7 +807,7 @@ class GrantsFixture : public ::testing::Test {
     size_t * lens = NULL;
     size_t count = 0;
     GDEFCORE_Result rc = gdefcore_access_read(catalog_, req, id.data(), id.size(),
-        "en", 2, field, strlen(field), &texts, &lens, &count, NULL);
+        "en", 2, field, strlen(field), &texts, &lens, &count, NULL, NULL);
     std::string out;
     if (rc != GDEFCORE_OK) {
       return "<denied>";

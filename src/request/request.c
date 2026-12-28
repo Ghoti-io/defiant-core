@@ -34,6 +34,7 @@
 #include <string.h>
 
 #include "request_internal.h"
+#include "../language/language_internal.h"
 
 static atomic_uint_fast64_t gdefcore_next_request_id = 1;
 
@@ -116,6 +117,7 @@ void gdefcore_request_destroy(GDEFCORE_Request * request) {
   gcu_allocator_free(allocator, request->resolution);
   memo_clear(request);
   gcu_allocator_free(allocator, request->memo);
+  gcu_allocator_free(allocator, request->declared);
   gcu_allocator_free(allocator, request->reads);
   gcu_allocator_free(allocator, request->subjects);
   {
@@ -857,4 +859,62 @@ const char * gdefcore_request_batch_at(const GDEFCORE_Request * request,
     return NULL;
   }
   return request->batch[index];
+}
+
+/* ---- the language reads are shown in (language.h) ------------------------ */
+
+GDEFCORE_Result gdefcore_request_set_language(GDEFCORE_Request * request,
+    const char * lang, size_t len) {
+  if (request == NULL || (lang == NULL && len != 0)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  if (lang == NULL) {
+    request->language_len = 0;
+    request->language[0] = '\0';
+    return GDEFCORE_OK;
+  }
+  if (!gdefcore_lang_canon(lang, len, request->language,
+          &request->language_len)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  return GDEFCORE_OK;
+}
+
+const char * gdefcore_request_language(const GDEFCORE_Request * request,
+    size_t * out_len) {
+  int set = request != NULL && request->language_len > 0;
+  if (out_len != NULL) {
+    *out_len = set ? request->language_len : 0;
+  }
+  return set ? request->language : NULL;
+}
+
+const char * gdefcore_request_declared(const GDEFCORE_Request * request,
+    const GDEFCORE_Catalog * catalog, uint64_t epoch, size_t * out_len) {
+  if (request == NULL || request->declared == NULL ||
+      request->declared_catalog != (const void *)catalog ||
+      request->declared_epoch != epoch) {
+    return NULL;
+  }
+  *out_len = request->declared_len;
+  return request->declared;
+}
+
+void gdefcore_request_keep_declared(GDEFCORE_Request * request,
+    const GDEFCORE_Catalog * catalog, uint64_t epoch, const char * list,
+    size_t len) {
+  char * copy;
+  if (request == NULL) {
+    return;
+  }
+  /* Only a saving: with no memory the next read asks the store again. */
+  copy = copy_bytes(request->allocator, list, len + 1);
+  if (copy == NULL) {
+    return;
+  }
+  gcu_allocator_free(request->allocator, request->declared);
+  request->declared = copy;
+  request->declared_len = len;
+  request->declared_catalog = (const void *)catalog;
+  request->declared_epoch = epoch;
 }

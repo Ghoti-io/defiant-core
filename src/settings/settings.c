@@ -29,6 +29,7 @@
 #include <ghoti.io/defiant-core/macros.h>
 
 #include "settings_internal.h"
+#include "../language/language_internal.h"
 
 #include <ghoti.io/defiant-core/access.h>
 #include <ghoti.io/defiant-core/condition.h>
@@ -73,6 +74,9 @@ static const struct {
         120},
     {GDEFCORE_SETTING_TAGLINE, "text", "", "Tagline",
         "A short line under the name of the site. Empty shows none.", 200},
+    {GDEFCORE_SETTING_LANGUAGES, "text", "en", "Languages",
+        "The languages of the site, the default first, separated by spaces.",
+        0},
 };
 
 /* ---- the value rules ---------------------------------------------------------- */
@@ -299,10 +303,44 @@ static int value_same(const GDEFCORE_Setting * s, const char * a, size_t an,
   return span_eq(a, an, b, bn);
 }
 
+/* The longest reason a value is refused with. */
+enum { kWhy = 160 };
+
+static int is_languages(const GDEFCORE_Setting * s) {
+  return s->builtin && span_eq(s->name, s->name_len, GDEFCORE_SETTING_LANGUAGES,
+                           sizeof GDEFCORE_SETTING_LANGUAGES - 1);
+}
+
+/*
+ * Whether @p v may be saved as @p s. @p why, of kWhy bytes, says why not.
+ * @p out, when not NULL, takes the text to store, of @p out_len bytes: @p v
+ * itself, or for the list of languages its one spelling, in @p list.
+ */
 static int value_ok(const GDEFCORE_Setting * s, const char * v, size_t n,
-    const char ** why) {
-  return gdefcore_settings_check(s->type, s->type_len, s->minimum,
-      s->minimum_len, s->maximum, s->maximum_len, s->max_length, v, n, why);
+    char * why, char list[GDEFCORE_LANGUAGE_LIST_SIZE], const char ** out,
+    size_t * out_len) {
+  const char * fixed = "";
+  if (!gdefcore_settings_check(s->type, s->type_len, s->minimum,
+          s->minimum_len, s->maximum, s->maximum_len, s->max_length, v, n,
+          &fixed)) {
+    snprintf(why, kWhy, "%s", fixed);
+    return 0;
+  }
+  if (out != NULL) {
+    *out = v;
+    *out_len = n;
+  }
+  if (is_languages(s)) {
+    size_t len = 0;
+    if (!gdefcore_lang_list(v, n, list, &len, why, kWhy)) {
+      return 0;
+    }
+    if (out != NULL) {
+      *out = list;
+      *out_len = len;
+    }
+  }
+  return 1;
 }
 
 /* ---- the catalog of settings ---------------------------------------------------- */
@@ -1032,12 +1070,25 @@ GDEFCORE_Result gdefcore_settings_stage(GDEFCORE_Changeset * changeset,
     return rc;
   }
   s = defs_find(&d, name, name_len);
-  if (s == NULL || s->local || !value_ok(s, value == NULL ? "" : value, value_len,
-                                    NULL)) {
+  if (s == NULL || s->local) {
     rc = GDEFCORE_ERR_INVALID;
   } else {
-    rc = stage_def(changeset, s, value == NULL ? "" : value, value_len,
-        out_changed);
+    char why[kWhy];
+    char list[GDEFCORE_LANGUAGE_LIST_SIZE];
+    const char * stored = "";
+    size_t stored_len = 0;
+    if (!value_ok(s, value == NULL ? "" : value, value_len, why, list, &stored,
+            &stored_len)) {
+      char text[kWhy + 160];
+      int k = snprintf(text, sizeof text, "%.*s: %s.", (int)s->label_len,
+          s->label, why);
+      if (k > 0 && (size_t)k < sizeof text) {
+        (void)gdefcore_changeset_set_refusal(changeset, text, (size_t)k);
+      }
+      rc = GDEFCORE_ERR_INVALID;
+    } else {
+      rc = stage_def(changeset, s, stored, stored_len, out_changed);
+    }
   }
   defs_free(catalog, &d);
   return rc;
@@ -1237,6 +1288,11 @@ GDEFCORE_Result gdefcore_settings_save(GDEFCORE_Catalog * catalog,
   Pending * pending = NULL;
   size_t npending = 0;
   GDEFCORE_Changeset * cs = NULL;
+  /* The list of languages in the spelling it is stored in: one change at most,
+   * since a setting is changed once. */
+  char list[GDEFCORE_LANGUAGE_LIST_SIZE];
+  const char * values[GDEFCORE_SETTINGS_SAVE_MAX];
+  size_t lens[GDEFCORE_SETTINGS_SAVE_MAX];
   size_t written = 0;
   size_t i;
   size_t who_n = 0;
@@ -1262,7 +1318,7 @@ GDEFCORE_Result gdefcore_settings_save(GDEFCORE_Catalog * catalog,
   /* Everything is checked before anything is written. */
   for (i = 0; i < count; i++) {
     const GDEFCORE_Setting * s;
-    const char * why = "";
+    char why[kWhy];
     size_t k;
     if (changes[i].size != sizeof changes[i] || changes[i].name == NULL ||
         (changes[i].value == NULL && changes[i].value_len != 0)) {
@@ -1287,8 +1343,8 @@ GDEFCORE_Result gdefcore_settings_save(GDEFCORE_Catalog * catalog,
       }
     }
     if (!value_ok(s, changes[i].value == NULL ? "" : changes[i].value,
-            changes[i].value_len, &why)) {
-      char tail[160];
+            changes[i].value_len, why, list, &values[i], &lens[i])) {
+      char tail[kWhy + 32];
       snprintf(tail, sizeof tail, " %s. Nothing was saved.", why);
       (void)say(catalog, out_message, out_message_len, "", s->label, s->label_len,
           tail);
@@ -1328,12 +1384,11 @@ GDEFCORE_Result gdefcore_settings_save(GDEFCORE_Catalog * catalog,
   }
   for (i = 0; rc == GDEFCORE_OK && i < count; i++) {
     int changed = 0;
-    const char * v = changes[i].value == NULL ? "" : changes[i].value;
     if (defs[i]->local) {
-      rc = stage_local(cs, defs[i], def_at[i], v, changes[i].value_len, pending,
+      rc = stage_local(cs, defs[i], def_at[i], values[i], lens[i], pending,
           &npending, &changed);
     } else {
-      rc = stage_def(cs, defs[i], v, changes[i].value_len, &changed);
+      rc = stage_def(cs, defs[i], values[i], lens[i], &changed);
     }
     written += changed ? 1 : 0;
   }
@@ -1573,7 +1628,7 @@ GDEFCORE_Result gdefcore_settings_vet(GDEFCORE_Changeset * changeset) {
     int pv = 0;
     int ps = 0;
     const GDEFCORE_Setting * s;
-    const char * why = "";
+    char why[kWhy];
     if (gdefcore_changeset_touched_at(changeset, i, &id, &id_len, &type,
             &type_len, &op) != GDEFCORE_OK ||
         type == NULL || !span_eq(type, type_len, kType, sizeof kType - 1) ||
@@ -1623,10 +1678,21 @@ GDEFCORE_Result gdefcore_settings_vet(GDEFCORE_Changeset * changeset) {
             " is not environment-local and has no serial.");
       } else if (!s->local && !pv) {
         rc = refuse(changeset, "The setting ", name, nn, " has no value.");
-      } else if (!s->local && !value_ok(s, value, vn, &why)) {
-        char tail[160];
-        snprintf(tail, sizeof tail, " %s.", why);
-        rc = refuse(changeset, "", s->label, s->label_len, tail);
+      } else if (!s->local) {
+        char list[GDEFCORE_LANGUAGE_LIST_SIZE];
+        const char * stored = "";
+        size_t stored_len = 0;
+        if (!value_ok(s, value, vn, why, list, &stored, &stored_len)) {
+          char tail[kWhy + 8];
+          snprintf(tail, sizeof tail, " %s.", why);
+          rc = refuse(changeset, "", s->label, s->label_len, tail);
+        } else if (!span_eq(stored, stored_len, value, vn)) {
+          /* Written past the calls that spell it: not saved as it is. */
+          char tail[400];
+          snprintf(tail, sizeof tail, " must be written \"%.*s\".",
+              (int)(stored_len > 300 ? 300 : stored_len), stored);
+          rc = refuse(changeset, "", s->label, s->label_len, tail);
+        }
       }
     }
     gdefcore_text_free(catalog, name);

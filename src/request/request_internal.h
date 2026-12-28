@@ -88,6 +88,14 @@ struct GDEFCORE_Request {
   size_t * validity_lens;
   size_t nvalidity;
   int uncacheable;
+  /* The language reads are shown in, empty for the site's default, and the
+   * site's declaration as last read (language.h). */
+  char language[36];
+  size_t language_len;
+  const void * declared_catalog;
+  uint64_t declared_epoch;
+  char * declared;
+  size_t declared_len;
   /* Story A6: the last list page, the next batch a callback is asked. */
   char * batch_type;
   size_t batch_type_len;

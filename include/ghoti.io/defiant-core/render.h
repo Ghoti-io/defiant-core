@@ -111,7 +111,7 @@ GDEFCORE_API GDEFCORE_Result gdefcore_render_sample(GDEFCORE_Catalog * catalog,
 
 /**
  * @brief Render the stored template @p template_name with entity @p id in its
- * context, in language @p lang, as the request's principal may read it
+ * context, in the request's language, as the request's principal may read it
  * (story S6d).
  *
  * The template's kind declares a variable `entity` (of type `entity`), which
@@ -140,8 +140,8 @@ GDEFCORE_API GDEFCORE_Result gdefcore_render_sample(GDEFCORE_Catalog * catalog,
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_render_entity(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * template_name,
-    size_t template_len, const char * id, size_t id_len, const char * lang,
-    size_t lang_len, uint64_t scope_fuel, char ** out_bytes, size_t * out_len);
+    size_t template_len, const char * id, size_t id_len, uint64_t scope_fuel,
+    char ** out_bytes, size_t * out_len);
 
 /**
  * @brief How many fragments this process has offered to a shared cache.

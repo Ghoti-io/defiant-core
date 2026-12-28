@@ -6,8 +6,10 @@ generated form. The header is `settings.h`.
 
 ## Declared
 
-The kernel declares `core.site_title` (default `My site`) and `core.tagline`
-(default empty), both in the group `core.site`. A module declares its own in its
+The kernel declares `core.site_title` (default `My site`), `core.tagline`
+(default empty) and `core.languages` (default `en`: the site's language tags,
+the default first, separated by spaces; [entities.md](entities.md) says what
+they decide), all in the group `core.site`. A module declares its own in its
 manifest (modules.md): name `<module>.<name>`, type `text`, `number` or
 `boolean`, default, label, description, group, and optionally
 

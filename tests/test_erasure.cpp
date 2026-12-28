@@ -59,6 +59,8 @@
 
 #include <gtest/gtest.h>
 
+#include "declare_languages.h"
+
 #include "keystore_rig.h"
 
 #include <stdint.h>
@@ -847,7 +849,7 @@ class Erasure : public ::testing::Test {
     std::string out;
     GDEFCORE_Result rc = gdefcore_access_revision_values(catalog_, request_, entity,
         strlen(entity), seq, lang, 2, kField, strlen(kField), &status, &texts,
-        &lens, &n);
+        &lens, &n, NULL);
     if (rc != GDEFCORE_OK) {
       return "<denied>";
     }
@@ -1924,6 +1926,7 @@ TEST_F(Erasure, RevisionViewsAndARestoredOldRevisionOfAnErasedSubject) {
   std::vector<Artifact> restored;
   std::vector<std::string> values;
   std::vector<std::string> leaks;
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr"));
   Populate();
   if (HasFatalFailure()) {
     return;

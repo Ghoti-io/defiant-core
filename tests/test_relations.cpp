@@ -28,6 +28,7 @@
  * on a relation to the evaluated one, on memory and on SQLite.
  */
 
+#include "declare_languages.h"
 #include "grants_fixture.h"
 #include "size_structs.h"
 
@@ -667,7 +668,7 @@ TEST_F(Relations, RowsAreHiddenFromTheManWhoseAccessTheyGive) {
   size_t count = 9;
   EXPECT_EQ(GDEFCORE_ERR_INVALID,
       gdefcore_access_read(catalog_, r, row.data(), row.size(), "en", 2, "c0", 2,
-          &texts, &lens, &count, NULL));
+          &texts, &lens, &count, NULL, NULL));
   /* The relation's state entity is as hidden. */
   q.type_name = GDEFCORE_RELATION_STATE_TYPE;
   q.type_name_len = strlen(GDEFCORE_RELATION_STATE_TYPE);
@@ -1162,6 +1163,73 @@ TEST_F(Relations, AGrantThatComparesAFieldWithARelationColumnIgnoresTheListsLang
       EXPECT_EQ(std::vector<std::string>({a}), got) << "lang " << lang << " flags " << flags;
       EXPECT_EQ(1u, total) << "lang " << lang << " flags " << flags;
     }
+  }
+}
+
+/*
+ * A list's own condition reads each record as the list's language shows it,
+ * `related` included; a grant's `related` reads the record's source, whatever
+ * the language.
+ */
+TEST_F(Relations, AListConditionReadsTheShownValueAndAGrantTheSource) {
+  Boot();
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr"));
+  std::string person = Principal();
+  Declare(Perm("Read posts", "read", GDEFCORE_ACCESS_ANY));
+  Role("members");
+  Grant("members", "Read posts");
+  std::string member = Principal("members");
+  ASSERT_EQ(GDEFCORE_OK, Add(kEditor, {person, "g1"}));
+  std::string a = Save("", "a", "g1");
+  std::string b = Save("", "b", "g2");
+  auto french = [&](const std::string & id, const char * group) {
+    GDEFCORE_Changeset * one = NULL;
+    GDEFCORE_Value value;
+    size_t len = strlen(group);
+    memset(&value, 0, sizeof value);
+    value.size = sizeof value;
+    value.field = "group";
+    value.field_len = 5;
+    value.texts = &group;
+    value.text_lens = &len;
+    value.count = 1;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &one));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_save(one, id.data(), id.size(), "fr", 2, &value, 1));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(one, NULL, 0));
+    gdefcore_changeset_destroy(one);
+  };
+  french(a, "g2");
+  french(b, "g1");
+  const char kCond[] = "(related \"t.editor\" (_ field.group))";
+  auto list = [&](const std::string & who, const char * lang, int flags) {
+    GDEFCORE_Access_List q;
+    memset(&q, 0, sizeof q);
+    q.size = sizeof q;
+    q.type_name = kPost;
+    q.type_name_len = strlen(kPost);
+    q.lang = lang;
+    q.lang_len = 2;
+    q.condition = kCond;
+    q.condition_len = strlen(kCond);
+    q.flags = flags;
+    char ** ids = NULL;
+    size_t n = 0;
+    std::vector<std::string> got;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_access_list(catalog_, Req(who), &q, &ids, &n));
+    for (size_t i = 0; i < n; i++) {
+      got.push_back(ids[i]);
+    }
+    gdefcore_access_free(catalog_, ids, n);
+    return got;
+  };
+  for (int flags : {0, (int)GDEFCORE_ACCESS_LIST_EVALUATE}) {
+    EXPECT_EQ(std::vector<std::string>{a}, list(member, "en", flags)) << flags;
+    EXPECT_EQ(std::vector<std::string>{b}, list(member, "fr", flags)) << flags;
+    /* The editor reads `a` by the grant, on its source's group. */
+    EXPECT_EQ(std::vector<std::string>{a}, list(person, "en", flags)) << flags;
+    EXPECT_EQ(std::vector<std::string>(), list(person, "fr", flags)) << flags;
   }
 }
 

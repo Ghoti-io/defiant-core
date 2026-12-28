@@ -57,6 +57,7 @@
 #include <time.h>
 
 #include "entity_internal.h"
+#include "../language/language_internal.h"
 #include "layers.h"
 
 #define span_eq gdefcore_ent_span_eq
@@ -409,21 +410,6 @@ static int field_name_ok(const char * s, size_t n) {
     char c = s[i];
     if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
             (c >= '0' && c <= '9') || c == '_')) {
-      return 0;
-    }
-  }
-  return 1;
-}
-
-static int lang_ok(const char * s, size_t n) {
-  size_t i;
-  if (s == NULL || n == 0 || n > 35) {
-    return 0;
-  }
-  for (i = 0; i < n; i++) {
-    char c = s[i];
-    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || c == '-')) {
       return 0;
     }
   }
@@ -2531,9 +2517,12 @@ static GDEFCORE_Result stage_values(GDEFCORE_Changeset * changeset,
   Staging st;
   GDEFCORE_Result rc;
   size_t i;
-  if (changeset == NULL || changeset->applied || !lang_ok(lang, lang_len)) {
+  char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
+  if (changeset == NULL || changeset->applied ||
+      !gdefcore_lang_canon(lang, lang_len, tag, &lang_len)) {
     return GDEFCORE_ERR_INVALID;
   }
+  lang = tag;
   if (gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
     return GDEFCORE_ERR_INVALID;
   }
@@ -3201,9 +3190,19 @@ static GDEFCORE_Result stage_tree(GDEFCORE_Changeset * changeset,
   Staging st;
   Refuse refused;
   GDEFCORE_Result rc;
+  char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
   refused.text[0] = '\0';
   if (changeset == NULL || changeset->applied || tree == NULL ||
-      !lang_ok(lang, lang_len)) {
+      !gdefcore_lang_canon(lang, lang_len, tag, &lang_len)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  lang = tag;
+  if (tree->resolved) {
+    static const char why[] =
+        "This tree was read resolved, with values from other languages, and "
+        "cannot be saved. Read the language's own tree with "
+        "gdefcore_entity_tree().";
+    (void)gdefcore_changeset_set_refusal(changeset, why, sizeof why - 1);
     return GDEFCORE_ERR_INVALID;
   }
   if (gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
@@ -3265,10 +3264,12 @@ GDEFCORE_Result gdefcore_tree_save_draft(GDEFCORE_Changeset * changeset,
 }
 
 /* Language @p l as a public tree: the root's values on the root item, the
- * items of its multiple fields (with their ids) and its group items. */
+ * items of its multiple fields (with their ids) and its group items. With
+ * @p resolved, the tree says where each value and per-language list is from:
+ * a composed language's own record of it, else @p l's tag. */
 static GDEFCORE_Result lang_to_tree(GDEFCORE_Catalog * cat,
     const GDEFCORE_Decl * decls, size_t ndecls, const GDEFCORE_Lang * l,
-    GDEFCORE_Tree ** out) {
+    int resolved, GDEFCORE_Tree ** out) {
   GDEFCORE_Tree * t = NULL;
   size_t * map = NULL;
   size_t gn = gdefcore_tree_item_count(l->groups);
@@ -3281,6 +3282,10 @@ static GDEFCORE_Result lang_to_tree(GDEFCORE_Catalog * cat,
     int items = f->ids != NULL || (d != NULL ? d->many : f->nvals != 1);
     if (d != NULL && d->per_language) {
       rc = gdefcore_tree_set_list(t, 0, f->name.p, f->name.n);
+      if (rc == GDEFCORE_OK && resolved) {
+        rc = gdefcore_ent_tree_set_list_lang(t, 0, f->name.p, f->name.n,
+            f->list_from != NULL ? f->list_from : l->lang.p);
+      }
     }
     for (k = 0; rc == GDEFCORE_OK && k < f->nvals; k++) {
       size_t item = 0;
@@ -3295,9 +3300,17 @@ static GDEFCORE_Result lang_to_tree(GDEFCORE_Catalog * cat,
           rc = gdefcore_ent_tree_put(t, item, NULL, 0, f->vals[k].p,
               f->vals[k].n, sub, sub_len);
         }
+        if (rc == GDEFCORE_OK && resolved) {
+          rc = gdefcore_ent_tree_set_value_lang(t, item, NULL, 0,
+              f->from != NULL ? f->from[k] : l->lang.p);
+        }
       } else {
         rc = gdefcore_ent_tree_put(t, 0, f->name.p, f->name.n, f->vals[k].p,
             f->vals[k].n, sub, sub_len);
+        if (rc == GDEFCORE_OK && resolved) {
+          rc = gdefcore_ent_tree_set_value_lang(t, 0, f->name.p, f->name.n,
+              f->from != NULL ? f->from[k] : l->lang.p);
+        }
       }
     }
   }
@@ -3330,6 +3343,11 @@ static GDEFCORE_Result lang_to_tree(GDEFCORE_Catalog * cat,
             &sub_len);
         rc = gdefcore_ent_tree_put(t, item, f, fn, text, len, sub, sub_len);
       }
+      if (rc == GDEFCORE_OK && resolved) {
+        const char * from = gdefcore_ent_tree_value_lang(l->groups, j, f, fn);
+        rc = gdefcore_ent_tree_set_value_lang(t, item, f, fn,
+            from != NULL ? from : l->lang.p);
+      }
     }
   }
   for (j = 0; rc == GDEFCORE_OK && l->groups != NULL && j < l->groups->nlists;
@@ -3337,6 +3355,21 @@ static GDEFCORE_Result lang_to_tree(GDEFCORE_Catalog * cat,
     const GDEFCORE_TreeLocked * m = &l->groups->lists[j];
     rc = gdefcore_tree_set_list(t, m->item == 0 ? 0 : map[m->item], m->field,
         m->field_len);
+    /* An exact layer's list is its own; a composed one says below. */
+    if (rc == GDEFCORE_OK && resolved) {
+      rc = gdefcore_ent_tree_set_list_lang(t,
+          m->item == 0 ? 0 : map[m->item], m->field, m->field_len,
+          l->lang.p);
+    }
+  }
+  for (j = 0; rc == GDEFCORE_OK && resolved && l->groups != NULL &&
+       j < l->groups->nlist_langs; j++) {
+    const GDEFCORE_TreeLang * m = &l->groups->list_langs[j];
+    rc = gdefcore_ent_tree_set_list_lang(t, m->item == 0 ? 0 : map[m->item],
+        m->field, m->field_len, m->lang);
+  }
+  if (rc == GDEFCORE_OK) {
+    t->resolved = resolved;
   }
   gcu_allocator_free(cat->alloc, map);
   if (rc != GDEFCORE_OK) {
@@ -3371,7 +3404,7 @@ static GDEFCORE_Result doc_tree(GDEFCORE_Catalog * cat, const char * type,
     rc = gdefcore_ent_compose(cat->alloc, decls, ndecls, doc, lang, lang_len,
         &composed);
     if (rc == GDEFCORE_OK) {
-      rc = lang_to_tree(cat, decls, ndecls, &composed.langs[0], out);
+      rc = lang_to_tree(cat, decls, ndecls, &composed.langs[0], 0, out);
       doc_free(cat->alloc, &composed);
     }
   }
@@ -3387,11 +3420,14 @@ GDEFCORE_Result gdefcore_entity_tree(GDEFCORE_Catalog * catalog,
   GDEFCORE_EntLook look;
   GDEFCORE_Doc doc;
   GDEFCORE_Result rc;
-  if (catalog == NULL || out_tree == NULL || lang == NULL ||
+  char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
+  if (catalog == NULL || out_tree == NULL ||
+      !gdefcore_lang_canon(lang, lang_len, tag, &lang_len) ||
       (view != GDEFCORE_VIEW_PUBLISHED && view != GDEFCORE_VIEW_DRAFT &&
           view != GDEFCORE_VIEW_CURRENT)) {
     return GDEFCORE_ERR_INVALID;
   }
+  lang = tag;
   if (gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
     return GDEFCORE_ERR_INVALID;
   }
@@ -3525,9 +3561,12 @@ GDEFCORE_Result gdefcore_entity_revision_tree(GDEFCORE_Catalog * catalog,
   GDEFCORE_EntLook look;
   GDEFCORE_Doc doc;
   GDEFCORE_Result rc;
-  if (catalog == NULL || out_tree == NULL || lang == NULL || seq == 0) {
+  char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
+  if (catalog == NULL || out_tree == NULL || seq == 0 ||
+      !gdefcore_lang_canon(lang, lang_len, tag, &lang_len)) {
     return GDEFCORE_ERR_INVALID;
   }
+  lang = tag;
   if (gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
     return GDEFCORE_ERR_INVALID;
   }
@@ -3935,63 +3974,191 @@ static GDEFCORE_Result values_from(GDEFCORE_Catalog * cat, const char * type,
   return rc;
 }
 
-GDEFCORE_Result gdefcore_ent_values_resolved(GDEFCORE_Catalog * catalog,
-    int view, const char * id, size_t id_len, const char * lang,
-    size_t lang_len, const char * field, size_t field_len, char *** out_texts,
-    size_t ** out_lens, size_t * out_count) {
+/* The layer of @p doc in language @p lang, or NULL. */
+static const GDEFCORE_Lang * doc_layer(const GDEFCORE_Doc * doc,
+    const char * lang, size_t lang_len) {
+  size_t i;
+  for (i = 0; i < doc->nlangs; i++) {
+    if (span_eq(doc->langs[i].lang.p, doc->langs[i].lang.n, lang, lang_len)) {
+      return &doc->langs[i];
+    }
+  }
+  return NULL;
+}
+
+/* @p doc, an entity of type @p type, as a read in @p chain shows it. */
+static GDEFCORE_Result resolved_tree(GDEFCORE_Catalog * catalog,
+    const char * type, size_t type_len, const GDEFCORE_Doc * doc,
+    const GDEFCORE_Chain * chain, GDEFCORE_Tree ** out) {
+  const GDEFCORE_Lang * source = doc_layer(doc, doc->source.p, doc->source.n);
+  const GDEFCORE_Lang * one = NULL;
+  GDEFCORE_Decl * decls = NULL;
+  size_t ndecls = 0;
+  GDEFCORE_Result rc;
+  size_t i;
+  if (builtin_name(type, type_len) || source == NULL) {
+    /* A type whose values are all in one language, or a record with no source
+     * to fall back to: one language whole. */
+    for (i = 0; source == NULL && one == NULL && i < chain->n; i++) {
+      one = doc_layer(doc, chain->tags[i].tag, chain->tags[i].len);
+    }
+    if (one == NULL) {
+      one = doc_layer(doc, chain->asked, chain->asked_len);
+    }
+    if (one == NULL) {
+      one = source;
+    }
+    if (one == NULL) {
+      return GDEFCORE_ERR_INVALID;
+    }
+  }
+  rc = load_type(catalog, type, type_len, NULL, &decls, &ndecls, NULL, NULL,
+      NULL);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  if (one != NULL) {
+    rc = lang_to_tree(catalog, decls, ndecls, one, 1, out);
+  } else {
+    GDEFCORE_Doc composed;
+    rc = gdefcore_ent_compose_chain(catalog->alloc, decls, ndecls, doc,
+        chain->tags, chain->n, &composed);
+    if (rc == GDEFCORE_OK) {
+      rc = lang_to_tree(catalog, decls, ndecls, &composed.langs[0], 1, out);
+      doc_free(catalog->alloc, &composed);
+    }
+  }
+  decls_free(catalog->alloc, decls, ndecls);
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_ent_resolved_tree(GDEFCORE_Catalog * catalog,
+    int view, uint64_t seq, const char * id, size_t id_len,
+    const GDEFCORE_Chain * chain, GDEFCORE_Tree ** out_tree) {
   char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
   GDEFCORE_EntLook look;
   GDEFCORE_Doc doc;
-  GDEFCORE_Doc composed;
-  GDEFCORE_Decl * decls = NULL;
-  size_t ndecls = 0;
-  GDEFSTOR_QueryLanguage chain;
-  size_t nchain = lang == NULL || lang_len == 0 ? 0 : 1;
+  GDEFCORE_Result rc;
+  *out_tree = NULL;
+  if (gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  if (seq == 0) {
+    rc = view_doc(catalog, canon, view, &look, &doc);
+  } else {
+    rc = gdefcore_ent_lookup(catalog, canon, &look);
+    if (rc == GDEFCORE_OK && (!look.exists || seq > look.revision)) {
+      return GDEFCORE_ERR_INVALID;
+    }
+    if (rc == GDEFCORE_OK &&
+        gdefcore_ent_read_doc(catalog, canon, seq, 0, &doc) != GDEFCORE_OK) {
+      return GDEFCORE_ERR_INVALID;
+    }
+  }
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = resolved_tree(catalog, look.type, look.type_len, &doc, chain, out_tree);
+  doc_free(catalog->alloc, &doc);
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_ent_tree_values(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_Tree * tree, const char * field, size_t field_len,
+    char *** out_texts, size_t ** out_lens, size_t * out_count,
+    char *** out_langs) {
+  char ** texts = NULL;
+  size_t * lens = NULL;
+  char ** langs = NULL;
+  const char * text = NULL;
+  size_t len = 0;
+  size_t n;
   size_t i;
-  int sourced = 0;
+  int single;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  *out_texts = NULL;
+  *out_lens = NULL;
+  *out_count = 0;
+  if (out_langs != NULL) {
+    *out_langs = NULL;
+  }
+  /* A single value is the root's own; a multiple field's are its items'. */
+  single = gdefcore_tree_get(tree, 0, field, field_len, &text, &len) ==
+               GDEFCORE_OK &&
+           text != NULL;
+  n = single ? 1 : gdefcore_tree_child_count(tree, 0, field, field_len);
+  if (n == 0 || field_len == 0) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  texts = (char **)mem0(catalog->alloc, n * sizeof *texts);
+  lens = (size_t *)mem0(catalog->alloc, n * sizeof *lens);
+  langs = (char **)mem0(catalog->alloc, n * sizeof *langs);
+  if (texts == NULL || lens == NULL || langs == NULL) {
+    rc = GDEFCORE_ERR_OOM;
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < n; i++) {
+    size_t at = 0;
+    const char * from;
+    if (!single) {
+      rc = gdefcore_tree_child(tree, 0, field, field_len, i, &at);
+      if (rc == GDEFCORE_OK) {
+        rc = gdefcore_tree_get(tree, at, NULL, 0, &text, &len);
+      }
+      if (rc == GDEFCORE_OK && text == NULL) {
+        rc = GDEFCORE_ERR_INVALID; /* a group's items are no values */
+      }
+    }
+    if (rc != GDEFCORE_OK) {
+      break;
+    }
+    from = gdefcore_ent_tree_value_lang(tree, at, single ? field : NULL,
+        single ? field_len : 0);
+    texts[i] = dup_span(catalog->alloc, text, len);
+    lens[i] = len;
+    langs[i] = from == NULL ? NULL : dup_span(catalog->alloc, from,
+                                         strlen(from));
+    if (texts[i] == NULL || (from != NULL && langs[i] == NULL)) {
+      rc = GDEFCORE_ERR_OOM;
+    }
+  }
+  if (rc != GDEFCORE_OK) {
+    gdefcore_values_free(catalog, texts, lens, texts == NULL ? 0 : n);
+    gdefcore_values_free(catalog, langs, NULL, langs == NULL ? 0 : n);
+    return rc;
+  }
+  if (out_langs != NULL) {
+    *out_langs = langs;
+  } else {
+    gdefcore_values_free(catalog, langs, NULL, n);
+  }
+  *out_texts = texts;
+  *out_lens = lens;
+  *out_count = n;
+  return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_ent_values_resolved(GDEFCORE_Catalog * catalog,
+    int view, const char * id, size_t id_len, const GDEFCORE_Chain * chain,
+    const char * field, size_t field_len, char *** out_texts,
+    size_t ** out_lens, size_t * out_count) {
+  GDEFCORE_Chain source;
+  GDEFCORE_Tree * tree = NULL;
   GDEFCORE_Result rc;
   *out_texts = NULL;
   *out_lens = NULL;
   *out_count = 0;
-  if (gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
-    return GDEFCORE_ERR_INVALID;
+  if (chain == NULL) {
+    source.asked_len = 0;
+    source.asked[0] = '\0';
+    source.n = 0;
+    chain = &source;
   }
-  rc = view_doc(catalog, canon, view, &look, &doc);
-  if (rc != GDEFCORE_OK) {
-    return rc;
-  }
-  chain.tag = lang;
-  chain.len = lang_len;
-  for (i = 0; i < doc.nlangs; i++) {
-    sourced |= span_eq(doc.langs[i].lang.p, doc.langs[i].lang.n, doc.source.p,
-        doc.source.n);
-  }
-  if (!sourced || builtin_name(look.type, look.type_len)) {
-    /* No source tree to fall back to, or a type whose values are all in one
-     * language: the tag asked for, else the source. */
-    const char * at = nchain > 0 && !sourced ? lang : doc.source.p;
-    size_t at_len = nchain > 0 && !sourced ? lang_len : doc.source.n;
-    rc = values_of(catalog,
-        doc_field(&doc, at, at_len, field, field_len), out_texts, out_lens,
-        out_count);
-    doc_free(catalog->alloc, &doc);
-    return rc;
-  }
-  rc = load_type(catalog, look.type, look.type_len, NULL, &decls, &ndecls,
-      NULL, NULL, NULL);
+  rc = gdefcore_ent_resolved_tree(catalog, view, 0, id, id_len, chain, &tree);
   if (rc == GDEFCORE_OK) {
-    rc = gdefcore_ent_compose_chain(catalog->alloc, decls, ndecls, &doc,
-        &chain, nchain, &composed);
-    if (rc == GDEFCORE_OK) {
-      rc = values_of(catalog,
-          doc_field(&composed, composed.langs[0].lang.p,
-              composed.langs[0].lang.n, field, field_len),
-          out_texts, out_lens, out_count);
-      doc_free(catalog->alloc, &composed);
-    }
-    decls_free(catalog->alloc, decls, ndecls);
+    rc = gdefcore_ent_tree_values(catalog, tree, field, field_len, out_texts,
+        out_lens, out_count, NULL);
   }
-  doc_free(catalog->alloc, &doc);
+  gdefcore_tree_free(tree);
   return rc;
 }
 
@@ -4080,8 +4247,10 @@ GDEFCORE_Result gdefcore_entity_values(GDEFCORE_Catalog * catalog,
   GDEFCORE_EntLook look;
   GDEFCORE_Doc doc;
   GDEFCORE_Result rc;
+  char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
   if (catalog == NULL || out_texts == NULL || out_lens == NULL ||
       out_count == NULL ||
+      !gdefcore_lang_canon(lang, lang_len, tag, &lang_len) ||
       (view != GDEFCORE_VIEW_PUBLISHED && view != GDEFCORE_VIEW_DRAFT &&
           view != GDEFCORE_VIEW_CURRENT)) {
     return GDEFCORE_ERR_INVALID;
@@ -4089,6 +4258,7 @@ GDEFCORE_Result gdefcore_entity_values(GDEFCORE_Catalog * catalog,
   if (gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
     return GDEFCORE_ERR_INVALID;
   }
+  lang = tag;
   if (changeset != NULL) {
     size_t i;
     for (i = 0; i < changeset->nops; i++) {
@@ -4124,11 +4294,15 @@ GDEFCORE_Result gdefcore_entity_values_many(GDEFCORE_Catalog * catalog,
   GDEFCORE_Doc doc;
   GDEFCORE_Result rc = GDEFCORE_OK;
   size_t i;
-  if (catalog == NULL || lang == NULL || (fields == NULL && field_count != 0) ||
+  char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
+  if (catalog == NULL ||
+      !gdefcore_lang_canon(lang, lang_len, tag, &lang_len) ||
+      (fields == NULL && field_count != 0) ||
       (view != GDEFCORE_VIEW_PUBLISHED && view != GDEFCORE_VIEW_DRAFT &&
           view != GDEFCORE_VIEW_CURRENT)) {
     return GDEFCORE_ERR_INVALID;
   }
+  lang = tag;
   for (i = 0; i < field_count; i++) {
     if (fields[i].size != sizeof fields[i] || fields[i].field == NULL) {
       return GDEFCORE_ERR_INVALID;
@@ -4193,10 +4367,13 @@ GDEFCORE_Result gdefcore_entity_revision_values(GDEFCORE_Catalog * catalog,
   GDEFCORE_EntLook look;
   GDEFCORE_Doc doc;
   GDEFCORE_Result rc;
+  char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
   if (catalog == NULL || out_texts == NULL || out_lens == NULL ||
-      out_count == NULL || field == NULL || lang == NULL || seq == 0) {
+      out_count == NULL || field == NULL || seq == 0 ||
+      !gdefcore_lang_canon(lang, lang_len, tag, &lang_len)) {
     return GDEFCORE_ERR_INVALID;
   }
+  lang = tag;
   if (gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
     return GDEFCORE_ERR_INVALID;
   }
@@ -6734,8 +6911,12 @@ static GDEFCORE_Result stage_parsed_lang(GDEFCORE_Changeset * cs,
   size_t nb = 0;
   size_t g;
   Staging st;
+  char spelled[GDEFCORE_LANGUAGE_TAG_SIZE];
   int loaded = 0;
   GDEFCORE_Result rc = GDEFCORE_OK;
+  if (!gdefcore_lang_canon(lang, lang_len, spelled, NULL)) {
+    return GDEFCORE_ERR_CORRUPT;
+  }
   bunch = (Bunch *)mem0(cat->alloc, 64 * sizeof *bunch);
   if (bunch == NULL) {
     return GDEFCORE_ERR_OOM;
@@ -6875,15 +7056,15 @@ static GDEFCORE_Result stage_parsed_lang(GDEFCORE_Changeset * cs,
     GDEFCORE_Lang * l = NULL;
     size_t i;
     for (i = 0; op != NULL && i < op->staged.nlangs; i++) {
-      if (span_eq(op->staged.langs[i].lang.p, op->staged.langs[i].lang.n, lang,
-              lang_len)) {
+      if (span_eq(op->staged.langs[i].lang.p, op->staged.langs[i].lang.n,
+              spelled, lang_len)) {
         l = &op->staged.langs[i];
       }
     }
     if (op == NULL) {
       rc = GDEFCORE_ERR_INTERNAL;
     } else if (l == NULL) {
-      l = doc_lang_reset(cat, &op->staged, lang, lang_len);
+      l = doc_lang_reset(cat, &op->staged, spelled, lang_len);
       rc = l == NULL ? GDEFCORE_ERR_OOM : GDEFCORE_OK;
     }
     for (g = 0; rc == GDEFCORE_OK && g < count; g++) {
@@ -6950,15 +7131,87 @@ static GDEFCORE_Result stage_parsed_lang(GDEFCORE_Changeset * cs,
   return rc;
 }
 
+/* The language tags a patch spells for one entity, each once. */
+typedef struct Spellings {
+  char raw[64][GDEFCORE_LANGUAGE_TAG_SIZE];
+  char canon[64][GDEFCORE_LANGUAGE_TAG_SIZE];
+  size_t n;
+} Spellings;
+
+static GDEFCORE_Result spelling_add(Spellings * s, const char * tag,
+    size_t len) {
+  char canon[GDEFCORE_LANGUAGE_TAG_SIZE];
+  size_t i;
+  if (!gdefcore_lang_canon(tag, len, canon, NULL)) {
+    return GDEFCORE_ERR_CORRUPT;
+  }
+  for (i = 0; i < s->n; i++) {
+    if (strcmp(s->canon[i], canon) == 0) {
+      /* One language, two spellings: which file speaks for it? */
+      return strlen(s->raw[i]) == len && memcmp(s->raw[i], tag, len) == 0
+                 ? GDEFCORE_OK
+                 : GDEFCORE_ERR_CORRUPT;
+    }
+  }
+  if (s->n == 64) {
+    return GDEFCORE_ERR_LIMIT;
+  }
+  memcpy(s->raw[s->n], tag, len);
+  s->raw[s->n][len] = '\0';
+  memcpy(s->canon[s->n], canon, len + 1);
+  s->n += 1;
+  return GDEFCORE_OK;
+}
+
+static GDEFCORE_Result one_spelling(const GDEFCORE_Allocator * alloc,
+    const GDEFCORE_Patch * files, size_t count, const char * canon,
+    const GDEFCORE_Patch * source) {
+  Spellings * s = (Spellings *)mem0(alloc, sizeof *s);
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  size_t f;
+  if (s == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  if (source != NULL) {
+    rc = spelling_add(s, (const char *)source->bytes, source->len);
+  }
+  for (f = 0; rc == GDEFCORE_OK && f < count; f++) {
+    char got[GDEFCORE_PUBLIC_ID_LEN + 1];
+    const char * tail;
+    size_t tail_len;
+    const char * lang;
+    size_t lang_len;
+    const char * field;
+    size_t field_len;
+    if (!entity_canon(files[f].path, files[f].path_len, got, &tail,
+            &tail_len) ||
+        memcmp(got, canon, GDEFCORE_PUBLIC_ID_LEN) != 0) {
+      continue;
+    }
+    if (tail_len > 6 && memcmp(tail, "/item/", 6) == 0) {
+      const char * slash = span_chr(tail + 6, tail_len - 6, '/');
+      if (slash != NULL) {
+        rc = spelling_add(s, tail + 6, (size_t)(slash - (tail + 6)));
+      }
+    } else if (patch_lang(tail, tail_len, &lang, &lang_len, &field,
+                   &field_len)) {
+      rc = spelling_add(s, lang, lang_len);
+    }
+  }
+  gcu_allocator_free(alloc, s);
+  return rc;
+}
+
 static GDEFCORE_Result stage_parsed_saves(GDEFCORE_Changeset * cs,
     const GDEFCORE_Patch * files, size_t count, const char * canon,
     const GDEFCORE_Limits * cap) {
   const GDEFCORE_Patch * source =
       find_entity_tail(files, count, canon, "/source", 7);
-  GDEFCORE_Result rc = GDEFCORE_OK;
+  GDEFCORE_Result rc;
   size_t f;
+  rc = one_spelling(cs->catalog->alloc, files, count, canon, source);
   /* The source's first: a new record's source is the first language staged. */
-  if (source != NULL) {
+  if (rc == GDEFCORE_OK && source != NULL) {
     rc = stage_parsed_lang(cs, files, count, canon, cap,
         (const char *)source->bytes, source->len);
   }
@@ -7535,6 +7788,8 @@ GDEFCORE_Result gdefcore_entity_query_current(GDEFCORE_Catalog * catalog,
   GDEFSTOR_QueryNode both;
   const GDEFSTOR_QueryNode * kids[3];
   size_t nkids = 0;
+  char tags[GDEFSTOR_QUERY_MAX_LANGUAGES][GDEFCORE_LANGUAGE_TAG_SIZE];
+  GDEFSTOR_QueryLanguage spelled[GDEFSTOR_QUERY_MAX_LANGUAGES];
   GDEFSTOR_QueryResult * result = NULL;
   GDEFSTOR_Type * type = NULL;
   GDEFSTOR_Result src;
@@ -7596,6 +7851,23 @@ GDEFCORE_Result gdefcore_entity_query_current(GDEFCORE_Catalog * catalog,
   both.child_count = nkids;
   q = *query;
   q.where = &both;
+  /* The port compares tags byte for byte; here each has one spelling. More
+   * than the port takes is its refusal to make. */
+  if (q.language_count > 0 &&
+      q.language_count <= GDEFSTOR_QUERY_MAX_LANGUAGES) {
+    size_t l;
+    if (q.languages == NULL) {
+      return GDEFCORE_ERR_INVALID;
+    }
+    for (l = 0; l < q.language_count; l++) {
+      if (!gdefcore_lang_canon(q.languages[l].tag, q.languages[l].len, tags[l],
+              &spelled[l].len)) {
+        return GDEFCORE_ERR_INVALID;
+      }
+      spelled[l].tag = tags[l];
+    }
+    q.languages = spelled;
+  }
   src = gdefstor_entity_query(catalog->store, (const char *)catalog->tenant,
       catalog->tenant_len, type_name, type_name_len, &q, &result);
   if (src != GDEFSTOR_OK) {

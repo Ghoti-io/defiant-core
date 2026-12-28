@@ -602,7 +602,7 @@ class Sweep : public GrantsFixture {
     size_t * lens = NULL;
     size_t count = 0;
     GDEFCORE_Result rc = gdefcore_access_read(catalog_, req, id.data(), id.size(),
-        "en", 2, field, strlen(field), &texts, &lens, &count, NULL);
+        "en", 2, field, strlen(field), &texts, &lens, &count, NULL, NULL);
     std::string out = Texts(rc, texts, lens, count);
     if (rc == GDEFCORE_OK) {
       gdefcore_values_free(catalog_, texts, lens, count);
@@ -658,7 +658,7 @@ class Sweep : public GrantsFixture {
       size_t count = 0;
       GDEFCORE_Result rc = gdefcore_access_revision_values(catalog_, req,
           canary_.data(), canary_.size(), 1, "en", 2, f, strlen(f), &status,
-          &texts, &lens, &count);
+          &texts, &lens, &count, NULL);
       out += std::string(f) + "=" + Texts(rc, texts, lens, count) + ";";
       if (rc == GDEFCORE_OK) {
         gdefcore_values_free(catalog_, texts, lens, count);
@@ -810,7 +810,7 @@ class Sweep : public GrantsFixture {
     char * bytes = NULL;
     size_t n = 0;
     GDEFCORE_Result rc = gdefcore_render_entity(catalog_, req, "card", 4,
-        canary_.data(), canary_.size(), "en", 2, GDEFCORE_RENDER_PAGE_FUEL,
+        canary_.data(), canary_.size(), GDEFCORE_RENDER_PAGE_FUEL,
         &bytes, &n);
     std::string out;
     if (rc != GDEFCORE_OK) {

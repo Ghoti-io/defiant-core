@@ -874,5 +874,30 @@
 #define GDEFCORE_View_Def GHOTIIO_DEFCORE(GDEFCORE_View_Def)
 #define GDEFCORE_View_Param GHOTIIO_DEFCORE(GDEFCORE_View_Param)
 #define GDEFCORE_View_Result GHOTIIO_DEFCORE(GDEFCORE_View_Result)
+#define gdefcore_language_tag GHOTIIO_DEFCORE(gdefcore_language_tag)
+#define gdefcore_language_default GHOTIIO_DEFCORE(gdefcore_language_default)
+#define gdefcore_lang_canon GHOTIIO_DEFCORE(gdefcore_lang_canon)
+#define gdefcore_lang_list GHOTIIO_DEFCORE(gdefcore_lang_list)
+#define gdefcore_lang_chain GHOTIIO_DEFCORE(gdefcore_lang_chain)
+#define gdefcore_lang_read_chain GHOTIIO_DEFCORE(gdefcore_lang_read_chain)
+#define gdefcore_request_declared GHOTIIO_DEFCORE(gdefcore_request_declared)
+#define gdefcore_request_keep_declared \
+  GHOTIIO_DEFCORE(gdefcore_request_keep_declared)
+#define gdefcore_request_set_language \
+  GHOTIIO_DEFCORE(gdefcore_request_set_language)
+#define gdefcore_request_language GHOTIIO_DEFCORE(gdefcore_request_language)
+#define gdefcore_tree_value_language \
+  GHOTIIO_DEFCORE(gdefcore_tree_value_language)
+#define gdefcore_tree_list_language GHOTIIO_DEFCORE(gdefcore_tree_list_language)
+#define gdefcore_ent_tree_set_value_lang \
+  GHOTIIO_DEFCORE(gdefcore_ent_tree_set_value_lang)
+#define gdefcore_ent_tree_set_list_lang \
+  GHOTIIO_DEFCORE(gdefcore_ent_tree_set_list_lang)
+#define gdefcore_ent_resolved_tree GHOTIIO_DEFCORE(gdefcore_ent_resolved_tree)
+#define gdefcore_ent_tree_values GHOTIIO_DEFCORE(gdefcore_ent_tree_values)
+#define GDEFCORE_Chain GHOTIIO_DEFCORE(GDEFCORE_Chain)
+#define gdefcore_ent_tree_value_lang                                           \
+  GHOTIIO_DEFCORE(gdefcore_ent_tree_value_lang)
+#define GDEFCORE_TreeLang GHOTIIO_DEFCORE(GDEFCORE_TreeLang)
 
 #endif /* GHOTI_IO_GDEFCORE_NAMESPACE_H */

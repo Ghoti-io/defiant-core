@@ -31,6 +31,8 @@
 
 #include <gtest/gtest.h>
 
+#include "declare_languages.h"
+
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -192,6 +194,55 @@ TEST_F(Render, Page) {
   EXPECT_EQ(GDEFCORE_OK, rc);
   EXPECT_NE(std::string::npos, page.find("<article"));
   EXPECT_EQ(std::string::npos, page.find("&lt;article"));
+}
+
+/* A page shows each value in the request's language where the site declares it
+ * and the record has it, and in the source's otherwise. */
+TEST_F(Render, APageShowsTheRequestsLanguageAndFallsBack) {
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  GDEFCORE_Result rc = GDEFCORE_ERR_INVALID;
+  Install();
+  Login();
+  /* The kit's post has no translatable field: give its title one. */
+  GDEFCORE_Field fields[3];
+  const char * const names[3] = {"title", "body", "summary"};
+  memset(fields, 0, sizeof fields);
+  for (int i = 0; i < 3; i++) {
+    fields[i].size = sizeof fields[i];
+    fields[i].name = names[i];
+    fields[i].name_len = strlen(names[i]);
+    fields[i].required = i < 2;
+  }
+  fields[0].translatable = 1;
+  GDEFCORE_Changeset * define = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_prepare(catalog_, NULL, 0, &define));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_define(define, "site.post", 9, GDEFCORE_TYPE_CONTENT,
+          fields, 3));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(define, "site.post", 9));
+  gdefcore_changeset_destroy(define);
+  Save("hello-title", "Hello title", "Hello Body", NULL, 1, id);
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr"));
+  GDEFCORE_Changeset * cs = NULL;
+  GDEFCORE_Value value;
+  const char * slot = NULL;
+  size_t len = 0;
+  OneValue(&value, "title", "Bonjour titre", &slot, &len);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_save(cs, id, strlen(id), "fr", 2, &value, 1));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  std::string page = Show(anon_, "hello-title", &rc);
+  EXPECT_EQ(GDEFCORE_OK, rc);
+  EXPECT_NE(std::string::npos, page.find("Hello title")) << page;
+  EXPECT_EQ(std::string::npos, page.find("Bonjour")) << page;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_request_set_language(anon_, "fr", 2));
+  page = Show(anon_, "hello-title", &rc);
+  EXPECT_EQ(GDEFCORE_OK, rc);
+  EXPECT_NE(std::string::npos, page.find("Bonjour titre")) << page;
+  EXPECT_NE(std::string::npos, page.find("Hello Body")) << page;
 }
 
 TEST_F(Render, Manual) {

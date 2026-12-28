@@ -662,7 +662,7 @@ inline std::string ReadLine(World & w, const std::string & who,
   GDEFCORE_Result rc;
   Note("gdefcore_access_read");
   rc = gdefcore_access_read(w.site.catalog, req, id.data(), id.size(), "en", 2,
-      field, strlen(field), &texts, &lens, &count, NULL);
+      field, strlen(field), &texts, &lens, &count, NULL, NULL);
   out = "rc=" + Rc(rc);
   if (texts == (char **)0x1 && lens == (size_t *)0x1 && count == 99) {
     out += " untouched";
@@ -737,7 +737,7 @@ inline std::string RenderEntityLine(World & w, const std::string & who,
   GDEFCORE_Result rc;
   Note("gdefcore_render_entity");
   rc = gdefcore_render_entity(w.site.catalog, req, tmpl, strlen(tmpl),
-      id.data(), id.size(), "en", 2, GDEFCORE_RENDER_PAGE_FUEL, &bytes, &n);
+      id.data(), id.size(), GDEFCORE_RENDER_PAGE_FUEL, &bytes, &n);
   out = "rc=" + Rc(rc);
   if (bytes == (char *)0x1 && n == 99) {
     out += " untouched";
@@ -819,7 +819,7 @@ inline std::string RevisionLine(World & w, const std::string & who,
   GDEFCORE_Result rc;
   Note("gdefcore_access_revision_values");
   rc = gdefcore_access_revision_values(w.site.catalog, req, id.data(), id.size(),
-      seq, "en", 2, field, strlen(field), &status, &texts, &lens, &count);
+      seq, "en", 2, field, strlen(field), &status, &texts, &lens, &count, NULL);
   out = "rc=" + Rc(rc);
   if (texts == (char **)0x1 && lens == (size_t *)0x1 && count == 99 &&
       status == 99) {

@@ -66,6 +66,7 @@
 #include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/core.h>
 #include <ghoti.io/defiant-core/entity.h>
+#include <ghoti.io/defiant-core/language.h>
 #include <ghoti.io/defiant-core/module.h>
 #include <ghoti.io/defiant-core/request.h>
 #include <stddef.h>
@@ -83,14 +84,15 @@ extern "C" {
 /** The label of that permission. */
 #define GDEFCORE_SETTINGS_EDIT_LABEL "Edit settings"
 
-/** The kernel's settings: the site title and the tagline. */
+/** The kernel's settings: the site title, the tagline and the languages. */
 #define GDEFCORE_SETTING_SITE_TITLE "core.site_title"
 #define GDEFCORE_SETTING_TAGLINE "core.tagline"
+/* ::GDEFCORE_SETTING_LANGUAGES (language.h) is the third. */
 /** The group of the kernel's settings, `<module>.<group>`. */
 #define GDEFCORE_SETTINGS_CORE_GROUP "core.site"
 
 /** How many settings the kernel declares. */
-#define GDEFCORE_SETTINGS_BUILTIN 2
+#define GDEFCORE_SETTINGS_BUILTIN 3
 /** Longest `<module>.<group>` key, in bytes. */
 #define GDEFCORE_SETTING_GROUP_MAX 160
 /** Longest text value of a setting that declares no length, in bytes. */

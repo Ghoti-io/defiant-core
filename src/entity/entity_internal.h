@@ -71,6 +71,10 @@ typedef struct GDEFCORE_Vals {
   /* A read's personal values: the subject the port keeps beside each one
    * (story S7), one per value; NULL when none was read with one. */
   GDEFCORE_Text * subjects;
+  /* A composed doc's: the language each value was taken from, and the list
+   * itself, borrowed from the doc it was composed of. NULL elsewhere. */
+  const char ** from;
+  const char * list_from;
 } GDEFCORE_Vals;
 
 struct GDEFCORE_Tree;
@@ -135,6 +139,16 @@ typedef struct GDEFCORE_TreeLocked {
   size_t field_len;
 } GDEFCORE_TreeLocked;
 
+struct GDEFCORE_Chain; /* language_internal.h */
+
+/* The language a value, or a list, of a resolved tree was taken from. */
+typedef struct GDEFCORE_TreeLang {
+  size_t item;
+  char field[65];
+  size_t field_len;
+  char lang[36];
+} GDEFCORE_TreeLang;
+
 struct GDEFCORE_Tree {
   const GDEFCORE_Allocator * alloc;
   GDEFSTOR_Tree * t;
@@ -146,7 +160,26 @@ struct GDEFCORE_Tree {
   /* The per-language lists an item has, empty ones included. */
   GDEFCORE_TreeLocked * lists;
   size_t nlists;
+  /* A read that fell back through languages: never saved. */
+  int resolved;
+  /* Where each value and list was read from; the values' in item order. */
+  GDEFCORE_TreeLang * value_langs;
+  size_t nvalue_langs;
+  size_t cap_value_langs;
+  GDEFCORE_TreeLang * list_langs;
+  size_t nlist_langs;
+  size_t cap_list_langs;
 };
+
+/* Record where a value, or a list, was read from. A NULL @p lang records
+ * nothing. */
+GDEFCORE_Result gdefcore_ent_tree_set_value_lang(struct GDEFCORE_Tree * t,
+    size_t item, const char * field, size_t field_len, const char * lang);
+GDEFCORE_Result gdefcore_ent_tree_set_list_lang(struct GDEFCORE_Tree * t,
+    size_t item, const char * field, size_t field_len, const char * lang);
+/* The recorded language of a value, or NULL. */
+const char * gdefcore_ent_tree_value_lang(const struct GDEFCORE_Tree * t,
+    size_t item, const char * field, size_t field_len);
 
 GDEFCORE_Result gdefcore_ent_tree_new(const GDEFCORE_Allocator * alloc,
     struct GDEFCORE_Tree ** out);
@@ -444,14 +477,33 @@ GDEFCORE_Result gdefcore_ent_compose_chain(const GDEFCORE_Allocator * alloc,
     const GDEFSTOR_QueryLanguage * chain, size_t nchain, GDEFCORE_Doc * out);
 
 /*
- * The values of @p field of a stored entity, resolved: language @p lang where
- * it has a value and the source's where it has none, or with @p lang NULL or
- * empty the source's. As gdefcore_entity_values() otherwise.
+ * A stored entity as a read in @p chain shows it (language.h): the @p view of
+ * it, or with @p seq not 0 that revision. Built-in types, whose values are all
+ * in one language, read the tag asked for, else the source. The tree is marked
+ * resolved and says where each value came from.
+ */
+GDEFCORE_Result gdefcore_ent_resolved_tree(GDEFCORE_Catalog * catalog,
+    int view, uint64_t seq, const char * id, size_t id_len,
+    const struct GDEFCORE_Chain * chain, struct GDEFCORE_Tree ** out_tree);
+
+/*
+ * The values of root field @p field of a resolved tree, as
+ * gdefcore_entity_values() gives them: ERR_INVALID when it has none.
+ * @p out_langs, when not NULL, takes the language of each.
+ */
+GDEFCORE_Result gdefcore_ent_tree_values(GDEFCORE_Catalog * catalog,
+    const struct GDEFCORE_Tree * tree, const char * field, size_t field_len,
+    char *** out_texts, size_t ** out_lens, size_t * out_count,
+    char *** out_langs);
+
+/*
+ * gdefcore_ent_resolved_tree() and gdefcore_ent_tree_values() of one field of
+ * the current view or the published one. A NULL @p chain reads the source.
  */
 GDEFCORE_Result gdefcore_ent_values_resolved(GDEFCORE_Catalog * catalog,
-    int view, const char * id, size_t id_len, const char * lang,
-    size_t lang_len, const char * field, size_t field_len, char *** out_texts,
-    size_t ** out_lens, size_t * out_count);
+    int view, const char * id, size_t id_len,
+    const struct GDEFCORE_Chain * chain, const char * field, size_t field_len,
+    char *** out_texts, size_t ** out_lens, size_t * out_count);
 
 /*
  * Whether @p in, staged in a language that is not the source, changes nothing

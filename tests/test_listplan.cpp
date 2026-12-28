@@ -46,6 +46,8 @@
 
 #include <gtest/gtest.h>
 
+#include "declare_languages.h"
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -375,7 +377,8 @@ GDEFCORE_Access_List ToQuery(const Q & q) {
   a.size = sizeof a;
   a.type_name = q.type.c_str();
   a.type_name_len = q.type.size();
-  a.lang = q.lang.c_str();
+  /* "" asks for no language: the request's. */
+  a.lang = q.lang.empty() ? NULL : q.lang.c_str();
   a.lang_len = q.lang.size();
   if (!q.filter_field.empty()) {
     a.filter_field = q.filter_field.c_str();
@@ -704,6 +707,7 @@ TEST(ListPlan, ConditionsAgreeWithTheEvaluator) {
   size_t with_failure = 0;
   for (int backend : Backends()) {
     Site site(backend);
+    ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(site.catalog, "en fr de"));
     Rng rng(backend + 11);
     World w = MakeWorld(site, rng, 45);
     std::vector<std::string> all = w.blogs;
@@ -892,6 +896,7 @@ TEST(ListPlan, ListsAgreeWithTheEvaluatedList) {
   size_t paged = 0;
   for (int backend : Backends()) {
     Site site(backend);
+    ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(site.catalog, "en fr de"));
     Rng rng(backend + 101);
     World w = MakeWorld(site, rng, 50);
     /* Principals with random read grants; some are agents of the people. */
@@ -1622,6 +1627,7 @@ TEST(ListPlan, ADraftIsNeverInAList) {
 TEST(ListPlan, AGrantReadsTheSourceWhateverTheListsLanguage) {
   for (int backend : Backends()) {
     Site site(backend);
+    ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(site.catalog, "en fr de"));
     site.Role("seer");
     ASSERT_EQ(GDEFCORE_OK,
         site.Declare("Read open", "read", 0, "(= field.group \"open\")"));
@@ -1709,7 +1715,7 @@ TEST(ListPlan, AGrantReadsTheSourceWhateverTheListsLanguage) {
         size_t n = 0;
         int locked = 0;
         GDEFCORE_Result rc = gdefcore_access_read(site.catalog, site.Req(p),
-            id.c_str(), id.size(), lang, 2, "title", 5, &texts, &lens, &n, &locked);
+            id.c_str(), id.size(), lang, 2, "title", 5, &texts, &lens, &n, &locked, NULL);
         bool saw = rc == GDEFCORE_OK && n > 0 && !locked;
         if (rc == GDEFCORE_OK) {
           gdefcore_values_free(site.catalog, texts, lens, n);

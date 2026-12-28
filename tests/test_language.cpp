@@ -32,7 +32,9 @@
 
 #include <gtest/gtest.h>
 
+#include "declare_languages.h"
 #include "fail_nth.h"
+#include "grants_fixture.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -63,6 +65,43 @@ GDEFCORE_Field Field(const char * name, int many, int translatable,
   f.per_language = per_language;
   f.required = required;
   return f;
+}
+
+struct Flat {
+  const char * field;
+  Strings texts;
+};
+
+/* A flat save of one language into record @p id, applied. */
+GDEFCORE_Result SaveFlat(GDEFCORE_Catalog * catalog, const std::string & id,
+    const char * lang, const std::vector<Flat> & flat) {
+  std::vector<std::vector<const char *>> texts(flat.size());
+  std::vector<std::vector<size_t>> lens(flat.size());
+  std::vector<GDEFCORE_Value> values(flat.size());
+  for (size_t i = 0; i < flat.size(); i++) {
+    for (const std::string & t : flat[i].texts) {
+      texts[i].push_back(t.data());
+      lens[i].push_back(t.size());
+    }
+    memset(&values[i], 0, sizeof values[i]);
+    values[i].size = sizeof values[i];
+    values[i].field = flat[i].field;
+    values[i].field_len = strlen(flat[i].field);
+    values[i].texts = texts[i].data();
+    values[i].text_lens = lens[i].data();
+    values[i].count = texts[i].size();
+  }
+  GDEFCORE_Changeset * cs = NULL;
+  GDEFCORE_Result rc = gdefcore_changeset_prepare(catalog, NULL, 0, &cs);
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_entity_save(cs, id.data(), id.size(), lang, strlen(lang),
+        values.data(), values.size());
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_changeset_apply(cs, NULL, 0);
+  }
+  gdefcore_changeset_destroy(cs);
+  return rc;
 }
 
 class Language : public ::testing::Test {
@@ -106,40 +145,8 @@ class Language : public ::testing::Test {
     return seq;
   }
 
-  /* One field's values through a flat save of one language, applied. */
-  struct Flat {
-    const char * field;
-    Strings texts;
-  };
-
   GDEFCORE_Result Save(const char * lang, const std::vector<Flat> & flat) {
-    std::vector<std::vector<const char *>> texts(flat.size());
-    std::vector<std::vector<size_t>> lens(flat.size());
-    std::vector<GDEFCORE_Value> values(flat.size());
-    for (size_t i = 0; i < flat.size(); i++) {
-      for (const std::string & t : flat[i].texts) {
-        texts[i].push_back(t.data());
-        lens[i].push_back(t.size());
-      }
-      memset(&values[i], 0, sizeof values[i]);
-      values[i].size = sizeof values[i];
-      values[i].field = flat[i].field;
-      values[i].field_len = strlen(flat[i].field);
-      values[i].texts = texts[i].data();
-      values[i].text_lens = lens[i].data();
-      values[i].count = texts[i].size();
-    }
-    GDEFCORE_Changeset * cs = NULL;
-    GDEFCORE_Result rc = gdefcore_changeset_prepare(catalog_, NULL, 0, &cs);
-    if (rc == GDEFCORE_OK) {
-      rc = gdefcore_entity_save(cs, id_.data(), id_.size(), lang,
-          strlen(lang), values.data(), values.size());
-    }
-    if (rc == GDEFCORE_OK) {
-      rc = gdefcore_changeset_apply(cs, NULL, 0);
-    }
-    gdefcore_changeset_destroy(cs);
-    return rc;
+    return SaveFlat(catalog_, id_, lang, flat);
   }
 
   GDEFCORE_Result SaveTree(const char * lang, const GDEFCORE_Tree * tree) {
@@ -786,6 +793,7 @@ int main(int argc, char ** argv) {
  * source's where it has none, list item by list item and per-language list by
  * list; with no language it reads the source. */
 TEST_F(Language, AConditionFallsBackToTheSource) {
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr de"));
   ASSERT_EQ(GDEFCORE_OK,
       Save("en", {{"title", {"Hello"}}, {"code", {"c1"}}, {"tags", {"a", "b"}},
                      {"words", {"one"}}}));
@@ -845,4 +853,661 @@ TEST_F(Language, AConditionFallsBackToTheSource) {
   gdefcore_request_destroy(req);
 }
 
+namespace {
 
+/* ---- what a read falls back through ------------------------------------- */
+
+const char kDoc[] = "site.doc";
+
+/* Each value as "text@language", read resolved. */
+typedef Strings Shown;
+
+class Fallback : public gfx::GrantsFixture {
+ protected:
+  std::string reader_;
+
+  void SetUp() override {
+    gfx::GrantsFixture::SetUp();
+    GDEFCORE_Field fields[6] = {
+        Field("title", 0, 1, 0, 1),
+        Field("summary", 0, 1, 0),
+        Field("body", 0, 1, 0),
+        Field("code", 0, 0, 0),
+        Field("tags", 1, 1, 0),
+        Field("words", 1, 0, 1),
+    };
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_type_define(catalog_, kDoc, strlen(kDoc),
+            GDEFCORE_TYPE_CONTENT, fields, 6));
+    Declare(gfx::Perm("Read docs", "read", GDEFCORE_ACCESS_ANY, kDoc));
+    Declare(gfx::Perm("Read history", GDEFCORE_ACTION_REVISIONS_READ,
+        GDEFCORE_ACCESS_ANY, kDoc));
+    Role("members");
+    Grant("members", "Read docs");
+    Grant("members", "Read history");
+    reader_ = Principal("members");
+  }
+
+  std::string NewDoc() {
+    char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_create(catalog_, kDoc, strlen(kDoc), id, NULL));
+    return id;
+  }
+
+  GDEFCORE_Result Save(const std::string & id, const char * lang,
+      const std::vector<Flat> & flat) {
+    return SaveFlat(catalog_, id, lang, flat);
+  }
+
+  /* Store core.languages, saying why not in @p why. */
+  GDEFCORE_Result Declared(const std::string & list,
+      std::string * why = NULL) {
+    GDEFCORE_Changeset * cs = NULL;
+    GDEFCORE_Result rc = gdefcore_settings_declare(catalog_);
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_changeset_prepare(catalog_, NULL, 0, &cs);
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_settings_stage(cs, GDEFCORE_SETTING_LANGUAGES,
+          strlen(GDEFCORE_SETTING_LANGUAGES), list.data(), list.size(), NULL);
+    }
+    if (why != NULL && cs != NULL) {
+      size_t n = 0;
+      const char * text = gdefcore_changeset_refusal(cs, &n);
+      why->assign(text == NULL ? "" : text, n);
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_changeset_apply(cs, "core.setting", 12);
+    }
+    gdefcore_changeset_destroy(cs);
+    return rc;
+  }
+
+  GDEFCORE_Request * In(const char * lang) {
+    GDEFCORE_Request * r = Req(reader_);
+    if (lang != NULL) {
+      EXPECT_EQ(GDEFCORE_OK,
+          gdefcore_request_set_language(r, lang, strlen(lang)));
+    }
+    return r;
+  }
+
+  static Shown Zip(GDEFCORE_Catalog * catalog, char ** texts, size_t * lens,
+      size_t count, char ** langs) {
+    Shown out;
+    for (size_t i = 0; i < count; i++) {
+      out.push_back(std::string(texts[i], lens[i]) + "@" +
+          (langs == NULL ? "" : langs[i]));
+    }
+    gdefcore_values_free(catalog, texts, lens, count);
+    gdefcore_values_free(catalog, langs, NULL, langs == NULL ? 0 : count);
+    return out;
+  }
+
+  Shown Get(GDEFCORE_Request * r, const std::string & id, const char * field,
+      const char * lang = NULL) {
+    char ** texts = NULL;
+    size_t * lens = NULL;
+    size_t count = 0;
+    char ** langs = NULL;
+    GDEFCORE_Result rc = gdefcore_access_read(catalog_, r, id.data(),
+        id.size(), lang, lang == NULL ? 0 : strlen(lang), field,
+        strlen(field), &texts, &lens, &count, NULL, &langs);
+    if (rc != GDEFCORE_OK) {
+      return Shown{rc == GDEFCORE_ERR_INVALID ? "<invalid>" : "<error>"};
+    }
+    return Zip(catalog_, texts, lens, count, langs);
+  }
+
+  /* The language of per-language list `words` in a tree read, or "-" when the
+   * tree has no list. */
+  std::string ListLanguage(GDEFCORE_Request * r, const std::string & id,
+      size_t * out_items = NULL) {
+    GDEFCORE_Tree * t = NULL;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_access_tree(catalog_, r, id.data(), id.size(), NULL, 0, &t));
+    if (t == NULL) {
+      return "<none>";
+    }
+    std::string out = "-";
+    const char * lang = NULL;
+    size_t n = 0;
+    if (gdefcore_tree_has_list(t, 0, "words", 5) &&
+        gdefcore_tree_list_language(t, 0, "words", 5, &lang, &n) ==
+            GDEFCORE_OK) {
+      out = std::string(lang, n);
+    }
+    if (out_items != NULL) {
+      *out_items = gdefcore_tree_child_count(t, 0, "words", 5);
+    }
+    gdefcore_tree_free(t);
+    return out;
+  }
+
+  uint64_t Head(const std::string & id) {
+    uint64_t seq = 0;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_revision(catalog_, id.data(), id.size(), &seq));
+    return seq;
+  }
+
+  GDEFCORE_Tree * Exact(const std::string & id, const char * lang) {
+    GDEFCORE_Tree * t = NULL;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_tree(catalog_, NULL, GDEFCORE_VIEW_CURRENT, id.data(),
+            id.size(), lang, strlen(lang), &t))
+        << lang;
+    return t;
+  }
+
+  /* Translate the @p k-th tag of the source into @p lang. */
+  void TranslateTag(const std::string & id, const char * lang, size_t k,
+      const std::string & text) {
+    GDEFCORE_Tree * source = Exact(id, "en");
+    ASSERT_NE(nullptr, source);
+    size_t at = 0;
+    GDEFCORE_TreeItem it;
+    memset(&it, 0, sizeof it);
+    it.size = sizeof it;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_child(source, 0, "tags", 4, k, &at));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_item(source, at, &it));
+    GDEFCORE_Tree * t = Exact(id, lang);
+    ASSERT_NE(nullptr, t);
+    size_t mine = 0;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_tree_add(t, 0, "tags", 4, it.id, &mine));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_tree_set(t, mine, NULL, 0, text.data(), text.size()));
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_tree_save(cs, id.data(), id.size(), lang, strlen(lang), t));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+    gdefcore_tree_free(source);
+    gdefcore_tree_free(t);
+  }
+
+  Strings List(GDEFCORE_Request * r, const char * lang,
+      const char * filter, const char * sort, int flags) {
+    GDEFCORE_Access_List q;
+    memset(&q, 0, sizeof q);
+    q.size = sizeof q;
+    q.type_name = kDoc;
+    q.type_name_len = strlen(kDoc);
+    q.lang = lang;
+    q.lang_len = lang == NULL ? 0 : strlen(lang);
+    if (filter != NULL) {
+      q.filter_field = "title";
+      q.filter_field_len = 5;
+      q.filter_text = filter;
+      q.filter_text_len = strlen(filter);
+    }
+    if (sort != NULL) {
+      q.sort_field = sort;
+      q.sort_field_len = strlen(sort);
+    }
+    q.flags = flags;
+    char ** ids = NULL;
+    size_t n = 0;
+    Strings out;
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_access_list(catalog_, r, &q, &ids, &n));
+    for (size_t i = 0; i < n; i++) {
+      out.push_back(ids[i]);
+    }
+    gdefcore_access_free(catalog_, ids, n);
+    return out;
+  }
+
+  std::string Key(GDEFCORE_Request * r) {
+    char * k = NULL;
+    size_t n = 0;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_access_render_key(catalog_, r, NULL, 0, NULL, 0, &k, &n));
+    std::string out(k == NULL ? "" : k, n);
+    gdefcore_text_free(catalog_, k);
+    return out;
+  }
+};
+
+TEST_F(Fallback, EachValueComesFromTheFirstLanguageThatHasIt) {
+  ASSERT_EQ(GDEFCORE_OK, Declared("en fr fr-CA de"));
+  std::string id = NewDoc();
+  ASSERT_EQ(GDEFCORE_OK,
+      Save(id, "en", {{"title", {"T"}}, {"summary", {"S"}}, {"body", {"B"}},
+                         {"code", {"c"}}, {"tags", {"a", "b", "c"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "fr", {{"title", {"T-fr"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "fr-CA", {{"summary", {"S-ca"}}}));
+  TranslateTag(id, "fr", 1, "b-fr");
+  GDEFCORE_Request * r = In("fr-CA");
+  EXPECT_EQ((Shown{"T-fr@fr"}), Get(r, id, "title"));
+  EXPECT_EQ((Shown{"S-ca@fr-CA"}), Get(r, id, "summary"));
+  EXPECT_EQ((Shown{"B@en"}), Get(r, id, "body"));
+  EXPECT_EQ((Shown{"c@en"}), Get(r, id, "code"));
+  EXPECT_EQ((Shown{"a@en", "b-fr@fr", "c@en"}), Get(r, id, "tags"));
+  /* The tree says the same. */
+  GDEFCORE_Tree * t = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_access_tree(catalog_, r, id.data(), id.size(), NULL, 0, &t));
+  const char * lang = NULL;
+  size_t n = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_tree_value_language(t, 0, "title", 5, &lang, &n));
+  EXPECT_EQ("fr", std::string(lang, n));
+  size_t at = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_child(t, 0, "tags", 4, 1, &at));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_tree_value_language(t, at, NULL, 0, &lang, &n));
+  EXPECT_EQ("fr", std::string(lang, n));
+  gdefcore_tree_free(t);
+  /* An exact read says nothing of languages, and reads no other. */
+  t = Exact(id, "fr-CA");
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_tree_value_language(t, 0, "summary", 7, &lang, &n));
+  const char * text = NULL;
+  EXPECT_TRUE(gdefcore_tree_get(t, 0, "title", 5, &text, &n) != GDEFCORE_OK ||
+      text == NULL);
+  gdefcore_tree_free(t);
+  /* Undeclared: es-MX reads the source, fr-BE the fr chain. */
+  EXPECT_EQ((Shown{"T@en"}), Get(In("es-MX"), id, "title"));
+  EXPECT_EQ((Shown{"T-fr@fr"}), Get(In("fr-BE"), id, "title"));
+  /* A request with no language reads the site's default. */
+  EXPECT_EQ((Shown{"T@en"}), Get(In(NULL), id, "title"));
+}
+
+TEST_F(Fallback, NothingDeclaredReadsAsEnglishOnly) {
+  std::string id = NewDoc();
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "en", {{"title", {"T"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "fr", {{"title", {"T-fr"}}}));
+  EXPECT_EQ((Shown{"T@en"}), Get(In("fr"), id, "title"));
+}
+
+TEST_F(Fallback, TheSourceStopsTheChain) {
+  ASSERT_EQ(GDEFCORE_OK, Declared("en fr fr-CA de"));
+  /* Source fr, translated into en only: fr-CA reads the fr value. */
+  std::string id = NewDoc();
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "fr", {{"title", {"Titre"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "en", {{"title", {"Title"}}}));
+  EXPECT_EQ((Shown{"Titre@fr"}), Get(In("fr-CA"), id, "title"));
+  EXPECT_EQ((Shown{"Title@en"}), Get(In("en"), id, "title"));
+  /* Source fr-CA with no list of its own: fr's list is past the source. */
+  std::string ca = NewDoc();
+  ASSERT_EQ(GDEFCORE_OK, Save(ca, "fr-CA", {{"title", {"Titre"}}}));
+  ASSERT_EQ(GDEFCORE_OK,
+      Save(ca, "fr", {{"title", {"T"}}, {"words", {"a"}}}));
+  EXPECT_EQ("-", ListLanguage(In("fr-CA"), ca));
+  EXPECT_EQ((Shown{"Titre@fr-CA"}), Get(In("fr-CA"), ca, "title"));
+  /* A value the source lacks: read where set, absent elsewhere. */
+  std::string lacks = NewDoc();
+  ASSERT_EQ(GDEFCORE_OK, Save(lacks, "en", {{"title", {"T"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save(lacks, "fr", {{"summary", {"R"}}}));
+  EXPECT_EQ((Shown{"R@fr"}), Get(In("fr"), lacks, "summary"));
+  EXPECT_EQ((Shown{"<invalid>"}), Get(In("de"), lacks, "summary"));
+}
+
+TEST_F(Fallback, APerLanguageListFallsBackWhole) {
+  ASSERT_EQ(GDEFCORE_OK, Declared("en fr fr-CA"));
+  std::string id = NewDoc();
+  ASSERT_EQ(GDEFCORE_OK,
+      Save(id, "en", {{"title", {"T"}}, {"words", {"x", "y"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "fr", {{"words", {"a"}}}));
+  size_t items = 9;
+  EXPECT_EQ("fr", ListLanguage(In("fr-CA"), id, &items));
+  EXPECT_EQ(1u, items);
+  EXPECT_EQ((Shown{"a@fr"}), Get(In("fr-CA"), id, "words"));
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "fr-CA", {{"words", {}}}));
+  EXPECT_EQ("fr-CA", ListLanguage(In("fr-CA"), id, &items));
+  EXPECT_EQ(0u, items);
+}
+
+TEST_F(Fallback, ATagHasOneSpelling) {
+  GDEFCORE_Request * r = In("FR-ca");
+  size_t n = 0;
+  const char * got = gdefcore_request_language(r, &n);
+  ASSERT_NE(nullptr, got);
+  EXPECT_EQ("fr-CA", std::string(got, n));
+  ASSERT_EQ(GDEFCORE_OK, Declared("en fr-ca es-mx"));
+  std::string id = NewDoc();
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "en", {{"title", {"T"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "ES-mx", {{"title", {"M"}}}));
+  char ** langs = NULL;
+  size_t * lens = NULL;
+  size_t count = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_languages(catalog_, id.data(), id.size(), &langs, &lens,
+          &count));
+  Strings stored;
+  for (size_t i = 0; i < count; i++) {
+    stored.push_back(std::string(langs[i], lens[i]));
+  }
+  gdefcore_values_free(catalog_, langs, lens, count);
+  EXPECT_NE(stored.end(), std::find(stored.begin(), stored.end(), "es-MX"));
+  EXPECT_EQ(2u, stored.size());
+  EXPECT_EQ((Shown{"M@es-MX"}), Get(In("es-mx"), id, "title", "es-MX"));
+
+  /* A patch naming fr-ca stages fr-CA. */
+  auto patched = [&](bool both) {
+    GDEFCORE_Changeset * cs = NULL;
+    GDEFCORE_Changeset * parsed = NULL;
+    GDEFCORE_Patch * files = NULL;
+    size_t nfiles = 0;
+    GDEFCORE_Result rc = gdefcore_changeset_prepare(catalog_, NULL, 0, &cs);
+    if (rc == GDEFCORE_OK) {
+      std::vector<const char *> t = {"Ca", "Resume"};
+      std::vector<size_t> tn = {2, 6};
+      GDEFCORE_Value v[2];
+      memset(v, 0, sizeof v);
+      for (int i = 0; i < 2; i++) {
+        v[i].size = sizeof v[i];
+        v[i].field = i == 0 ? "title" : "summary";
+        v[i].field_len = strlen(v[i].field);
+        v[i].texts = &t[i];
+        v[i].text_lens = &tn[i];
+        v[i].count = 1;
+      }
+      rc = gdefcore_entity_save(cs, id.data(), id.size(), "fr-CA", 5, v, 2);
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_changeset_serialize(cs, &files, &nfiles);
+    }
+    size_t renamed = 0;
+    for (size_t f = 0; rc == GDEFCORE_OK && f < nfiles; f++) {
+      std::string path(files[f].path, files[f].path_len);
+      size_t at = path.find("/fr-CA/");
+      if (at != std::string::npos && (!both || renamed == 0)) {
+        memcpy(files[f].path + at, "/fr-ca/", 7);
+        renamed++;
+      }
+    }
+    EXPECT_GT(renamed, 0u);
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_changeset_parse(catalog_, files, nfiles, NULL, &parsed);
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_changeset_apply(parsed, NULL, 0);
+    }
+    gdefcore_patch_free(catalog_, files, nfiles);
+    gdefcore_changeset_destroy(parsed);
+    gdefcore_changeset_destroy(cs);
+    return rc;
+  };
+  /* Two spellings of one language in a changeset: refused. */
+  EXPECT_EQ(GDEFCORE_ERR_CORRUPT, patched(true));
+  ASSERT_EQ(GDEFCORE_OK, patched(false));
+  EXPECT_EQ((Shown{"Ca@fr-CA"}), Get(In("fr-CA"), id, "title"));
+}
+
+TEST_F(Fallback, ABadTagIsRefusedAndNothingIsRead) {
+  std::string id = NewDoc();
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "en", {{"title", {"T"}}}));
+  GDEFCORE_Request * r = In("en");
+  for (const std::string & bad :
+      {std::string(), std::string(36, 'a'), std::string("fr_CA"),
+          std::string("-fr"), std::string("fr-"), std::string("1a")}) {
+    char ** texts = NULL;
+    size_t * lens = NULL;
+    size_t count = 7;
+    char ** langs = NULL;
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_access_read(catalog_, r, id.data(), id.size(), bad.data(),
+            bad.size(), "title", 5, &texts, &lens, &count, NULL, &langs))
+        << bad;
+    EXPECT_EQ(nullptr, texts);
+    GDEFCORE_Tree * t = NULL;
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_access_tree(catalog_, r, id.data(), id.size(), bad.data(),
+            bad.size(), &t));
+    EXPECT_EQ(nullptr, t);
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_request_set_language(r, bad.data(), bad.size()));
+    EXPECT_EQ(GDEFCORE_ERR_INVALID, Save(id, bad.c_str(), {{"title", {"x"}}}))
+        << bad;
+  }
+}
+
+TEST_F(Fallback, ADeclarationThatIsNotOneIsNotSaved) {
+  std::string many;
+  for (int i = 0; i < 65; i++) {
+    many += std::string(i == 0 ? "" : " ") + "a" +
+        (char)('a' + i / 26) + (char)('a' + i % 26);
+  }
+  const std::pair<std::string, std::string> bad[] = {
+      {"en f_r", "f_r"},
+      {"en fr EN", "en"},
+      {"", ""},
+      {many, ""},
+      {"en a-b1-c2-d3-e4-f5-g6-h7-i8", "a-b1-c2"},
+  };
+  for (const auto & c : bad) {
+    std::string why;
+    EXPECT_EQ(GDEFCORE_ERR_INVALID, Declared(c.first, &why)) << c.first;
+    EXPECT_FALSE(why.empty()) << c.first;
+    EXPECT_NE(std::string::npos, why.find(c.second)) << why;
+  }
+  ASSERT_EQ(GDEFCORE_OK, Declared("EN fr-ca"));
+  char * value = NULL;
+  size_t n = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_settings_get(catalog_, GDEFCORE_SETTING_LANGUAGES,
+          strlen(GDEFCORE_SETTING_LANGUAGES), &value, &n, NULL));
+  EXPECT_EQ("en fr-CA", std::string(value, n));
+  gdefcore_text_free(catalog_, value);
+  char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_language_default(catalog_, tag, &n));
+  EXPECT_STREQ("en", tag);
+}
+
+TEST_F(Fallback, ALanguageTakenOutOfTheListIsSkippedAndKept) {
+  ASSERT_EQ(GDEFCORE_OK, Declared("en fr fr-CA"));
+  std::string id = NewDoc();
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "en", {{"title", {"T"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "fr", {{"title", {"T-fr"}}}));
+  EXPECT_EQ((Shown{"T-fr@fr"}), Get(In("fr-CA"), id, "title"));
+  std::string before = Key(In("fr-CA"));
+  ASSERT_EQ(GDEFCORE_OK, Declared("en fr-CA"));
+  EXPECT_EQ((Shown{"T@en"}), Get(In("fr-CA"), id, "title"));
+  EXPECT_NE(before, Key(In("fr-CA")));
+  GDEFCORE_Tree * t = Exact(id, "fr");
+  const char * text = NULL;
+  size_t n = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_get(t, 0, "title", 5, &text, &n));
+  EXPECT_EQ("T-fr", std::string(text, n));
+  gdefcore_tree_free(t);
+}
+
+TEST_F(Fallback, ARenderKeyCoversTheLanguageRead) {
+  ASSERT_EQ(GDEFCORE_OK, Declared("en fr"));
+  std::string id = NewDoc();
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "en", {{"title", {"T"}}}));
+  EXPECT_NE(Key(In("en")), Key(In("fr")));
+  /* The request's own chain, however it is asked for. */
+  GDEFCORE_Request * r = In("fr");
+  Get(r, id, "title");
+  Get(r, id, "title", "FR");
+  EXPECT_EQ(1, gdefcore_request_cacheable(r));
+  /* Another chain: no key of this request covers it. */
+  Get(r, id, "title", "en");
+  EXPECT_EQ(0, gdefcore_request_cacheable(r));
+  GDEFCORE_Request * l = In("fr");
+  List(l, "en", NULL, NULL, 0);
+  EXPECT_EQ(0, gdefcore_request_cacheable(l));
+}
+
+TEST_F(Fallback, AListFiltersAndSortsByTheValueShown) {
+  ASSERT_EQ(GDEFCORE_OK, Declared("en fr fr-CA"));
+  std::string a = NewDoc();
+  std::string b = NewDoc();
+  std::string c = NewDoc();
+  ASSERT_EQ(GDEFCORE_OK, Save(a, "en", {{"title", {"m"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save(b, "en", {{"title", {"n"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save(c, "en", {{"title", {"o"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save(c, "fr", {{"title", {"a"}}}));
+  for (int flags : {0, (int)GDEFCORE_ACCESS_LIST_EVALUATE}) {
+    EXPECT_EQ((Strings{c, a, b}), List(In("fr-CA"), NULL, NULL, "title", flags))
+        << flags;
+    EXPECT_EQ((Strings{a, b, c}), List(In("en"), NULL, NULL, "title", flags))
+        << flags;
+    EXPECT_EQ(Strings{c}, List(In("fr-CA"), NULL, "a", NULL, flags)) << flags;
+    EXPECT_EQ(Strings(), List(In("fr-CA"), NULL, "o", NULL, flags)) << flags;
+    EXPECT_EQ(Strings{a}, List(In("fr-CA"), NULL, "m", NULL, flags)) << flags;
+  }
+}
+
+/* The store's query and core's composing of a tree are two implementations of
+ * one rule: over generated records they give one answer. */
+TEST_F(Fallback, TheStoreAndTheTreeAgreeOnWhatIsShown) {
+  ASSERT_EQ(GDEFCORE_OK, Declared("en fr fr-CA de"));
+  const char * const langs[] = {"en", "fr", "fr-CA", "de"};
+  uint32_t seed = 12345;
+  auto next = [&](uint32_t n) {
+    seed = seed * 1103515245u + 12345u;
+    return (seed >> 16) % n;
+  };
+  std::vector<std::string> ids;
+  for (int i = 0; i < 40; i++) {
+    std::string id = NewDoc();
+    const char * source = langs[next(4)];
+    ASSERT_EQ(GDEFCORE_OK,
+        Save(id, source, {{"title", {"v" + std::to_string(next(4))}}}));
+    for (const char * lang : langs) {
+      if (strcmp(lang, source) != 0 && next(2) == 0) {
+        ASSERT_EQ(GDEFCORE_OK,
+            Save(id, lang, {{"title", {"v" + std::to_string(next(4))}}}));
+      }
+    }
+    ids.push_back(id);
+  }
+  for (const char * lang : {"en", "fr", "fr-CA", "de", "es"}) {
+    GDEFCORE_Request * r = In(lang);
+    std::map<std::string, std::string> shown;
+    for (const std::string & id : ids) {
+      Shown got = Get(r, id, "title");
+      ASSERT_EQ(1u, got.size());
+      shown[id] = got[0].substr(0, got[0].find('@'));
+    }
+    for (int v = 0; v < 4; v++) {
+      std::string want = "v" + std::to_string(v);
+      std::set<std::string> expect;
+      for (const std::string & id : ids) {
+        if (shown[id] == want) {
+          expect.insert(id);
+        }
+      }
+      for (int flags : {0, (int)GDEFCORE_ACCESS_LIST_EVALUATE}) {
+        Strings got = List(r, NULL, want.c_str(), NULL, flags);
+        EXPECT_EQ(expect, std::set<std::string>(got.begin(), got.end()))
+            << lang << " " << want << " " << flags;
+      }
+    }
+  }
+}
+
+TEST_F(Fallback, ARevisionIsReadOverTheLanguagesItHeld) {
+  ASSERT_EQ(GDEFCORE_OK, Declared("en fr"));
+  std::string id = NewDoc();
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "en", {{"title", {"T"}}}));
+  uint64_t first = Head(id);
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "fr", {{"title", {"T-fr"}}}));
+  uint64_t second = Head(id);
+  auto at = [&](uint64_t seq) {
+    int status = 0;
+    char ** texts = NULL;
+    size_t * lens = NULL;
+    size_t count = 0;
+    char ** languages = NULL;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_access_revision_values(catalog_, In("fr"), id.data(),
+            id.size(), seq, NULL, 0, "title", 5, &status, &texts, &lens,
+            &count, &languages));
+    return Zip(catalog_, texts, lens, count, languages);
+  };
+  EXPECT_EQ((Shown{"T@en"}), at(first));
+  EXPECT_EQ((Shown{"T-fr@fr"}), at(second));
+}
+
+TEST_F(Fallback, AResolvedTreeIsNeverSaved) {
+  ASSERT_EQ(GDEFCORE_OK, Declared("en fr"));
+  std::string id = NewDoc();
+  ASSERT_EQ(GDEFCORE_OK,
+      Save(id, "en", {{"title", {"T"}}, {"body", {"B"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "fr", {{"title", {"T-fr"}}}));
+  uint64_t head = Head(id);
+  GDEFCORE_Tree * t = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_access_tree(catalog_, In("fr"), id.data(), id.size(), NULL, 0,
+          &t));
+  for (int draft = 0; draft < 2; draft++) {
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        draft ? gdefcore_tree_save_draft(cs, id.data(), id.size(), "fr", 2, t)
+              : gdefcore_tree_save(cs, id.data(), id.size(), "fr", 2, t));
+    size_t n = 0;
+    const char * why = gdefcore_changeset_refusal(cs, &n);
+    ASSERT_NE(nullptr, why);
+    EXPECT_NE(std::string::npos, std::string(why, n).find("resolved"));
+    gdefcore_changeset_destroy(cs);
+  }
+  gdefcore_tree_free(t);
+  EXPECT_EQ(head, Head(id));
+  /* The language's own tree saved unchanged is no revision and no row. */
+  t = Exact(id, "fr");
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_tree_save(cs, id.data(), id.size(), "fr", 2, t));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  gdefcore_tree_free(t);
+  EXPECT_EQ(head, Head(id));
+}
+
+TEST_F(Fallback, ARecordWithNoTranslationReadsItsSource) {
+  ASSERT_EQ(GDEFCORE_OK, Declared("en fr"));
+  std::string id = NewDoc();
+  ASSERT_EQ(GDEFCORE_OK, Save(id, "en", {{"title", {"T"}}}));
+  GDEFCORE_Tree * t = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_access_tree(catalog_, In("fr"), id.data(), id.size(), NULL, 0,
+          &t));
+  const char * text = NULL;
+  size_t n = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_get(t, 0, "title", 5, &text, &n));
+  EXPECT_EQ("T", std::string(text, n));
+  gdefcore_tree_free(t);
+  /* A record the principal may not see is still not there. */
+  t = NULL;
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_access_tree(catalog_, Req(Principal()), id.data(), id.size(),
+          "fr", 2, &t));
+}
+
+TEST_F(Fallback, AGrantDecidesTheSameForEveryRequestLanguage) {
+  ASSERT_EQ(GDEFCORE_OK, Declared("en fr"));
+  Declare(gfx::Perm("Read the hello one", "read", GDEFCORE_ACCESS_ANY, kDoc));
+  Role("hello");
+  ASSERT_EQ(GDEFCORE_OK,
+      GrantWhen("hello", "Read the hello one", "(= field.title \"Hello\")"));
+  std::string who = Principal("hello");
+  std::string yes = NewDoc();
+  std::string no = NewDoc();
+  ASSERT_EQ(GDEFCORE_OK, Save(yes, "en", {{"title", {"Hello"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save(yes, "fr", {{"title", {"Bonjour"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save(no, "en", {{"title", {"Bye"}}}));
+  ASSERT_EQ(GDEFCORE_OK, Save(no, "fr", {{"title", {"Hello"}}}));
+  for (const char * lang : {"en", "fr"}) {
+    GDEFCORE_Request * r = Req(who);
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_request_set_language(r, lang, 2));
+    EXPECT_NE((Shown{"<invalid>"}), Get(r, yes, "title")) << lang;
+    EXPECT_EQ((Shown{"<invalid>"}), Get(r, no, "title")) << lang;
+    for (int flags : {0, (int)GDEFCORE_ACCESS_LIST_EVALUATE}) {
+      EXPECT_EQ(Strings{yes}, List(r, NULL, NULL, NULL, flags))
+          << lang << flags;
+    }
+  }
+}
+
+} /* namespace */

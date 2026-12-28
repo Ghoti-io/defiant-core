@@ -51,6 +51,8 @@
 
 #include <gtest/gtest.h>
 
+#include "declare_languages.h"
+
 #include <stdint.h>
 #include <string.h>
 
@@ -461,7 +463,7 @@ class Personal : public ::testing::Test {
     size_t * lens = NULL;
     size_t n = 0;
     GDEFCORE_Result rc = gdefcore_access_read(catalog_, req, id.data(),
-        id.size(), "en", 2, field, strlen(field), &texts, &lens, &n, NULL);
+        id.size(), "en", 2, field, strlen(field), &texts, &lens, &n, NULL, NULL);
     if (rc != GDEFCORE_OK) {
       return "<" + std::to_string(static_cast<int>(rc)) + ">";
     }
@@ -506,7 +508,7 @@ class Personal : public ::testing::Test {
     char * bytes = NULL;
     size_t n = 0;
     GDEFCORE_Result rc = gdefcore_render_entity(catalog_, req, tmpl,
-        strlen(tmpl), id.data(), id.size(), "en", 2, GDEFCORE_RENDER_PAGE_FUEL,
+        strlen(tmpl), id.data(), id.size(), GDEFCORE_RENDER_PAGE_FUEL,
         &bytes, &n);
     if (rc != GDEFCORE_OK) {
       return "<" + std::to_string(static_cast<int>(rc)) + ">";
@@ -525,7 +527,7 @@ class Personal : public ::testing::Test {
     int status = 0;
     GDEFCORE_Result rc = gdefcore_access_revision_values(catalog_, req,
         id.data(), id.size(), seq, "en", 2, field, strlen(field), &status,
-        &texts, &lens, &n);
+        &texts, &lens, &n, NULL);
     if (rc != GDEFCORE_OK) {
       return "<denied>";
     }
@@ -1370,6 +1372,7 @@ size_t Occurrences(const std::string & in, const std::string & what) {
 /* A translatable personal value: each language reads its own, the export
  * lists each with its language, and an erasure reaches every one. */
 TEST_F(Personal, ATranslatedPersonalValueIsReadExportedAndErasedByLanguage) {
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr"));
   std::string sa;
   std::string a = Member(&sa);
   ASSERT_EQ(GDEFCORE_OK, Say(a, "name", "Ann"));
@@ -1380,7 +1383,7 @@ TEST_F(Personal, ATranslatedPersonalValueIsReadExportedAndErasedByLanguage) {
     size_t * lens = NULL;
     size_t n = 0;
     GDEFCORE_Result rc = gdefcore_access_read(catalog_, staff, a.data(),
-        a.size(), "fr", 2, "name", 4, &texts, &lens, &n, NULL);
+        a.size(), "fr", 2, "name", 4, &texts, &lens, &n, NULL, NULL);
     std::string out = rc == GDEFCORE_OK && n == 1
                           ? std::string(texts[0], lens[0])
                           : std::string("<none>");
@@ -1578,4 +1581,57 @@ TEST_F(Personal, ATranslatedPersonalListItemIsNotDroppedByValue) {
   gdefcore_tree_free(t);
   EXPECT_EQ(GDEFCORE_ERR_INVALID, list({b})) << "the translated item";
   EXPECT_EQ(GDEFCORE_OK, list({a})) << "the one with no translation";
+}
+
+/* A personal value falls back as any other: the language's own, else the
+ * source's, opened with its own subject. Matching reads the same value. */
+TEST_F(Personal, APersonalValueFallsBackAndIsMatchedAsShown) {
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr fr-CA"));
+  std::string subject;
+  std::string a = Member(&subject);
+  std::string b = Member();
+  ASSERT_EQ(GDEFCORE_OK, Say(a, "name", "Ann"));
+  ASSERT_EQ(GDEFCORE_OK, Say(b, "name", "Ann"));
+  ASSERT_EQ(GDEFCORE_OK, Say(a, "name", "Anne", "fr"));
+  auto find = [&](const char * lang, const std::string & plain) {
+    char ** ids = NULL;
+    size_t n = 0;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_subject_find(subjects_, catalog_, kMember, strlen(kMember),
+            "name", 4, lang, strlen(lang), plain.data(), plain.size(), &ids,
+            &n));
+    std::set<std::string> out;
+    for (size_t i = 0; i < n; i++) {
+      out.insert(ids[i]);
+    }
+    gdefcore_ids_free(catalog_, ids, n);
+    return out;
+  };
+  EXPECT_EQ(std::set<std::string>{b}, find("fr-CA", "Ann"));
+  EXPECT_EQ(std::set<std::string>{a}, find("fr-ca", "Anne"));
+  EXPECT_EQ((std::set<std::string>{a, b}), find("en", "Ann"));
+  auto shown = [&](const std::string & id) {
+    char ** texts = NULL;
+    size_t * lens = NULL;
+    size_t n = 0;
+    char ** langs = NULL;
+    std::string out;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_access_read(catalog_, Req(staff_), id.data(), id.size(),
+            "fr-CA", 5, "name", 4, &texts, &lens, &n, NULL, &langs));
+    for (size_t i = 0; i < n; i++) {
+      out += std::string(texts[i], lens[i]) + "@" + langs[i];
+    }
+    gdefcore_values_free(catalog_, texts, lens, n);
+    gdefcore_values_free(catalog_, langs, NULL, langs == NULL ? 0 : n);
+    return out;
+  };
+  EXPECT_EQ("Anne@fr", shown(a));
+  EXPECT_EQ("Ann@en", shown(b));
+  GDEFCORE_Request * r = Req(staff_);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_request_set_language(r, "fr-CA", 5));
+  EXPECT_NE(std::string::npos, Render(r, a).find("Anne"));
+  Erase(subject);
+  EXPECT_EQ(std::string(GDEFCORE_SUBJECT_ERASED) + "@fr", shown(a));
+  EXPECT_EQ("Ann@en", shown(b));
 }

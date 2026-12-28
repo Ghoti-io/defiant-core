@@ -43,6 +43,7 @@
 #include "access_internal.h"
 #include "../condition/condition_internal.h"
 #include "../entity/entity_internal.h"
+#include "../language/language_internal.h"
 
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/cutil/mutex.h>
@@ -221,15 +222,14 @@ static GDEFCORE_Result read_lang(GDEFCORE_Catalog * catalog, const char * id,
   return rc;
 }
 
-/* The published values a list filters and sorts by: in @p lang where the
- * record has one, else in its source. None, and no failure, for a record that
- * cannot be read. */
+/* The published values a list filters and sorts by: as a read in @p chain
+ * shows them. None, and no failure, for a record that cannot be read. */
 static GDEFCORE_Result read_resolved(GDEFCORE_Catalog * catalog,
-    const char * id, const char * lang, size_t lang_len, const char * field,
+    const char * id, const GDEFCORE_Chain * chain, const char * field,
     char *** out_texts, size_t ** out_lens, size_t * out_count) {
   GDEFCORE_Result rc = gdefcore_ent_values_resolved(catalog,
-      GDEFCORE_VIEW_PUBLISHED, id, GDEFCORE_PUBLIC_ID_LEN, lang, lang_len,
-      field, strlen(field), out_texts, out_lens, out_count);
+      GDEFCORE_VIEW_PUBLISHED, id, GDEFCORE_PUBLIC_ID_LEN, chain, field,
+      strlen(field), out_texts, out_lens, out_count);
   return rc == GDEFCORE_ERR_INVALID ? GDEFCORE_OK : rc;
 }
 
@@ -1672,10 +1672,10 @@ typedef struct Governed {
 typedef struct Eval {
   GDEFCORE_Catalog * catalog;
   GDEFCORE_Request * request;
-  /* The language the caller asked in: what a list's own filter, sort and
-   * written condition read. Never used to decide a grant. */
-  const char * list_lang;
-  size_t list_lang_len;
+  /* The languages a list reads in, for its own filter, sort and written
+   * condition: empty for any other question, and never used to decide a
+   * grant. */
+  GDEFCORE_Chain chain;
   const char * id;      /* canonical id of the entity being asked about */
   ExprSlot slots[kSlotMax];
   size_t nslots;
@@ -1694,11 +1694,12 @@ typedef struct Eval {
 } Eval;
 
 static void eval_init(Eval * ev, GDEFCORE_Catalog * catalog,
-    GDEFCORE_Request * request, const char * lang, size_t lang_len) {
+    GDEFCORE_Request * request) {
   ev->catalog = catalog;
   ev->request = request;
-  ev->list_lang = lang;
-  ev->list_lang_len = lang == NULL ? 0 : lang_len;
+  ev->chain.asked[0] = '\0';
+  ev->chain.asked_len = 0;
+  ev->chain.n = 0;
   ev->id = NULL;
   ev->nslots = 0;
   ev->failed = 0;
@@ -3510,6 +3511,41 @@ static void plain_texts_free(GDEFCORE_Catalog * catalog, char ** texts,
   gcu_allocator_free(alloc_default(), lens);
 }
 
+/* The @p count tags of @p from as an array of the catalog's, for
+ * gdefcore_values_free(). */
+static GDEFCORE_Result langs_dup(GDEFCORE_Catalog * catalog,
+    const char * const * from, size_t count, char *** out) {
+  char ** tags;
+  char * held = NULL;
+  size_t i;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  *out = NULL;
+  if (count == 0) {
+    return GDEFCORE_OK;
+  }
+  tags = (char **)gcu_allocator_calloc(alloc_default(), count, sizeof *tags);
+  if (tags == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < count; i++) {
+    const char * tag = from[i] == NULL ? "" : from[i];
+    rc = gdefcore_text_dup(catalog, tag, strlen(tag), &tags[i]);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_text_dup(catalog, (const char *)tags, count * sizeof *tags,
+        &held);
+  }
+  if (rc != GDEFCORE_OK) {
+    for (i = 0; i < count; i++) {
+      gdefcore_text_free(catalog, tags[i]);
+    }
+  } else {
+    *out = (char **)(void *)held;
+  }
+  gcu_allocator_free(alloc_default(), tags);
+  return rc;
+}
+
 /*
  * The values of personal field @p field of the root of @p tree (its own value
  * or the items of a multiple field), each opened for the reader in order
@@ -3520,7 +3556,8 @@ static void plain_texts_free(GDEFCORE_Catalog * catalog, char ** texts,
 static GDEFCORE_Result personal_texts(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const GDEFCORE_Tree * tree, const char * field,
     size_t field_len, char *** out_texts, size_t ** out_lens,
-    size_t * out_count, int * out_all_erased) {
+    size_t * out_count, int * out_all_erased, char *** out_langs) {
+  const char ** from = NULL;
   size_t n = gdefcore_tree_item_count(tree);
   size_t cap = n + 1;
   char ** texts = NULL;
@@ -3532,7 +3569,10 @@ static GDEFCORE_Result personal_texts(GDEFCORE_Catalog * catalog,
   GDEFCORE_Result rc = GDEFCORE_OK;
   texts = (char **)gcu_allocator_calloc(alloc_default(), cap, sizeof *texts);
   lens = (size_t *)gcu_allocator_calloc(alloc_default(), cap, sizeof *lens);
-  if (texts == NULL || lens == NULL) {
+  from = (const char **)gcu_allocator_calloc(alloc_default(), cap,
+      sizeof *from);
+  if (texts == NULL || lens == NULL || from == NULL) {
+    gcu_allocator_free(alloc_default(), (void *)from);
     gcu_allocator_free(alloc_default(), texts);
     gcu_allocator_free(alloc_default(), lens);
     return GDEFCORE_ERR_OOM;
@@ -3573,6 +3613,8 @@ static GDEFCORE_Result personal_texts(GDEFCORE_Catalog * catalog,
             text, len, &texts[count], &lens[count], &shown, &gone);
       }
       if (rc == GDEFCORE_OK && shown) {
+        from[count] = gdefcore_ent_tree_value_lang(tree, i,
+            i == 0 ? field : NULL, i == 0 ? field_len : 0);
         count += 1;
         erased += gone ? 1u : 0u;
       }
@@ -3582,6 +3624,7 @@ static GDEFCORE_Result personal_texts(GDEFCORE_Catalog * catalog,
     rc = GDEFCORE_ERR_INVALID;
   }
   if (rc != GDEFCORE_OK) {
+    gcu_allocator_free(alloc_default(), (void *)from);
     plain_texts_free(catalog, texts, lens, count);
     return rc;
   }
@@ -3600,6 +3643,7 @@ static GDEFCORE_Result personal_texts(GDEFCORE_Catalog * catalog,
             count * sizeof *lens, &cl);
       }
       if (rc != GDEFCORE_OK) {
+        gcu_allocator_free(alloc_default(), (void *)from);
         gdefcore_text_free(catalog, ct);
         for (i = 0; i < count; i++) {
           gsec_wipe(texts[i], lens[i]);
@@ -3610,6 +3654,21 @@ static GDEFCORE_Result personal_texts(GDEFCORE_Catalog * catalog,
         return rc;
       }
     }
+    if (out_langs != NULL) {
+      rc = langs_dup(catalog, from, count, out_langs);
+      if (rc != GDEFCORE_OK) {
+        for (i = 0; i < count; i++) {
+          gsec_wipe(texts[i], lens[i]);
+        }
+        gdefcore_values_free(catalog, (char **)(void *)ct,
+            (size_t *)(void *)cl, count);
+        gcu_allocator_free(alloc_default(), (void *)from);
+        gcu_allocator_free(alloc_default(), texts);
+        gcu_allocator_free(alloc_default(), lens);
+        return rc;
+      }
+    }
+    gcu_allocator_free(alloc_default(), (void *)from);
     gcu_allocator_free(alloc_default(), texts);
     gcu_allocator_free(alloc_default(), lens);
     *out_texts = (char **)(void *)ct;
@@ -3626,7 +3685,8 @@ GDEFCORE_Result gdefcore_access_read(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * id, size_t id_len,
     const char * lang, size_t lang_len, const char * field, size_t field_len,
     char *** out_texts, size_t ** out_lens, size_t * out_count,
-    int * out_locked) {
+    int * out_locked, char *** out_languages) {
+  GDEFCORE_Chain chain;
   char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
   char * type_name = NULL;
   size_t type_len = 0;
@@ -3648,6 +3708,9 @@ GDEFCORE_Result gdefcore_access_read(GDEFCORE_Catalog * catalog,
   if (out_locked != NULL) {
     *out_locked = 0;
   }
+  if (out_languages != NULL) {
+    *out_languages = NULL;
+  }
   if (catalog == NULL || request == NULL || out_texts == NULL ||
       out_lens == NULL || out_count == NULL || field == NULL) {
     return GDEFCORE_ERR_INVALID;
@@ -3656,6 +3719,10 @@ GDEFCORE_Result gdefcore_access_read(GDEFCORE_Catalog * catalog,
     return GDEFCORE_ERR_INVALID;
   }
   rc = ensure(catalog);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = gdefcore_lang_read_chain(catalog, request, lang, lang_len, &chain);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
@@ -3682,7 +3749,7 @@ GDEFCORE_Result gdefcore_access_read(GDEFCORE_Catalog * catalog,
     gdefcore_text_free(catalog, actor);
     return rc;
   }
-  eval_init(&ev, catalog, request, lang, lang_len);
+  eval_init(&ev, catalog, request);
   (void)setup_ceiling(&ev);
   ev.id = canon;
   /* An entity readers may not see answers as one that is not there. */
@@ -3731,8 +3798,8 @@ GDEFCORE_Result gdefcore_access_read(GDEFCORE_Catalog * catalog,
       char ** held = NULL;
       size_t * held_lens = NULL;
       size_t nheld = 0;
-      rc = gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, canon,
-          GDEFCORE_PUBLIC_ID_LEN, lang, lang_len, field, field_len, &held,
+      rc = gdefcore_ent_values_resolved(catalog, GDEFCORE_VIEW_PUBLISHED,
+          canon, GDEFCORE_PUBLIC_ID_LEN, &chain, field, field_len, &held,
           &held_lens, &nheld);
       if (rc == GDEFCORE_OK) {
         size_t k;
@@ -3755,24 +3822,22 @@ GDEFCORE_Result gdefcore_access_read(GDEFCORE_Catalog * catalog,
   }
   gdefcore_text_free(catalog, actor);
   personal = field_is_personal(catalog, type_name, type_len, field, field_len);
-  if (personal) {
-    /* Only now, the field allowed, is a personal value decrypted (AD-19,
-     * story S7): never its ciphertext. */
+  gdefcore_text_free(catalog, type_name);
+  {
     GDEFCORE_Tree * tree = NULL;
-    gdefcore_text_free(catalog, type_name);
-    rc = gdefcore_entity_tree(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, canon,
-        GDEFCORE_PUBLIC_ID_LEN, lang, lang_len, &tree);
+    rc = gdefcore_ent_resolved_tree(catalog, GDEFCORE_VIEW_PUBLISHED, 0, canon,
+        GDEFCORE_PUBLIC_ID_LEN, &chain, &tree);
     if (rc == GDEFCORE_OK) {
-      rc = personal_texts(catalog, request, tree, field, field_len, out_texts,
-          out_lens, out_count, NULL);
+      /* Only now, the field allowed, is a personal value decrypted (AD-19,
+       * story S7): never its ciphertext. */
+      rc = personal ? personal_texts(catalog, request, tree, field, field_len,
+                          out_texts, out_lens, out_count, NULL, out_languages)
+                    : gdefcore_ent_tree_values(catalog, tree, field, field_len,
+                          out_texts, out_lens, out_count, out_languages);
     }
     gdefcore_tree_free(tree);
     return rc;
   }
-  gdefcore_text_free(catalog, type_name);
-  return gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, canon,
-      GDEFCORE_PUBLIC_ID_LEN, lang, lang_len, field, field_len, out_texts,
-      out_lens, out_count);
 }
 
 /* What one path of a type reads as to the principal: decided once a read. */
@@ -3906,6 +3971,21 @@ static size_t value_path(const char * item_path, size_t item_len,
   return n;
 }
 
+/* path_shown() of the list @p field under item @p item of @p in. */
+static int list_shown(TreeFilter * f, const GDEFCORE_Tree * in, size_t item,
+    const char * field, size_t field_len) {
+  GDEFCORE_TreeItem it;
+  char path[GDEFCORE_FIELD_PATH_MAX + 1];
+  size_t n;
+  memset(&it, 0, sizeof it);
+  it.size = sizeof it;
+  if (gdefcore_tree_item(in, item, &it) != GDEFCORE_OK) {
+    return 0;
+  }
+  n = value_path(it.path, it.path_len, field, field_len, path, sizeof path);
+  return n > 0 && path_shown(f, path, n);
+}
+
 /* @p in without what the principal may not read: a hidden field is absent
  * from every item, and a hidden group takes its items with it. */
 static GDEFCORE_Result filter_tree(GDEFCORE_Catalog * catalog, TreeFilter * f,
@@ -3994,6 +4074,10 @@ static GDEFCORE_Result filter_tree(GDEFCORE_Catalog * catalog, TreeFilter * f,
         }
         if (rc == GDEFCORE_OK && shown) {
           rc = gdefcore_tree_set(t, item, field, field_len, plain, plain_len);
+          if (rc == GDEFCORE_OK) {
+            rc = gdefcore_ent_tree_set_value_lang(t, item, field, field_len,
+                gdefcore_ent_tree_value_lang(in, i, field, field_len));
+          }
         }
         if (plain != NULL) {
           gsec_wipe(plain, plain_len);
@@ -4002,7 +4086,32 @@ static GDEFCORE_Result filter_tree(GDEFCORE_Catalog * catalog, TreeFilter * f,
         continue;
       }
       rc = gdefcore_tree_set(t, item, field, field_len, text, len);
+      if (rc == GDEFCORE_OK) {
+        rc = gdefcore_ent_tree_set_value_lang(t, item, field, field_len,
+            gdefcore_ent_tree_value_lang(in, i, field, field_len));
+      }
     }
+  }
+  /* A per-language list read with no items is still a list, of a language. */
+  for (i = 0; rc == GDEFCORE_OK && i < in->nlists; i++) {
+    const GDEFCORE_TreeLocked * m = &in->lists[i];
+    if (map[m->item] != kGone) {
+      rc = list_shown(f, in, m->item, m->field, m->field_len)
+               ? gdefcore_tree_set_list(t, map[m->item], m->field,
+                     m->field_len)
+               : GDEFCORE_OK;
+    }
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < in->nlist_langs; i++) {
+    const GDEFCORE_TreeLang * m = &in->list_langs[i];
+    if (map[m->item] != kGone &&
+        list_shown(f, in, m->item, m->field, m->field_len)) {
+      rc = gdefcore_ent_tree_set_list_lang(t, map[m->item], m->field,
+          m->field_len, m->lang);
+    }
+  }
+  if (rc == GDEFCORE_OK) {
+    t->resolved = in->resolved;
   }
   gcu_allocator_free(alloc_default(), map);
   if (rc != GDEFCORE_OK) {
@@ -4031,15 +4140,20 @@ GDEFCORE_Result gdefcore_access_tree(GDEFCORE_Catalog * catalog,
   Eval ev;
   int visible;
   GDEFCORE_Tree * full = NULL;
+  GDEFCORE_Chain chain;
   TreeFilter * filter = NULL;
   GDEFCORE_Result rc;
-  if (catalog == NULL || request == NULL || out_tree == NULL || lang == NULL) {
+  if (catalog == NULL || request == NULL || out_tree == NULL) {
     return GDEFCORE_ERR_INVALID;
   }
   if (gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
     return GDEFCORE_ERR_INVALID;
   }
   rc = ensure(catalog);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = gdefcore_lang_read_chain(catalog, request, lang, lang_len, &chain);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
@@ -4066,7 +4180,7 @@ GDEFCORE_Result gdefcore_access_tree(GDEFCORE_Catalog * catalog,
     gdefcore_text_free(catalog, actor);
     return rc;
   }
-  eval_init(&ev, catalog, request, lang, lang_len);
+  eval_init(&ev, catalog, request);
   (void)setup_ceiling(&ev);
   ev.id = canon;
   /* An entity readers may not see answers as one that is not there: the
@@ -4077,8 +4191,8 @@ GDEFCORE_Result gdefcore_access_tree(GDEFCORE_Catalog * catalog,
         actor_len, principal, principal_len);
   }
   if (visible) {
-    rc = gdefcore_entity_tree(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, canon,
-        GDEFCORE_PUBLIC_ID_LEN, lang, lang_len, &full);
+    rc = gdefcore_ent_resolved_tree(catalog, GDEFCORE_VIEW_PUBLISHED, 0, canon,
+        GDEFCORE_PUBLIC_ID_LEN, &chain, &full);
   } else {
     rc = GDEFCORE_ERR_INVALID;
   }
@@ -4153,7 +4267,11 @@ static int field_is_personal(GDEFCORE_Catalog * catalog, const char * type,
 
 /* An answer with no values. Outputs are written only on success. */
 static GDEFCORE_Result revision_answer(int * out_status, int status,
-    char *** out_texts, size_t ** out_lens, size_t * out_count) {
+    char *** out_texts, size_t ** out_lens, size_t * out_count,
+    char *** out_languages) {
+  if (out_languages != NULL) {
+    *out_languages = NULL;
+  }
   *out_status = status;
   *out_texts = NULL;
   *out_lens = NULL;
@@ -4165,7 +4283,8 @@ GDEFCORE_Result gdefcore_access_revision_values(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * id, size_t id_len, uint64_t seq,
     const char * lang, size_t lang_len, const char * field, size_t field_len,
     int * out_status, char *** out_texts, size_t ** out_lens,
-    size_t * out_count) {
+    size_t * out_count, char *** out_languages) {
+  GDEFCORE_Chain chain;
   char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
   char * type_name = NULL;
   size_t type_len = 0;
@@ -4185,13 +4304,17 @@ GDEFCORE_Result gdefcore_access_revision_values(GDEFCORE_Catalog * catalog,
   GDEFCORE_Result rc;
   if (catalog == NULL || request == NULL || out_status == NULL ||
       out_texts == NULL || out_lens == NULL || out_count == NULL ||
-      field == NULL || lang == NULL) {
+      field == NULL) {
     return GDEFCORE_ERR_INVALID;
   }
   if (gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
     return GDEFCORE_ERR_INVALID;
   }
   rc = ensure(catalog);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = gdefcore_lang_read_chain(catalog, request, lang, lang_len, &chain);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
@@ -4230,7 +4353,7 @@ GDEFCORE_Result gdefcore_access_revision_values(GDEFCORE_Catalog * catalog,
      * read, or one with no value in that revision: absent. */
     gdefcore_text_free(catalog, type_name);
     return revision_answer(out_status, GDEFCORE_REVISION_ABSENT, out_texts,
-        out_lens, out_count);
+        out_lens, out_count, out_languages);
   }
   rc = gdefcore_entity_creator(catalog, canon, GDEFCORE_PUBLIC_ID_LEN, &actor,
       &actor_len);
@@ -4249,7 +4372,7 @@ GDEFCORE_Result gdefcore_access_revision_values(GDEFCORE_Catalog * catalog,
     gdefcore_text_free(catalog, actor);
     return rc;
   }
-  eval_init(&ev, catalog, request, lang, lang_len);
+  eval_init(&ev, catalog, request);
   (void)setup_ceiling(&ev);
   ev.id = canon;
   /* The same field-by-field filter as a live read. */
@@ -4262,25 +4385,31 @@ GDEFCORE_Result gdefcore_access_revision_values(GDEFCORE_Catalog * catalog,
   if (!granted) {
     gdefcore_text_free(catalog, type_name);
     return revision_answer(out_status, GDEFCORE_REVISION_ABSENT, out_texts,
-        out_lens, out_count);
+        out_lens, out_count, out_languages);
   }
-  if (field_is_personal(catalog, type_name, type_len, field, field_len)) {
-    /* Never the ciphertext it is stored as. The field allowed, the value of
-     * that revision is opened now (story S7): its plaintext, or the erased
-     * marker. With no subjects bound it cannot be, and says only that a
-     * personal value is there (gdefcore_subject_revision_marker()). */
+  {
     GDEFCORE_Tree * tree = NULL;
+    int personal = field_is_personal(catalog, type_name, type_len, field,
+        field_len);
     int all_erased = 0;
     gdefcore_text_free(catalog, type_name);
-    if (gdefcore_catalog_subjects(catalog) == NULL) {
+    if (personal && gdefcore_catalog_subjects(catalog) == NULL) {
+      /* Never the ciphertext it is stored as. With no subjects bound it
+       * cannot be opened, and says only that a personal value is there
+       * (gdefcore_subject_revision_marker()). */
       return revision_answer(out_status, GDEFCORE_REVISION_PERSONAL, out_texts,
-          out_lens, out_count);
+          out_lens, out_count, out_languages);
     }
-    rc = gdefcore_entity_revision_tree(catalog, canon, GDEFCORE_PUBLIC_ID_LEN,
-        seq, lang, lang_len, &tree);
+    rc = gdefcore_ent_resolved_tree(catalog, GDEFCORE_VIEW_PUBLISHED, seq,
+        canon, GDEFCORE_PUBLIC_ID_LEN, &chain, &tree);
     if (rc == GDEFCORE_OK) {
-      rc = personal_texts(catalog, request, tree, field, field_len, out_texts,
-          out_lens, out_count, &all_erased);
+      /* The field allowed, a personal value of that revision is opened now
+       * (story S7): its plaintext, or the erased marker. */
+      rc = personal ? personal_texts(catalog, request, tree, field, field_len,
+                          out_texts, out_lens, out_count, &all_erased,
+                          out_languages)
+                    : gdefcore_ent_tree_values(catalog, tree, field, field_len,
+                          out_texts, out_lens, out_count, out_languages);
     }
     gdefcore_tree_free(tree);
     if (rc == GDEFCORE_OK) {
@@ -4289,26 +4418,13 @@ GDEFCORE_Result gdefcore_access_revision_values(GDEFCORE_Catalog * catalog,
       return GDEFCORE_OK;
     }
     if (rc == GDEFCORE_ERR_INVALID) {
-      /* No value in that revision: the absence a hidden field is. */
+      /* The revision exists (checked above), so this is a field with no value
+       * in it: the absence a field the principal may not read is. */
       return revision_answer(out_status, GDEFCORE_REVISION_ABSENT, out_texts,
-          out_lens, out_count);
+          out_lens, out_count, out_languages);
     }
     return rc;
   }
-  gdefcore_text_free(catalog, type_name);
-  rc = gdefcore_entity_revision_values(catalog, canon, GDEFCORE_PUBLIC_ID_LEN,
-      seq, lang, lang_len, field, field_len, out_texts, out_lens, out_count);
-  if (rc == GDEFCORE_OK) {
-    *out_status = GDEFCORE_REVISION_SHOWN;
-    return GDEFCORE_OK;
-  }
-  if (rc == GDEFCORE_ERR_INVALID) {
-    /* The revision exists (checked above), so this is a field with no value
-     * in it: the absence a field the principal may not read is. */
-    return revision_answer(out_status, GDEFCORE_REVISION_ABSENT, out_texts,
-        out_lens, out_count);
-  }
-  return rc;
 }
 
 /* A field's logical type and scale (entity.h). Text when it cannot be read:
@@ -4644,7 +4760,6 @@ static GDEFCORE_Result list_planned(Eval * ev, GDEFCORE_Catalog * catalog,
   GDEFSTOR_QuerySort sort_copy[2];
   size_t nsorts = 0;
   GDEFSTOR_Query sq;
-  GDEFSTOR_QueryLanguage list_language;
   char ** ids = NULL;
   size_t n = 0;
   uint64_t total = 0;
@@ -4730,11 +4845,9 @@ static GDEFCORE_Result list_planned(Eval * ev, GDEFCORE_Catalog * catalog,
   sq.sorts = nsorts > 0 ? sort_copy : NULL;
   sq.sort_count = nsorts;
   /* The port ends in creation order, as gdefcore_entity_ids() lists. */
-  list_language.tag = ev->list_lang;
-  list_language.len = ev->list_lang_len;
-  if (ev->list_lang_len > 0) {
-    sq.languages = &list_language;
-    sq.language_count = 1;
+  if (ev->chain.n > 0) {
+    sq.languages = ev->chain.tags;
+    sq.language_count = ev->chain.n;
   }
   sq.offset = spec->count_only ? 0 : q->offset;
   sq.limit = spec->count_only ? 1 : spec->limit;
@@ -4860,7 +4973,7 @@ static GDEFCORE_Result list_memory(Eval * ev, GDEFCORE_Catalog * catalog,
       }
       memcpy(field_name, local->filter_field, local->filter_field_len);
       field_name[local->filter_field_len] = '\0';
-      rc = read_resolved(catalog, ids[i], ev->list_lang, ev->list_lang_len, field_name,
+      rc = read_resolved(catalog, ids[i], &ev->chain, field_name,
           &texts, &lens, &n);
       if (rc != GDEFCORE_OK) {
         gdefcore_values_free(catalog, texts, lens, n);
@@ -4882,8 +4995,8 @@ static GDEFCORE_Result list_memory(Eval * ev, GDEFCORE_Catalog * catalog,
       subject.size = sizeof subject;
       subject.entity = ids[i];
       subject.entity_len = GDEFCORE_PUBLIC_ID_LEN;
-      subject.lang = ev->list_lang;
-      subject.lang_len = ev->list_lang_len;
+      subject.lang = ev->chain.asked;
+      subject.lang_len = ev->chain.asked_len;
       holds = gdefcore_condition_eval(catalog, request, spec->cond, &subject,
           &failed);
       if (failed) {
@@ -4925,7 +5038,7 @@ static GDEFCORE_Result list_memory(Eval * ev, GDEFCORE_Catalog * catalog,
         }
         memcpy(field_name, sort_fields[k], sort_lens[k]);
         field_name[sort_lens[k]] = '\0';
-        rc = read_resolved(catalog, ids[i], ev->list_lang, ev->list_lang_len, field_name,
+        rc = read_resolved(catalog, ids[i], &ev->chain, field_name,
             &texts, &lens, &n);
         if (rc != GDEFCORE_OK) {
           gdefcore_values_free(catalog, texts, lens, n);
@@ -5047,8 +5160,13 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  eval_init(ev, catalog, request, local.lang, local.lang_len);
+  eval_init(ev, catalog, request);
   (void)setup_ceiling(ev);
+  rc = gdefcore_lang_read_chain(catalog, request, local.lang, local.lang_len,
+      &ev->chain);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
   /* A field an access callback governs is not filtered or sorted on by
    * anyone, whoever may read it (story A6): a list would probe it. A
    * condition naming one is refused by its validation below. */
@@ -5413,6 +5531,7 @@ GDEFCORE_Result gdefcore_access_render_key(GDEFCORE_Catalog * catalog,
   const char * module_text = "-";
   int time_dependent = 0;
   Eval ev;
+  GDEFCORE_Chain chain;
   GDEFCORE_Result rc;
   memset(&ev, 0, sizeof ev);
   if (catalog == NULL || request == NULL || out_key == NULL) {
@@ -5440,9 +5559,13 @@ GDEFCORE_Result gdefcore_access_render_key(GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
+  rc = gdefcore_lang_chain(catalog, request, NULL, 0, &chain);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
   tenant = gdefcore_catalog_tenant(catalog, &tenant_len);
   principal = gdefcore_request_principal(request, &principal_len);
-  eval_init(&ev, catalog, request, NULL, 0);
+  eval_init(&ev, catalog, request);
   (void)setup_ceiling(&ev);
   for (i = 0; i < ngrants; i++) {
     if (grants[i].condition == kCondExpr) {
@@ -5619,6 +5742,15 @@ GDEFCORE_Result gdefcore_access_render_key(GDEFCORE_Catalog * catalog,
     ADD_KEY(overlay_text, overlay_text_len);
     ADD_KEY("\nprincipal:", 11);
     ADD_KEY(principal_text, principal_text_len);
+    /* What the request's reads fall back through: another language, or
+     * another declaration, is another key. */
+    ADD_KEY("\nlanguages:", 11);
+    for (i = 0; i < chain.n; i++) {
+      if (i > 0) {
+        ADD_KEY(",", 1);
+      }
+      ADD_KEY(chain.tags[i].tag, chain.tags[i].len);
+    }
     if (ev.has_ceiling) {
       /* The answer is the intersection with the acting principal's grants. */
       size_t acting_len = 0;
@@ -5753,7 +5885,7 @@ int gdefcore_access_permits(GDEFCORE_Catalog * catalog,
           &read_principal) != GDEFCORE_OK) {
     return 0;
   }
-  eval_init(&ev, catalog, request, NULL, 0);
+  eval_init(&ev, catalog, request);
   (void)setup_ceiling(&ev);
   held = permits_in(&ev, grants, ngrants, permission, permission_len, NULL, 0);
   if (held && ev.has_ceiling) {
@@ -6519,7 +6651,7 @@ GDEFCORE_Result gdefcore_access_stage_module_suspensions(
     gov_free(catalog, &gov);
     return GDEFCORE_OK;
   }
-  eval_init(&ev, catalog, NULL, NULL, 0);
+  eval_init(&ev, catalog, NULL);
   /* A tenant nothing has asked about yet has no role and no grant. */
   rc = gdefcore_entity_ids(catalog, kRoleType, strlen(kRoleType), &ids, &count);
   if (rc == GDEFCORE_ERR_INVALID) {
@@ -7120,7 +7252,7 @@ GDEFCORE_Result gdefcore_access_matrix(GDEFCORE_Catalog * catalog,
   }
   memset(&b, 0, sizeof b);
   b.catalog = catalog;
-  eval_init(&ev, catalog, request, NULL, 0);
+  eval_init(&ev, catalog, request);
   rc = gdefcore_entity_ids(catalog, kRoleType, strlen(kRoleType), &ids, &count);
   for (i = 0; rc == GDEFCORE_OK && i < count; i++) {
     int retired = 1;
@@ -7346,7 +7478,7 @@ GDEFCORE_Result gdefcore_access_hold_for_confirmation(GDEFCORE_Catalog * catalog
   }
   /* Not seeded here: a tenant with no role entity holds no grant, and this
    * writes nothing a restore did not bring in. */
-  eval_init(&ev, catalog, NULL, NULL, 0);
+  eval_init(&ev, catalog, NULL);
   /* Every role entity named for a state, not only the first: a snapshot is
    * untrusted, and two roles of one state's name would both be the state. */
   rc = gdefcore_entity_ids(catalog, kRoleType, strlen(kRoleType), &ids, &count);
@@ -7474,7 +7606,7 @@ static GDEFCORE_Result can_decide(GDEFCORE_Catalog * catalog,
     return rc;
   }
   principal = gdefcore_request_principal(request, &principal_len);
-  eval_init(&ev, catalog, request, NULL, 0);
+  eval_init(&ev, catalog, request);
   ev.values = values;
   ev.nvalues = nvalues;
   (void)setup_ceiling(&ev);
@@ -7784,7 +7916,7 @@ static GDEFCORE_Result can_field_impl(GDEFCORE_Catalog * catalog,
     return rc;
   }
   principal = gdefcore_request_principal(request, &principal_len);
-  eval_init(&ev, catalog, request, NULL, 0);
+  eval_init(&ev, catalog, request);
   (void)setup_ceiling(&ev);
   ev.id = entity_id == NULL ? NULL : canon;
   win = field_grant_at(&ev, grants, ngrants, action, action_len, type,

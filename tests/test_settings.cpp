@@ -280,7 +280,7 @@ TEST_F(Settings, TheKernelDeclaresTheTitleAndATaglineAndAModuleAddsItsOwn) {
   GDEFCORE_Setting s;
   memset(&s, 0, sizeof s);
   s.size = sizeof s;
-  EXPECT_EQ(7u, gdefcore_settings_count(catalog_));
+  EXPECT_EQ(8u, gdefcore_settings_count(catalog_));
   ASSERT_EQ(GDEFCORE_OK, gdefcore_settings_at(catalog_, 0, &s));
   EXPECT_EQ("core.site_title", std::string(s.name, s.name_len));
   EXPECT_EQ("core.site", std::string(s.group, s.group_len));
@@ -308,7 +308,7 @@ TEST_F(Settings, TheKernelDeclaresTheTitleAndATaglineAndAModuleAddsItsOwn) {
   EXPECT_EQ(3u, g.count);
   /* A module that is disabled declares nothing: its setting is none. */
   ASSERT_EQ(GDEFCORE_OK, Disable("shop"));
-  EXPECT_EQ(2u, gdefcore_settings_count(catalog_));
+  EXPECT_EQ(3u, gdefcore_settings_count(catalog_));
   EXPECT_EQ("<invalid>", Get("shop.limit"));
 }
 
@@ -561,6 +561,35 @@ TEST_F(Settings, ApplyAsksThePermissionOfAChangesetThatCarriesARequestAndNotOfTh
   EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, kSetting, strlen(kSetting)));
   gdefcore_changeset_destroy(cs);
   EXPECT_EQ("Operator", Get("core.tagline"));
+}
+
+/* ---- the languages ------------------------------------------------------------------------- */
+
+TEST_F(Settings, AFormDeclaresLanguagesInTheirOneSpellingAndRefusesAListThatIsNotOne) {
+  EXPECT_EQ("en", Get("core.languages"));
+  uint64_t before = Epoch();
+  for (const std::string & bad : {std::string("en bad_tag"), std::string("fr en FR"),
+                                  std::string("  ")}) {
+    EXPECT_EQ(GDEFCORE_ERR_INVALID, Save(editor_, "core.site", {{"core.languages", bad}}))
+        << bad;
+    EXPECT_NE(std::string::npos, message_.find("Nothing was saved.")) << message_;
+  }
+  Save(editor_, "core.site", {{"core.languages", "en bad_tag"}});
+  EXPECT_NE(std::string::npos, message_.find("bad_tag")) << message_;
+  EXPECT_EQ(before, Epoch());
+  ASSERT_EQ(GDEFCORE_OK, Save(editor_, "core.site", {{"core.languages", " EN  fr-ca "}}))
+      << message_;
+  EXPECT_EQ("en fr-CA", Get("core.languages"));
+  /* Staged past the form: the same spelling and the same refusal. */
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_settings_stage(cs, "core.languages", 14, "de DE", 5, NULL));
+  size_t n = 0;
+  const char * why = gdefcore_changeset_refusal(cs, &n);
+  ASSERT_NE(nullptr, why);
+  EXPECT_NE(std::string::npos, std::string(why, n).find("\"de\" is listed twice")) << std::string(why, n);
+  gdefcore_changeset_destroy(cs);
 }
 
 /* ---- the title ----------------------------------------------------------------------------- */
@@ -936,6 +965,10 @@ TEST_F(Settings, ApplyRefusesASettingNobodyDeclaresALocalValueAsAnEntityAndABadV
   struct Case { const char * name; const char * group; const char * value; const char * serial; bool ok; };
   const Case cases[] = {
       {"core.tagline", "core.site", "fine", NULL, true},
+      {"core.languages", "core.site", "en fr-CA", NULL, true},
+      {"core.languages", "core.site", "en EN", NULL, false},
+      /* Not the spelling it is stored in. */
+      {"core.languages", "core.site", "fr-ca", NULL, false},
       {"nobody.declared", "core.site", "x", NULL, false},
       {"core.tagline", "core.elsewhere", "x", NULL, false},
       {"shop.api_key", "shop.keys", kSecret, NULL, false},

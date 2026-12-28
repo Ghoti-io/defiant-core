@@ -1744,7 +1744,7 @@ class GroupsRenderBase : public ::testing::Test {
     char * bytes = NULL;
     size_t n = 0;
     GDEFCORE_Result rc = gdefcore_render_entity(catalog_, req, "order", 5,
-        po_.data(), po_.size(), "en", 2, GDEFCORE_RENDER_PAGE_FUEL, &bytes, &n);
+        po_.data(), po_.size(), GDEFCORE_RENDER_PAGE_FUEL, &bytes, &n);
     if (out_rc != NULL) {
       *out_rc = rc;
     } else {
@@ -1830,11 +1830,11 @@ RENDER_TEST(AnOrderTheReaderMayNotSeeIsNotThere) {
   char * bytes = (char *)0x1;
   size_t n = 7;
   hidden = gdefcore_render_entity(catalog_, Req(stranger), "order", 5,
-      po_.data(), po_.size(), "en", 2, GDEFCORE_RENDER_PAGE_FUEL, &bytes, &n);
+      po_.data(), po_.size(), GDEFCORE_RENDER_PAGE_FUEL, &bytes, &n);
   EXPECT_EQ((char *)0x1, bytes);
   std::string none = NewId();
   missing = gdefcore_render_entity(catalog_, Req(buyer_), "order", 5,
-      none.data(), none.size(), "en", 2, GDEFCORE_RENDER_PAGE_FUEL, &bytes, &n);
+      none.data(), none.size(), GDEFCORE_RENDER_PAGE_FUEL, &bytes, &n);
   EXPECT_EQ(GDEFCORE_ERR_INVALID, hidden);
   EXPECT_EQ(hidden, missing);
   EXPECT_EQ((char *)0x1, bytes);

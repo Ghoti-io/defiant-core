@@ -1207,8 +1207,8 @@ static GDEFCORE_Result access_copy(GDEFCORE_Catalog * catalog,
   *missing = 0;
   *out = NULL;
   *out_len = 0;
-  rc = gdefcore_access_read(catalog, request, id, id_len, "en", 2, field,
-      strlen(field), &texts, &lens, &count, NULL);
+  rc = gdefcore_access_read(catalog, request, id, id_len, NULL, 0, field,
+      strlen(field), &texts, &lens, &count, NULL, NULL);
   if (rc == GDEFCORE_ERR_INVALID) {
     *missing = 1;
     return GDEFCORE_OK;
@@ -1414,8 +1414,6 @@ static GDEFCORE_Result render_view_pane(GDEFCORE_Catalog * catalog,
   query.size = sizeof query;
   query.type_name = type;
   query.type_name_len = type_len;
-  query.lang = "en";
-  query.lang_len = 2;
   if (sort != NULL && sort_len > 0) {
     query.sort_field = sort;
     query.sort_field_len = sort_len;
@@ -2920,9 +2918,8 @@ done:
 
 GDEFCORE_Result gdefcore_render_entity(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * template_name,
-    size_t template_len, const char * id, size_t id_len, const char * lang,
-    size_t lang_len, uint64_t scope_fuel, char ** out_bytes,
-    size_t * out_len) {
+    size_t template_len, const char * id, size_t id_len, uint64_t scope_fuel,
+    char ** out_bytes, size_t * out_len) {
   GDEFCORE_Tree * tree = NULL;
   GLTANG_ValueDescription * value = NULL;
   GDEFCORE_Contract * contract = NULL;
@@ -2934,14 +2931,13 @@ GDEFCORE_Result gdefcore_render_entity(GDEFCORE_Catalog * catalog,
   size_t n = 0;
   GDEFCORE_Result rc;
   if (catalog == NULL || request == NULL || template_name == NULL ||
-      template_len == 0 || id == NULL || lang == NULL || out_bytes == NULL ||
+      template_len == 0 || id == NULL || out_bytes == NULL ||
       out_len == NULL || scope_fuel == 0) {
     return GDEFCORE_ERR_INVALID;
   }
   /* The entity as the principal may read it, field by field in every item:
    * one the principal may not see answers as one that is not there. */
-  rc = gdefcore_access_tree(catalog, request, id, id_len, lang, lang_len,
-      &tree);
+  rc = gdefcore_access_tree(catalog, request, id, id_len, NULL, 0, &tree);
   if (rc == GDEFCORE_OK) {
     rc = describe_entity(tree, &value);
   }

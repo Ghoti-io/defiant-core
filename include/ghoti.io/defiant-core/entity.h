@@ -536,8 +536,8 @@ GDEFCORE_API GDEFCORE_Result gdefcore_changeset_define(
  * (it saves the working copy), otherwise on the newest revision, and after
  * the apply the entity has no draft.
  *
- * @p lang is required: non-empty, at most 35 bytes, ASCII letters, digits
- * and hyphens. An undeclared field or a missing required field stages
+ * @p lang is required, a language tag (language.h), and is stored in its one
+ * spelling. An undeclared field or a missing required field stages
  * nothing. A value for a personal field is ::GDEFCORE_ERR_INVALID and stages
  * nothing: a personal value is stored only sealed for its subject (see
  * gdefcore_subject_save() and gdefcore_changeset_accept_sealed()).
@@ -1538,6 +1538,28 @@ GDEFCORE_API size_t gdefcore_tree_child_count(const GDEFCORE_Tree * tree,
 GDEFCORE_API GDEFCORE_Result gdefcore_tree_child(const GDEFCORE_Tree * tree,
     size_t item, const char * field, size_t field_len, size_t k,
     size_t * out_item);
+
+/**
+ * @brief The language a value of a resolved tree (language.h) was read from:
+ * the value of field @p field of item @p item, or with @p field NULL and a
+ * length of 0 the item's own value.
+ *
+ * ::GDEFCORE_ERR_INVALID for a tree that was not read resolved
+ * (gdefcore_access_tree()) and for a value it does not hold. @p out_lang is
+ * NUL-terminated and lives as long as the tree.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_tree_value_language(
+    const GDEFCORE_Tree * tree, size_t item, const char * field,
+    size_t field_len, const char ** out_lang, size_t * out_len);
+
+/**
+ * @brief The language the per-language list @p field under item @p item was
+ * taken from, also when that list is empty. As gdefcore_tree_value_language()
+ * otherwise.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_tree_list_language(
+    const GDEFCORE_Tree * tree, size_t item, const char * field,
+    size_t field_len, const char ** out_lang, size_t * out_len);
 
 /**
  * @brief Stage @p tree as language @p lang's whole new content of entity

@@ -189,7 +189,7 @@ TEST_F(Model, AModelThatFailedToReadIsNotKeptAndTheNextDecisionReadsItAgain) {
     size_t * lens = NULL;
     size_t count = 0;
     GDEFCORE_Result rc = gdefcore_access_read(catalog, request, post_.data(),
-        post_.size(), "en", 2, "title", 5, &texts, &lens, &count, NULL);
+        post_.size(), "en", 2, "title", 5, &texts, &lens, &count, NULL, NULL);
     title->clear();
     if (rc == GDEFCORE_OK && count > 0) {
       title->assign(texts[0], lens[0]);
@@ -306,7 +306,7 @@ TEST_F(Model, ARequestThatOutlivesItsCatalogFreesWhatItHolds) {
   size_t count = 0;
   ASSERT_EQ(GDEFCORE_OK,
       gdefcore_access_read(other, request, post_.data(), post_.size(), "en", 2,
-          "title", 5, &texts, &lens, &count, NULL));
+          "title", 5, &texts, &lens, &count, NULL, NULL));
   gdefcore_values_free(other, texts, lens, count);
   gdefcore_catalog_destroy(other);
   gdefcore_request_destroy(request);
@@ -320,7 +320,7 @@ TEST_F(Model, ARequestThatOutlivesItsCatalogFreesWhatItHolds) {
       gdefcore_request_set_principal(request, clerk_.data(), clerk_.size()));
   ASSERT_EQ(GDEFCORE_OK,
       gdefcore_access_read(other, request, post_.data(), post_.size(), "en", 2,
-          "title", 5, &texts, &lens, &count, NULL));
+          "title", 5, &texts, &lens, &count, NULL, NULL));
   gdefcore_values_free(other, texts, lens, count);
   gdefcore_request_destroy(request);
   gdefcore_catalog_destroy(other);

@@ -141,6 +141,8 @@ void gdefcore_tree_free(GDEFCORE_Tree * tree) {
     gcu_allocator_free(tree->alloc, tree->lists[i].field);
   }
   gcu_allocator_free(tree->alloc, tree->lists);
+  gcu_allocator_free(tree->alloc, tree->value_langs);
+  gcu_allocator_free(tree->alloc, tree->list_langs);
   gdefstor_tree_free(tree->t);
   gcu_allocator_free(tree->alloc, tree);
 }
@@ -192,6 +194,130 @@ GDEFCORE_Result gdefcore_tree_set_locked(GDEFCORE_Tree * tree, size_t item,
   }
   return mark_add(tree->alloc, &tree->locked, &tree->nlocked, item, field,
       field_len);
+}
+
+/* Where the entries of @p item begin in the @p n of @p set, in item order. */
+static size_t lang_lower(const GDEFCORE_TreeLang * set, size_t n,
+    size_t item) {
+  size_t lo = 0;
+  size_t hi = n;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (set[mid].item < item) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+static const GDEFCORE_TreeLang * lang_find(const GDEFCORE_TreeLang * set,
+    size_t n, size_t item, const char * field, size_t field_len) {
+  size_t i;
+  for (i = lang_lower(set, n, item); i < n && set[i].item == item; i++) {
+    if (set[i].field_len == field_len &&
+        (field_len == 0 || memcmp(set[i].field, field, field_len) == 0)) {
+      return &set[i];
+    }
+  }
+  return NULL;
+}
+
+static GDEFCORE_Result lang_put(const GDEFCORE_Allocator * alloc,
+    GDEFCORE_TreeLang ** set, size_t * n, size_t * cap, size_t item,
+    const char * field, size_t field_len, const char * lang) {
+  GDEFCORE_TreeLang * e;
+  size_t at;
+  size_t len;
+  if (lang == NULL) {
+    return GDEFCORE_OK;
+  }
+  len = strlen(lang);
+  if (field_len >= sizeof e->field || len >= sizeof e->lang) {
+    return GDEFCORE_ERR_CORRUPT;
+  }
+  e = (GDEFCORE_TreeLang *)lang_find(*set, *n, item, field, field_len);
+  if (e != NULL) {
+    memcpy(e->lang, lang, len + 1);
+    return GDEFCORE_OK;
+  }
+  if (*n == *cap) {
+    size_t grown = *cap == 0 ? 8 : *cap * 2;
+    GDEFCORE_TreeLang * next = (GDEFCORE_TreeLang *)gcu_allocator_realloc(
+        alloc, *set, grown * sizeof *next);
+    if (next == NULL) {
+      return GDEFCORE_ERR_OOM;
+    }
+    *set = next;
+    *cap = grown;
+  }
+  at = lang_lower(*set, *n, item + 1);
+  memmove(*set + at + 1, *set + at, (*n - at) * sizeof **set);
+  e = *set + at;
+  memset(e, 0, sizeof *e);
+  e->item = item;
+  if (field_len > 0) {
+    memcpy(e->field, field, field_len);
+  }
+  e->field_len = field_len;
+  memcpy(e->lang, lang, len + 1);
+  *n += 1;
+  return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_ent_tree_set_value_lang(GDEFCORE_Tree * t,
+    size_t item, const char * field, size_t field_len, const char * lang) {
+  return lang_put(t->alloc, &t->value_langs, &t->nvalue_langs,
+      &t->cap_value_langs, item, field, field_len, lang);
+}
+
+GDEFCORE_Result gdefcore_ent_tree_set_list_lang(GDEFCORE_Tree * t,
+    size_t item, const char * field, size_t field_len, const char * lang) {
+  return lang_put(t->alloc, &t->list_langs, &t->nlist_langs,
+      &t->cap_list_langs, item, field, field_len, lang);
+}
+
+const char * gdefcore_ent_tree_value_lang(const GDEFCORE_Tree * t,
+    size_t item, const char * field, size_t field_len) {
+  const GDEFCORE_TreeLang * e = lang_find(t->value_langs, t->nvalue_langs, item,
+      field, field_len);
+  return e == NULL ? NULL : e->lang;
+}
+
+static GDEFCORE_Result lang_answer(const GDEFCORE_TreeLang * e,
+    const char ** out_lang, size_t * out_len) {
+  if (e == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  *out_lang = e->lang;
+  if (out_len != NULL) {
+    *out_len = strlen(e->lang);
+  }
+  return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_tree_value_language(const GDEFCORE_Tree * tree,
+    size_t item, const char * field, size_t field_len, const char ** out_lang,
+    size_t * out_len) {
+  if (tree == NULL || !tree->resolved || out_lang == NULL ||
+      (field == NULL && field_len != 0)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  return lang_answer(lang_find(tree->value_langs, tree->nvalue_langs, item,
+                         field, field_len),
+      out_lang, out_len);
+}
+
+GDEFCORE_Result gdefcore_tree_list_language(const GDEFCORE_Tree * tree,
+    size_t item, const char * field, size_t field_len, const char ** out_lang,
+    size_t * out_len) {
+  if (tree == NULL || !tree->resolved || out_lang == NULL || field == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  return lang_answer(lang_find(tree->list_langs, tree->nlist_langs, item, field,
+                         field_len),
+      out_lang, out_len);
 }
 
 GDEFCORE_Result gdefcore_tree_set_list(GDEFCORE_Tree * tree, size_t item,
@@ -507,6 +633,19 @@ GDEFCORE_Result gdefcore_ent_tree_clone(const GDEFCORE_Tree * in,
   for (i = 0; rc == GDEFCORE_OK && i < in->nlists; i++) {
     rc = gdefcore_tree_set_list(t, in->lists[i].item, in->lists[i].field,
         in->lists[i].field_len);
+  }
+  if (rc == GDEFCORE_OK) {
+    t->resolved = in->resolved;
+    for (i = 0; rc == GDEFCORE_OK && i < in->nvalue_langs; i++) {
+      const GDEFCORE_TreeLang * m = &in->value_langs[i];
+      rc = gdefcore_ent_tree_set_value_lang(t, m->item, m->field, m->field_len,
+          m->lang);
+    }
+    for (i = 0; rc == GDEFCORE_OK && i < in->nlist_langs; i++) {
+      const GDEFCORE_TreeLang * m = &in->list_langs[i];
+      rc = gdefcore_ent_tree_set_list_lang(t, m->item, m->field, m->field_len,
+          m->lang);
+    }
   }
   if (rc != GDEFCORE_OK) {
     gdefcore_tree_free(t);

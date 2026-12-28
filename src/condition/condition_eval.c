@@ -43,6 +43,7 @@
 
 #include "condition_internal.h"
 #include "../entity/entity_internal.h"
+#include "../language/language_internal.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -69,8 +70,8 @@ typedef struct Ctx {
   GDEFCORE_Catalog * catalog;
   GDEFCORE_Request * request;
   const GDEFCORE_Condition * c;
-  const char * lang;
-  size_t lang_len;
+  int has_chain;          /* else each record's source is read */
+  GDEFCORE_Chain chain;
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];
   int real;               /* an entity, as opposed to a hypothetical one */
   const char * type;      /* the type name (owned when type_owned) */
@@ -147,8 +148,8 @@ static int read_field(Ctx * ctx, const CNode * node, Vals * vals) {
    * question the reader-facing actions ask for themselves. The NULL is the
    * changeset: staged data can never enter. */
   rc = gdefcore_ent_values_resolved(ctx->catalog, GDEFCORE_VIEW_CURRENT,
-      ctx->id, GDEFCORE_PUBLIC_ID_LEN, ctx->lang, ctx->lang_len, name,
-      name_len, &texts, &lens, &n);
+      ctx->id, GDEFCORE_PUBLIC_ID_LEN, ctx->has_chain ? &ctx->chain : NULL,
+      name, name_len, &texts, &lens, &n);
   if (rc == GDEFCORE_ERR_INVALID) {
     vals_one(vals, kEmpty, 0);
     return 1;
@@ -701,9 +702,16 @@ int gdefcore_condition_eval_with(GDEFCORE_Catalog * catalog,
   ctx.catalog = catalog;
   ctx.request = request;
   ctx.c = condition;
-  /* NULL reads each record's source. */
-  ctx.lang = local.lang_len == 0 ? NULL : local.lang;
-  ctx.lang_len = local.lang == NULL ? 0 : local.lang_len;
+  if (local.lang != NULL && local.lang_len != 0) {
+    if (gdefcore_lang_read_chain(catalog, request, local.lang, local.lang_len,
+            &ctx.chain) != GDEFCORE_OK) {
+      if (out_failed != NULL) {
+        *out_failed = 1;
+      }
+      return 0;
+    }
+    ctx.has_chain = 1;
+  }
   if (local.entity != NULL) {
     if (gdefcore_id_canonical(local.entity, local.entity_len, ctx.id) !=
         GDEFCORE_OK) {
