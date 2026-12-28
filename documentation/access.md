@@ -115,7 +115,8 @@ answer for a field is the same in every item of one entity.
 
 ## Lists
 
-`gdefcore_access_list()` returns the public ids of the published entities of a
+`gdefcore_access_list()` returns the public ids of the published entities (see
+"Unpublished records" for the opt-in) of a
 type for which some read grant of the principal holds (an acting principal's
 ceiling too, AD-12), narrowed by the list's own filter, sorts and condition.
 `gdefcore_access_list_page()` also returns the total, and
@@ -136,6 +137,34 @@ sorted with `qsort`, whose order for equal keys was not defined; it is now
 stable. A key containing a NUL byte used to be compared up to the NUL; it is
 now compared in full. `limit` 0 is every row; a larger `limit` than
 `GDEFCORE_ACCESS_LIST_MAX_LIMIT` (200) is clamped to it.
+
+### Unpublished records
+
+Every list and read is of published records unless the caller asks otherwise.
+A screen where records are worked on asks:
+
+- `GDEFCORE_ACCESS_LIST_UNPUBLISHED` in `flags` lists, and counts, every saved
+  record that is not deleted, published or not. The filter, both sort keys and
+  the condition read the current values, compiled and entity by entity alike.
+- `gdefcore_access_read_saved()` is `gdefcore_access_read()` of such a record,
+  with its current values.
+- `gdefcore_access_sees_saved()` answers `can(read)` for one without the
+  published requirement.
+
+Only the published requirement is dropped. The read grants, an acting
+principal's ceiling, the field grants, the conditions and the locked indicator
+are what they are elsewhere, so whoever may read a record of the type by them
+sees it on such a screen before it is published. A deleted record, and an id
+never saved, are in none of the three.
+
+`gdefcore_access_can_new()` is the question for a record that is not stored
+yet: may the principal do an action to the record it is creating? It is decided
+with the principal as creator. A grant holds when it is unconditioned, when it
+is `own`, or when its expression reads no field, state or `revision.creator`
+and is true with `creator` read as the principal; a grant that needs stored
+values, or an access callback, does not hold. A screen uses it to offer
+`publish` beside "create"; once the record is stored, `gdefcore_access_can()`
+decides on the record itself.
 
 ### The language of a grant
 

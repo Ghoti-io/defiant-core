@@ -610,6 +610,25 @@ class Sweep : public GrantsFixture {
     return out;
   }
 
+  /* The same fields through the read of a saved record, published or not. */
+  std::string ReadSaved(const std::string & who) {
+    GDEFCORE_Request * req = Q(who);
+    std::string out;
+    for (const char * f : {"title", "body", "summary"}) {
+      char ** texts = NULL;
+      size_t * lens = NULL;
+      size_t count = 0;
+      GDEFCORE_Result rc = gdefcore_access_read_saved(catalog_, req,
+          canary_.data(), canary_.size(), "en", 2, f, strlen(f), &texts, &lens,
+          &count, NULL, NULL);
+      out += std::string(f) + "=" + Texts(rc, texts, lens, count) + ";";
+      if (rc == GDEFCORE_OK) {
+        gdefcore_values_free(catalog_, texts, lens, count);
+      }
+    }
+    return out;
+  }
+
   std::string Read(const std::string & who) {
     GDEFCORE_Request * req = Q(who);
     std::string out;
@@ -860,6 +879,9 @@ class Sweep : public GrantsFixture {
     if (name == "read") {
       return Read(who);
     }
+    if (name == "read-saved") {
+      return ReadSaved(who);
+    }
     if (name == "tree") {
       return Tree(who);
     }
@@ -895,7 +917,8 @@ class Sweep : public GrantsFixture {
   std::string Sees(const std::string & output, int gate) const {
     bool body = BodyGate(gate);
     bool governed = gate == kCallbackAnswer || gate == kCallbackModule;
-    if (output == "read" || output == "tree" || output == "revision" ||
+    if (output == "read" || output == "read-saved" || output == "tree" ||
+        output == "revision" ||
         output == "form" || output == "recent" || output == "render" ||
         output == "cache") {
       if (output == "form" && !body) {
@@ -1004,7 +1027,10 @@ class Sweep : public GrantsFixture {
        * The history of a post is a permission of its own (access SPEC decision
        * 9): clearing the published flag, or time passing, takes away what
        * readers may read and leaves what a historian may. */
-      if (!(output == "revision" && (gate == kFlag || gate == kTime))) {
+      /* Nor does clearing the flag take anything from the read of saved
+       * records, whose point is that it does not ask. */
+      if (!(output == "revision" && (gate == kFlag || gate == kTime)) &&
+          !(output == "read-saved" && gate == kFlag)) {
         ExpectNoTrace(output, gate, a_, Output(output, a_), "after the change");
       }
       ExpectNoTrace(output, gate, u_, Output(output, u_), "after the change");
@@ -1019,6 +1045,7 @@ class Sweep : public GrantsFixture {
 };
 
 TEST_F(Sweep, ReadCarriesNoCanary) { SweepOutput("read"); }
+TEST_F(Sweep, SavedReadCarriesNoCanary) { SweepOutput("read-saved"); }
 TEST_F(Sweep, TreeCarriesNoCanary) { SweepOutput("tree"); }
 TEST_F(Sweep, RevisionCarriesNoCanary) { SweepOutput("revision"); }
 TEST_F(Sweep, ListCarriesNoCanary) { SweepOutput("list"); }
@@ -1275,6 +1302,7 @@ struct Listed {
  * (a decision) is listed so; it carries no value. */
 const Listed kListed[] = {
     {"gdefcore_access_read", "Sweep.ReadCarriesNoCanary"},
+    {"gdefcore_access_read_saved", "Sweep.SavedReadCarriesNoCanary"},
     {"gdefcore_access_tree", "Sweep.TreeCarriesNoCanary"},
     {"gdefcore_access_revision_values", "Sweep.RevisionCarriesNoCanary"},
     {"gdefcore_access_list", "Sweep.ListCarriesNoCanary"},
@@ -1296,6 +1324,8 @@ const Listed kListed[] = {
     {"gdefcore_keyring_export", "keys, no data: the keyring's wrap"},
     {"gdefcore_access_matrix", "decision: the grants themselves, for an administrator"},
     {"gdefcore_access_can", "decision: yes or no"},
+    {"gdefcore_access_can_new", "decision: yes or no"},
+    {"gdefcore_access_sees_saved", "decision: yes or no"},
     {"gdefcore_access_can_with", "decision: yes or no"},
     {"gdefcore_access_can_field", "decision: yes or no"},
     {"gdefcore_access_can_create", "decision: yes or no"},

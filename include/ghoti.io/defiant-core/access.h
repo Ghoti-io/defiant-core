@@ -214,6 +214,15 @@ typedef struct GDEFCORE_Access_Matrix_Row {
  * is held to, and what a principal can ask for to see the two agree. */
 #define GDEFCORE_ACCESS_LIST_EVALUATE 1
 
+/** List flag: list saved records whether or not they are published, for a
+ * screen where records are worked on. A deleted record and an id that was
+ * never saved are still left out. Every value the list filters and sorts by
+ * is then the current one. The grants, the ceiling of an acting principal,
+ * the field grants and the conditions are unchanged: whoever may read a
+ * record of the type by them finds it here before it is published. Read the
+ * values of such a row with gdefcore_access_read_saved(). */
+#define GDEFCORE_ACCESS_LIST_UNPUBLISHED 2
+
 /**
  * @brief A filtered list. Begins with @ref size.
  *
@@ -227,8 +236,9 @@ typedef struct GDEFCORE_Access_Matrix_Row {
  * the next batch (gdefcore_request_set_batch()), so that reading those
  * entities asks a callback about all of them in one call.
  *
- * What is listed is the published entities of the type for which some read
- * grant of the principal holds (AD-11), narrowed by the filter and by
+ * What is listed is the published entities of the type (with
+ * ::GDEFCORE_ACCESS_LIST_UNPUBLISHED, every saved one that is not deleted) for
+ * which some read grant of the principal holds (AD-11), narrowed by the filter and by
  * @ref condition. @ref size must be `sizeof(GDEFCORE_Access_List)`; any other
  * size is ::GDEFCORE_ERR_INVALID. A member a list does not use is zero or
  * NULL (no offset, no limit, no second sort).
@@ -688,6 +698,20 @@ GDEFCORE_API GDEFCORE_Result gdefcore_access_read(GDEFCORE_Catalog * catalog,
     int * out_locked, char *** out_languages);
 
 /**
+ * @brief gdefcore_access_read() of a saved record, published or not.
+ *
+ * As gdefcore_access_read() in every way but one: the record needs a revision
+ * and must not be deleted, and need not be published, and the values are its
+ * current ones. A read grant must hold as before. A caller that does not ask
+ * for this reads published records only.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_access_read_saved(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * id, size_t id_len,
+    const char * lang, size_t lang_len, const char * field, size_t field_len,
+    char *** out_texts, size_t ** out_lens, size_t * out_count,
+    int * out_locked, char *** out_languages);
+
+/**
  * @brief Read an entity, in one language, as a tree through the access filter
  * (story S6d).
  *
@@ -943,6 +967,43 @@ GDEFCORE_API GDEFCORE_Result gdefcore_access_decide(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * action, size_t action_len,
     const char * type, size_t type_len, const char * entity_id,
     const char * field, size_t field_len, GDEFCORE_Access_Decision * out);
+
+/**
+ * @brief May the principal see this saved record, published or not?
+ *
+ * gdefcore_access_can() of `read` for one record, without the published
+ * requirement: the record needs a revision and must not be deleted, and a read
+ * grant must hold on it. A record that is not there, of another type, deleted
+ * or never saved, and one the principal may not read, are all @p out_allowed 0
+ * and ::GDEFCORE_OK. Costs, errors and the dependency recorded on @p request
+ * are gdefcore_access_can()'s; the answer is not remembered on the request.
+ * @p entity_id must not be NULL.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_access_sees_saved(
+    GDEFCORE_Catalog * catalog, GDEFCORE_Request * request, const char * type,
+    size_t type_len, const char * entity_id, int * out_allowed);
+
+/**
+ * @brief May the principal do @p action to a record of @p type that it is
+ * creating and has not stored?
+ *
+ * For a screen that offers an action beside creating, such as publishing a
+ * new record. The question is decided with the principal as the record's
+ * creator. A grant holds when it is unconditioned, when its condition is
+ * `own` and the request has a principal, or when its expression reads nothing
+ * of a stored record (no field, state or `revision.creator`; `creator` reads
+ * as the principal) and is true. A grant that needs stored values, and one an
+ * access callback decides, do not hold, although they may once the record is
+ * stored: ask gdefcore_access_can() then. An agent is held to the acting
+ * principal's ceiling in the same way. Whether the record may be created at
+ * all is gdefcore_access_can_create()'s question, not this one.
+ *
+ * A refusal is @p out_allowed 0 and ::GDEFCORE_OK. A condition that could not
+ * be decided, with no other grant holding, is ::GDEFCORE_ERR_INTERNAL.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_access_can_new(
+    GDEFCORE_Catalog * catalog, GDEFCORE_Request * request, const char * action,
+    size_t action_len, const char * type, size_t type_len, int * out_allowed);
 
 /**
  * @brief May the principal create an entity of @p type, supplying these fields?

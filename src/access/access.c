@@ -223,13 +223,20 @@ static GDEFCORE_Result read_lang(GDEFCORE_Catalog * catalog, const char * id,
   return rc;
 }
 
-/* The published values a list filters and sorts by: as a read in @p chain
- * shows them. None, and no failure, for a record that cannot be read. */
+/* What a principal's read of values reads: the published view, or with an
+ * opt-in the current one (the newest revision, published or not). */
+static int view_of(int saved) {
+  return saved ? GDEFCORE_VIEW_CURRENT : GDEFCORE_VIEW_PUBLISHED;
+}
+
+/* The values a list filters and sorts by: as a read in @p chain shows them,
+ * in @p view (published, or current for an opt-in list). None, and no failure,
+ * for a record that cannot be read. */
 static GDEFCORE_Result read_resolved(GDEFCORE_Catalog * catalog,
     const char * id, const GDEFCORE_Chain * chain, const char * field,
-    char *** out_texts, size_t ** out_lens, size_t * out_count) {
-  GDEFCORE_Result rc = gdefcore_ent_values_resolved(catalog,
-      GDEFCORE_VIEW_PUBLISHED, id, GDEFCORE_PUBLIC_ID_LEN, chain, field,
+    char *** out_texts, size_t ** out_lens, size_t * out_count, int view) {
+  GDEFCORE_Result rc = gdefcore_ent_values_resolved(catalog, view, id,
+      GDEFCORE_PUBLIC_ID_LEN, chain, field,
       strlen(field), out_texts, out_lens, out_count);
   return rc == GDEFCORE_ERR_INVALID ? GDEFCORE_OK : rc;
 }
@@ -1681,6 +1688,9 @@ typedef struct Eval {
   ExprSlot slots[kSlotMax];
   size_t nslots;
   int failed;
+  /* An opt-in form (a list with GDEFCORE_ACCESS_LIST_UNPUBLISHED, or a
+   * `_saved` call): a saved record is there whether or not it is published. */
+  int saved;
   /* Values read in place of the stored ones, for a question about an entity as
    * a write would leave it (gdefcore_access_can_with()); NULL otherwise. */
   const GDEFCORE_Condition_Value * values;
@@ -1704,6 +1714,7 @@ static void eval_init(Eval * ev, GDEFCORE_Catalog * catalog,
   ev->id = NULL;
   ev->nslots = 0;
   ev->failed = 0;
+  ev->saved = 0;
   ev->values = NULL;
   ev->nvalues = 0;
   ev->has_ceiling = 0;
@@ -2314,7 +2325,8 @@ static int condition_ok(Eval * ev, const Grant * grant, const char * actor,
 }
 
 /*
- * Whether readers may see the entity at all: it is published. The one place
+ * Whether readers may see the entity at all: it is published, or, for an
+ * opt-in form (ev->saved), it has a revision and is not deleted. The one place
  * this is asked, so that read, list and can(read) cannot disagree about what
  * an unpublished entity is. A grant's condition says who among readers; this
  * says whether there are readers. An answer that cannot be had (the record is
@@ -2323,6 +2335,18 @@ static int condition_ok(Eval * ev, const Grant * grant, const char * actor,
  */
 static int reader_sees(GDEFCORE_Catalog * catalog, const char * id, Eval * ev) {
   int state = 0;
+  if (ev->saved) {
+    GDEFCORE_EntLook look;
+    GDEFCORE_Result rc = gdefcore_ent_lookup(catalog, id, &look);
+    if (rc != GDEFCORE_OK) {
+      /* No such record is a plain no; a record that cannot be read is not. */
+      if (rc != GDEFCORE_ERR_INVALID) {
+        ev->failed = 1;
+      }
+      return 0;
+    }
+    return look.exists && look.revision != 0 && !look.deleted;
+  }
   if (gdefcore_entity_state(catalog, id, GDEFCORE_PUBLIC_ID_LEN, &state) !=
       GDEFCORE_OK) {
     ev->failed = 1;
@@ -3682,11 +3706,12 @@ static GDEFCORE_Result personal_texts(GDEFCORE_Catalog * catalog,
   return GDEFCORE_OK;
 }
 
-GDEFCORE_Result gdefcore_access_read(GDEFCORE_Catalog * catalog,
+/* gdefcore_access_read(), and with @p saved gdefcore_access_read_saved(). */
+static GDEFCORE_Result read_impl(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * id, size_t id_len,
     const char * lang, size_t lang_len, const char * field, size_t field_len,
     char *** out_texts, size_t ** out_lens, size_t * out_count,
-    int * out_locked, char *** out_languages) {
+    int * out_locked, char *** out_languages, int saved) {
   GDEFCORE_Chain chain;
   char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
   char * type_name = NULL;
@@ -3751,6 +3776,7 @@ GDEFCORE_Result gdefcore_access_read(GDEFCORE_Catalog * catalog,
     return rc;
   }
   eval_init(&ev, catalog, request);
+  ev.saved = saved;
   (void)setup_ceiling(&ev);
   ev.id = canon;
   /* An entity readers may not see answers as one that is not there. */
@@ -3799,7 +3825,7 @@ GDEFCORE_Result gdefcore_access_read(GDEFCORE_Catalog * catalog,
       char ** held = NULL;
       size_t * held_lens = NULL;
       size_t nheld = 0;
-      rc = gdefcore_ent_values_resolved(catalog, GDEFCORE_VIEW_PUBLISHED,
+      rc = gdefcore_ent_values_resolved(catalog, view_of(saved),
           canon, GDEFCORE_PUBLIC_ID_LEN, &chain, field, field_len, &held,
           &held_lens, &nheld);
       if (rc == GDEFCORE_OK) {
@@ -3826,7 +3852,7 @@ GDEFCORE_Result gdefcore_access_read(GDEFCORE_Catalog * catalog,
   gdefcore_text_free(catalog, type_name);
   {
     GDEFCORE_Tree * tree = NULL;
-    rc = gdefcore_ent_resolved_tree(catalog, GDEFCORE_VIEW_PUBLISHED, 0, canon,
+    rc = gdefcore_ent_resolved_tree(catalog, view_of(saved), 0, canon,
         GDEFCORE_PUBLIC_ID_LEN, &chain, &tree);
     if (rc == GDEFCORE_OK) {
       /* Only now, the field allowed, is a personal value decrypted (AD-19,
@@ -3839,6 +3865,24 @@ GDEFCORE_Result gdefcore_access_read(GDEFCORE_Catalog * catalog,
     gdefcore_tree_free(tree);
     return rc;
   }
+}
+
+GDEFCORE_Result gdefcore_access_read(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * id, size_t id_len,
+    const char * lang, size_t lang_len, const char * field, size_t field_len,
+    char *** out_texts, size_t ** out_lens, size_t * out_count,
+    int * out_locked, char *** out_languages) {
+  return read_impl(catalog, request, id, id_len, lang, lang_len, field,
+      field_len, out_texts, out_lens, out_count, out_locked, out_languages, 0);
+}
+
+GDEFCORE_Result gdefcore_access_read_saved(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * id, size_t id_len,
+    const char * lang, size_t lang_len, const char * field, size_t field_len,
+    char *** out_texts, size_t ** out_lens, size_t * out_count,
+    int * out_locked, char *** out_languages) {
+  return read_impl(catalog, request, id, id_len, lang, lang_len, field,
+      field_len, out_texts, out_lens, out_count, out_locked, out_languages, 1);
 }
 
 /* What one path of a type reads as to the principal: decided once a read. */
@@ -4800,7 +4844,11 @@ static GDEFCORE_Result list_planned(Eval * ev, GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  parts[nparts++] = gdefcore_plan_published(plan);
+  if (!ev->saved) {
+    /* An opt-in list has no such term: the query of current entities already
+     * leaves out the deleted ones and those never saved. */
+    parts[nparts++] = gdefcore_plan_published(plan);
+  }
   /* A grant's conditions read the source; the list's own filter, sort and
    * condition read in the list's language. */
   gdefcore_plan_read_source(plan, 1);
@@ -5004,7 +5052,7 @@ static GDEFCORE_Result list_memory(Eval * ev, GDEFCORE_Catalog * catalog,
       memcpy(field_name, local->filter_field, local->filter_field_len);
       field_name[local->filter_field_len] = '\0';
       rc = read_resolved(catalog, ids[i], &ev->chain, field_name,
-          &texts, &lens, &n);
+          &texts, &lens, &n, view_of(ev->saved));
       if (rc != GDEFCORE_OK) {
         gdefcore_values_free(catalog, texts, lens, n);
         drop_rows(catalog, rows, nrows, ids, count);
@@ -5069,7 +5117,7 @@ static GDEFCORE_Result list_memory(Eval * ev, GDEFCORE_Catalog * catalog,
         memcpy(field_name, sort_fields[k], sort_lens[k]);
         field_name[sort_lens[k]] = '\0';
         rc = read_resolved(catalog, ids[i], &ev->chain, field_name,
-            &texts, &lens, &n);
+            &texts, &lens, &n, view_of(ev->saved));
         if (rc != GDEFCORE_OK) {
           gdefcore_values_free(catalog, texts, lens, n);
           gdefcore_text_free(catalog, rows[nrows].id);
@@ -5191,6 +5239,7 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
     return rc;
   }
   eval_init(ev, catalog, request);
+  ev->saved = (local.flags & GDEFCORE_ACCESS_LIST_UNPUBLISHED) != 0;
   (void)setup_ceiling(ev);
   rc = gdefcore_lang_read_chain(catalog, request, local.lang, local.lang_len,
       &ev->chain);
@@ -7617,7 +7666,7 @@ static GDEFCORE_Result can_decide(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * permission, size_t permission_len,
     const char * type, size_t type_len, const char * canon, int * out_allowed,
     GDEFCORE_Access_Decision * dec, const GDEFCORE_Condition_Value * values,
-    size_t nvalues) {
+    size_t nvalues, int saved) {
   Grant grants[kGrantMax];
   size_t ngrants = 0;
   int read_principal = 0;
@@ -7639,6 +7688,7 @@ static GDEFCORE_Result can_decide(GDEFCORE_Catalog * catalog,
   }
   principal = gdefcore_request_principal(request, &principal_len);
   eval_init(&ev, catalog, request);
+  ev.saved = saved;
   ev.values = values;
   ev.nvalues = nvalues;
   (void)setup_ceiling(&ev);
@@ -7706,7 +7756,7 @@ static GDEFCORE_Result can_impl(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * permission, size_t permission_len,
     const char * type, size_t type_len, const char * entity_id,
     int * out_allowed, GDEFCORE_Access_Decision * dec,
-    const GDEFCORE_Condition_Value * values, size_t nvalues) {
+    const GDEFCORE_Condition_Value * values, size_t nvalues, int saved) {
   char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
   char key[1024];
   int key_len;
@@ -7782,6 +7832,8 @@ static GDEFCORE_Result can_impl(GDEFCORE_Catalog * catalog,
   key_len = can_key(key, sizeof key, request, permission, permission_len, type,
       type_len, entity_id == NULL ? NULL : canon, version);
   memo = key_len > 0 && nvalues == 0;
+  /* The memo's key does not say which of the two questions was asked. */
+  memo = memo && !saved;
   if (memo && dec == NULL &&
       gdefcore_request_memo_get(request, key, (size_t)key_len, &allowed)) {
     *out_allowed = allowed != 0;
@@ -7793,7 +7845,7 @@ static GDEFCORE_Result can_impl(GDEFCORE_Catalog * catalog,
     return rc;
   }
   rc = can_decide(catalog, request, permission, permission_len, type, type_len,
-      entity_id == NULL ? NULL : canon, &allowed, dec, values, nvalues);
+      entity_id == NULL ? NULL : canon, &allowed, dec, values, nvalues, saved);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
@@ -7809,7 +7861,7 @@ GDEFCORE_Result gdefcore_access_can(GDEFCORE_Catalog * catalog,
     const char * type, size_t type_len, const char * entity_id,
     int * out_allowed) {
   return can_impl(catalog, request, permission, permission_len, type, type_len,
-      entity_id, out_allowed, NULL, NULL, 0);
+      entity_id, out_allowed, NULL, NULL, 0, 0);
 }
 
 GDEFCORE_Result gdefcore_access_can_with(GDEFCORE_Catalog * catalog,
@@ -7825,7 +7877,21 @@ GDEFCORE_Result gdefcore_access_can_with(GDEFCORE_Catalog * catalog,
     return GDEFCORE_ERR_INVALID;
   }
   return can_impl(catalog, request, permission, permission_len, type, type_len,
-      entity_id, out_allowed, NULL, values, nvalues);
+      entity_id, out_allowed, NULL, values, nvalues, 0);
+}
+
+GDEFCORE_Result gdefcore_access_sees_saved(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * type, size_t type_len,
+    const char * entity_id, int * out_allowed) {
+  if (out_allowed != NULL) {
+    *out_allowed = 0;
+  }
+  /* About one record: there is no type-level form of it. */
+  if (entity_id == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  return can_impl(catalog, request, "read", 4, type, type_len, entity_id,
+      out_allowed, NULL, NULL, 0, 1);
 }
 
 /* Whether a field-level grant of @p action for @p field holds. Asked of one
@@ -8001,7 +8067,7 @@ GDEFCORE_Result gdefcore_access_decide(GDEFCORE_Catalog * catalog,
         entity_id, field, field_len, &allowed, out);
   } else {
     rc = can_impl(catalog, request, action, action_len, type, type_len,
-        entity_id, &allowed, out, NULL, 0);
+        entity_id, &allowed, out, NULL, 0, 0);
   }
   if (rc != GDEFCORE_OK) {
     memset(out, 0, sizeof *out);
@@ -8012,6 +8078,112 @@ GDEFCORE_Result gdefcore_access_decide(GDEFCORE_Catalog * catalog,
   if (!out->allowed) {
     out->source = GDEFCORE_ACCESS_SOURCE_NONE;
   }
+  return GDEFCORE_OK;
+}
+
+/* Whether @p grant holds for a record its principal is creating, which is not
+ * stored yet: the principal is its creator, and there is nothing else to read.
+ * A condition on a field, the state or the revision's author needs the stored
+ * record, and a callback is asked about a stored one: neither holds. */
+static int new_record_ok(Eval * ev, const Grant * grant,
+    const char * principal, size_t principal_len) {
+  ExprSlot * slot;
+  int failed = 0;
+  int holds;
+  if (grant->condition == GDEFCORE_ACCESS_ANY) {
+    return 1;
+  }
+  if (grant->condition == GDEFCORE_ACCESS_OWN) {
+    return principal != NULL && principal_len > 0;
+  }
+  if (grant->condition != kCondExpr) {
+    return 0;
+  }
+  slot = expr_slot(ev, grant);
+  if (slot == NULL || slot->bad || slot->cond == NULL) {
+    ev->failed = 1;
+    return 0;
+  }
+  if (slot->suspended || gdefcore_condition_reads_record(slot->cond)) {
+    return 0;
+  }
+  holds = gdefcore_condition_eval_new(ev->catalog, ev->request, slot->cond,
+      grant->type_name, grant->type_len, &failed);
+  if (failed) {
+    ev->failed = 1;
+    return 0;
+  }
+  return holds;
+}
+
+/* The first grant of @p action on the type that holds for a new record. */
+static int new_record_granted(Eval * ev, const Grant * grants, size_t ngrants,
+    const char * action, size_t action_len, const char * type, size_t type_len,
+    const char * principal, size_t principal_len) {
+  size_t i;
+  for (i = 0; i < ngrants; i++) {
+    if (grants[i].field_len == 0 &&
+        same(grants[i].action, grants[i].action_len, action, action_len) &&
+        same(grants[i].type_name, grants[i].type_len, type, type_len) &&
+        new_record_ok(ev, &grants[i], principal, principal_len)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+GDEFCORE_Result gdefcore_access_can_new(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * action, size_t action_len,
+    const char * type, size_t type_len, int * out_allowed) {
+  Grant grants[kGrantMax];
+  size_t ngrants = 0;
+  int read_principal = 0;
+  const char * principal;
+  size_t principal_len = 0;
+  Eval ev;
+  int allowed;
+  int failed;
+  GDEFCORE_Result rc;
+  if (out_allowed != NULL) {
+    *out_allowed = 0;
+  }
+  if (catalog == NULL || request == NULL || out_allowed == NULL ||
+      action == NULL || action_len == 0 || type == NULL || type_len == 0) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  gdefcore_request_mark_principal_dependent(request);
+  rc = gdefcore_request_spend_fuel(request, GDEFCORE_ACCESS_CAN_FUEL_MISS);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  if (action_len > GDEFCORE_ROUTE_PERMISSION_MAX || type_len > kPart) {
+    return GDEFCORE_OK;
+  }
+  rc = ensure(catalog);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = load_effective(catalog, request, grants, kGrantMax, &ngrants,
+      &read_principal);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  principal = gdefcore_request_principal(request, &principal_len);
+  eval_init(&ev, catalog, request);
+  (void)setup_ceiling(&ev);
+  allowed = new_record_granted(&ev, grants, ngrants, action, action_len, type,
+      type_len, principal, principal_len);
+  if (allowed && ev.has_ceiling) {
+    /* The intersection: the acting principal must hold it too. */
+    allowed = new_record_granted(&ev, ev.ceiling, ev.nceiling, action,
+        action_len, type, type_len, principal, principal_len);
+  }
+  failed = ev.failed;
+  eval_done(&ev);
+  if (failed && !allowed) {
+    return GDEFCORE_ERR_INTERNAL;
+  }
+  *out_allowed = allowed;
   return GDEFCORE_OK;
 }
 

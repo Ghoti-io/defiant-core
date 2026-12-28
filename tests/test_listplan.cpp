@@ -1321,6 +1321,222 @@ TEST(ListPlan, AnUnpublishedEntityIsNeverListed) {
   }
 }
 
+/* The value of @p id's title as the read of saved records gives it, or
+ * "<refused>". */
+static std::string SavedTitle(Site & site, GDEFCORE_Request * r,
+    const std::string & id) {
+  char ** texts = NULL;
+  size_t * lens = NULL;
+  size_t n = 0;
+  if (gdefcore_access_read_saved(site.catalog, r, id.data(), id.size(), "en", 2,
+          "title", 5, &texts, &lens, &n, NULL, NULL) != GDEFCORE_OK) {
+    return "<refused>";
+  }
+  std::string out = n > 0 ? std::string(texts[0], lens[0]) : std::string();
+  gdefcore_values_free(site.catalog, texts, lens, n);
+  return out;
+}
+
+static int SeesSaved(Site & site, GDEFCORE_Request * r,
+    const std::string & id) {
+  int allowed = 99;
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_access_sees_saved(site.catalog, r, kBlog, strlen(kBlog),
+          id.c_str(), &allowed));
+  return allowed;
+}
+
+TEST(ListPlan, AnOptInListHoldsUnpublishedRecords) {
+  for (int backend : Backends()) {
+    Site site(backend);
+    site.Role("seer");
+    site.Role("owner");
+    site.Role("grouped");
+    ASSERT_EQ(GDEFCORE_OK, site.Declare("Read all", "read", GDEFCORE_ACCESS_ANY, ""));
+    ASSERT_EQ(GDEFCORE_OK, site.Declare("Read own", "read", GDEFCORE_ACCESS_OWN, ""));
+    ASSERT_EQ(GDEFCORE_OK, site.Declare("Read a", "read", 0, "(= field.group \"a\")"));
+    site.Grant("seer", "Read all");
+    site.Grant("owner", "Read own");
+    site.Grant("grouped", "Read a");
+    std::string seer = site.Principal("seer");
+    std::string author = site.Principal("owner");
+    std::string picker = site.Principal("grouped");
+    std::string nobody = site.Principal();
+    std::string live = site.Make(kBlog, "",
+        V({{"title", "b-live"}, {"group", "a"}, {"rank", "2"}}));
+    std::string saved = site.Make(kBlog, author,
+        V({{"title", "c-saved"}, {"group", "b"}, {"rank", "1"}}), 1);
+    /* Published, unpublished and saved again: its current title is read, not
+     * the one readers last saw. */
+    std::string held = site.Make(kBlog, "",
+        V({{"title", "a-held"}, {"group", "a"}, {"rank", "3"}}), 2);
+    std::string gone = site.Make(kBlog, author, V({{"title", "gone"}, {"group", "a"}}));
+    {
+      GDEFCORE_Changeset * cs = NULL;
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_changeset_prepare(site.catalog, NULL, 0, &cs));
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_entity_clear(cs, gone.data(), gone.size()));
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+      gdefcore_changeset_destroy(cs);
+    }
+    /* An id that was reserved and never saved. */
+    char bare[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_create(site.catalog, kBlog, strlen(kBlog), bare, NULL));
+    GDEFCORE_Request * r = site.Req(seer);
+    for (int flags : {0, (int)GDEFCORE_ACCESS_LIST_EVALUATE}) {
+      SCOPED_TRACE("backend " + std::to_string(backend) + " flags " +
+          std::to_string(flags));
+      Q q;
+      q.sort1 = "title";
+      q.flags = flags;
+      /* The default is what it was. */
+      Listed l = List(site, r, q);
+      EXPECT_EQ("b-live", Titles(site, l.ids));
+      EXPECT_EQ(1u, l.total);
+
+      q.flags = flags | GDEFCORE_ACCESS_LIST_UNPUBLISHED;
+      l = List(site, r, q);
+      EXPECT_EQ("b-live,c-saved,drafted-a-held", Titles(site, l.ids));
+      EXPECT_EQ(3u, l.total);
+      EXPECT_EQ(flags == 0 ? "planned" : "evaluated", l.how);
+      GDEFCORE_Access_List a = ToQuery(q);
+      uint64_t total = 0;
+      EXPECT_EQ(GDEFCORE_OK,
+          gdefcore_access_count(site.catalog, r, &a, &total));
+      EXPECT_EQ(3u, total);
+
+      /* Both sort keys read the unpublished rows. */
+      q.sort1 = "group";
+      q.sort2 = "rank";
+      EXPECT_EQ("b-live,drafted-a-held,c-saved",
+          Titles(site, List(site, r, q).ids));
+      q.desc2 = true;
+      EXPECT_EQ("drafted-a-held,b-live,c-saved",
+          Titles(site, List(site, r, q).ids));
+      q.desc2 = false;
+      q.sort2.clear();
+      q.sort1 = "title";
+
+      /* So do the filter and the list's own condition. */
+      q.filter_field = "title";
+      q.filter_text = "c-saved";
+      EXPECT_EQ("c-saved", Titles(site, List(site, r, q).ids));
+      q.filter_field = "group";
+      q.filter_text = "a";
+      EXPECT_EQ("b-live,drafted-a-held", Titles(site, List(site, r, q).ids));
+      q.filter_field.clear();
+      q.condition = "(= state \"draft\")";
+      EXPECT_EQ("c-saved,drafted-a-held", Titles(site, List(site, r, q).ids));
+      q.condition.clear();
+
+      /* The grants are what they were. */
+      EXPECT_EQ("c-saved", Titles(site, List(site, site.Req(author), q).ids));
+      EXPECT_EQ("b-live,drafted-a-held",
+          Titles(site, List(site, site.Req(picker), q).ids));
+      Listed none = List(site, site.Req(nobody), q);
+      EXPECT_TRUE(none.ids.empty());
+      EXPECT_EQ(0u, none.total);
+      EXPECT_EQ("b-live,drafted-a-held",
+          Titles(site, List(site, site.Req(seer, 5000, picker), q).ids));
+    }
+    /* The single read and the visibility check, each with its default beside
+     * it. */
+    EXPECT_EQ("c-saved", SavedTitle(site, r, saved));
+    EXPECT_EQ("drafted-a-held", SavedTitle(site, r, held));
+    EXPECT_EQ("b-live", SavedTitle(site, r, live));
+    EXPECT_EQ("<refused>", SavedTitle(site, r, gone));
+    EXPECT_EQ("<refused>", SavedTitle(site, r, bare));
+    EXPECT_EQ("<refused>", SavedTitle(site, site.Req(nobody), saved));
+    EXPECT_EQ("<refused>", SavedTitle(site, site.Req(picker), saved));
+    EXPECT_EQ("c-saved", SavedTitle(site, site.Req(author), saved));
+    char ** texts = NULL;
+    size_t * lens = NULL;
+    size_t n = 0;
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_access_read(site.catalog, r, saved.data(), saved.size(), "en", 2,
+            "title", 5, &texts, &lens, &n, NULL, NULL));
+    EXPECT_EQ(1, SeesSaved(site, r, saved));
+    EXPECT_EQ(1, SeesSaved(site, r, held));
+    EXPECT_EQ(0, SeesSaved(site, r, gone));
+    EXPECT_EQ(0, SeesSaved(site, r, bare));
+    EXPECT_EQ(0, SeesSaved(site, site.Req(nobody), saved));
+    EXPECT_EQ(1, SeesSaved(site, site.Req(author), saved));
+    EXPECT_EQ(0, SeesSaved(site, site.Req(author), live));
+    int allowed = 99;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_access_can(site.catalog, r, "read", 4, kBlog, strlen(kBlog),
+            saved.c_str(), &allowed));
+    EXPECT_EQ(0, allowed) << "can(read) still asks for a published record";
+    /* Asked after can(read) on the same request: neither answers for the
+     * other. */
+    EXPECT_EQ(1, SeesSaved(site, r, saved));
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_access_can(site.catalog, r, "read", 4, kBlog, strlen(kBlog),
+            saved.c_str(), &allowed));
+    EXPECT_EQ(0, allowed);
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_access_sees_saved(site.catalog, r, kBlog, strlen(kBlog), NULL,
+            &allowed));
+  }
+}
+
+static int CanNew(Site & site, GDEFCORE_Request * r) {
+  int allowed = 99;
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_access_can_new(site.catalog, r, "publish", 7, kBlog,
+          strlen(kBlog), &allowed));
+  return allowed;
+}
+
+TEST(ListPlan, CanNewDecidesForARecordNotYetStored) {
+  for (int backend : Backends()) {
+    Site site(backend);
+    struct Case {
+      const char * role;
+      int condition;
+      const char * text;
+      int allowed;
+    };
+    const Case cases[] = {
+        {"any", GDEFCORE_ACCESS_ANY, "", 1},
+        {"own", GDEFCORE_ACCESS_OWN, "", 1},
+        {"mine", 0, "(= creator principal)", 1},
+        {"field", 0, "(= field.group \"a\")", 0},
+        {"nofield", 0, "(not (= field.group \"a\"))", 0},
+        {"state", 0, "(= state \"draft\")", 0},
+    };
+    /* A stored record of the group, which the type-level decision of a field
+     * condition is allowed by. */
+    site.Make(kBlog, "", V({{"title", "t"}, {"group", "a"}}));
+    std::map<std::string, std::string> who;
+    for (const Case & c : cases) {
+      site.Role(c.role);
+      std::string label = std::string("Publish ") + c.role;
+      ASSERT_EQ(GDEFCORE_OK,
+          site.Declare(label, "publish", c.condition, c.text));
+      site.Grant(c.role, label);
+      who[c.role] = site.Principal(c.role);
+      EXPECT_EQ(c.allowed, CanNew(site, site.Req(who[c.role])))
+          << c.role << " on backend " << backend;
+    }
+    std::string nobody = site.Principal();
+    EXPECT_EQ(0, CanNew(site, site.Req(nobody)));
+    EXPECT_EQ(0, CanNew(site, site.Req("")));
+    int allowed = 0;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_access_can(site.catalog, site.Req(who["field"]), "publish", 7,
+            kBlog, strlen(kBlog), NULL, &allowed));
+    EXPECT_EQ(1, allowed) << "the type-level question is a different one";
+    /* An agent may do what it and the person it acts for both may. */
+    EXPECT_EQ(1, CanNew(site, site.Req(who["any"], 5000, who["own"])));
+    EXPECT_EQ(0, CanNew(site, site.Req(who["any"], 5000, nobody)));
+    EXPECT_EQ(0, CanNew(site, site.Req(who["any"], 5000, who["field"])));
+    EXPECT_EQ(0, CanNew(site, site.Req(who["field"], 5000, who["any"])));
+  }
+}
+
 TEST(ListPlan, AListOfAnotherSizeIsRefusedAndTheFullOneListsAsItAlwaysDid) {
   for (int backend : Backends()) {
     Site site(backend);

@@ -764,6 +764,50 @@ int gdefcore_condition_eval_with(GDEFCORE_Catalog * catalog,
   return r != 0;
 }
 
+int gdefcore_condition_reads_record(const GDEFCORE_Condition * condition) {
+  size_t i;
+  for (i = 0; i < condition->nnodes; i++) {
+    int kind = condition->nodes[i].kind;
+    if (kind == kField || kind == kState || kind == kRevCreator) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+int gdefcore_condition_eval_new(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const GDEFCORE_Condition * condition,
+    const char * type_name, size_t type_name_len, int * out_failed) {
+  Ctx ctx;
+  const char * principal;
+  size_t principal_len = 0;
+  int r;
+  *out_failed = 0;
+  memset(&ctx, 0, sizeof ctx);
+  ctx.catalog = catalog;
+  ctx.request = request;
+  ctx.c = condition;
+  ctx.type = type_name;
+  ctx.type_len = type_name_len;
+  /* The record does not exist, and whoever asks is the one creating it. */
+  principal = gdefcore_request_principal(request, &principal_len);
+  if (principal != NULL && principal_len > 0 &&
+      gdefcore_text_dup(catalog, principal, principal_len, &ctx.creator) !=
+          GDEFCORE_OK) {
+    *out_failed = 1;
+    return 0;
+  }
+  ctx.creator_len = ctx.creator != NULL ? principal_len : 0;
+  ctx.creator_loaded = 1;
+  r = eval_node(&ctx, condition->root);
+  if (ctx.failed) {
+    r = 0;
+    *out_failed = 1;
+  }
+  gdefcore_text_free(catalog, ctx.creator);
+  return r != 0;
+}
+
 int gdefcore_condition_eval(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const GDEFCORE_Condition * condition,
     const GDEFCORE_Condition_Subject * subject, int * out_failed) {

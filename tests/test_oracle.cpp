@@ -167,6 +167,7 @@ TEST(Oracle, Entities) {
     /* A principal who may see nothing: every entity is hidden from them. */
     Ask ask = AskEverything(true,
         {"note1", "note2", "pub", "draft", "dup", "missing"});
+    ask.saved = true;
     Obs a = Observe(hidden, hidden.principal["none"], ask);
     Obs b = Observe(absent, absent.principal["none"], ask);
     EXPECT_GT(a.kv.size(), 60u) << "the sweep asked too little to mean anything";
@@ -517,6 +518,7 @@ TEST(Oracle, EverySurfaceIsAsked) {
   BuildS(&w, true);
   {
     Ask ask = AskEverything(true, {"note1", "pub", "draft", "missing"});
+    ask.saved = true;
     Observe(w, w.principal["none"], ask);
   }
   for (i = 0; i < sizeof kSurface / sizeof kSurface[0]; i++) {

@@ -680,6 +680,35 @@ inline std::string ReadLine(World & w, const std::string & who,
   return out + Diag(w, req);
 }
 
+inline std::string ReadSavedLine(World & w, const std::string & who,
+    const std::string & id, const char * field) {
+  Fresh fresh(w, who);
+  GDEFCORE_Request * req = fresh.req;
+  char ** texts = (char **)0x1;
+  size_t * lens = (size_t *)0x1;
+  size_t count = 99;
+  std::string out;
+  GDEFCORE_Result rc;
+  Note("gdefcore_access_read_saved");
+  rc = gdefcore_access_read_saved(w.site.catalog, req, id.data(), id.size(), "en", 2,
+      field, strlen(field), &texts, &lens, &count, NULL, NULL);
+  out = "rc=" + Rc(rc);
+  if (texts == (char **)0x1 && lens == (size_t *)0x1 && count == 99) {
+    out += " untouched";
+  } else if (rc != GDEFCORE_OK) {
+    out += " WROTE-ON-FAILURE";
+  }
+  if (rc == GDEFCORE_OK) {
+    size_t i;
+    out += " count=" + std::to_string(count);
+    for (i = 0; i < count; i++) {
+      out += " [" + std::string(texts[i], lens[i]) + "]";
+    }
+    gdefcore_values_free(w.site.catalog, texts, lens, count);
+  }
+  return out + Diag(w, req);
+}
+
 /** The entity as a tree, as the principal may read it (story S6d). */
 inline std::string TreeLine(World & w, const std::string & who,
     const std::string & id) {
@@ -1342,6 +1371,30 @@ inline std::string DecideLine(World & w, const std::string & who,
          std::string(d.callback, d.callback_len) + Diag(w, fresh.req);
 }
 
+inline std::string SeesSavedLine(World & w, const std::string & who,
+    const std::string & id) {
+  Fresh fresh(w, who);
+  int allowed = 99;
+  GDEFCORE_Result rc;
+  Note("gdefcore_access_sees_saved");
+  rc = gdefcore_access_sees_saved(w.site.catalog, fresh.req, "site.note", 9,
+      id.c_str(), &allowed);
+  return "rc=" + Rc(rc) + " allowed=" + std::to_string(allowed) +
+         Diag(w, fresh.req);
+}
+
+inline std::string CanNewLine(World & w, const std::string & who,
+    const char * action) {
+  Fresh fresh(w, who);
+  int allowed = 99;
+  GDEFCORE_Result rc;
+  Note("gdefcore_access_can_new");
+  rc = gdefcore_access_can_new(w.site.catalog, fresh.req, action,
+      strlen(action), "site.note", 9, &allowed);
+  return "rc=" + Rc(rc) + " allowed=" + std::to_string(allowed) +
+         Diag(w, fresh.req);
+}
+
 inline std::string CanCreateLine(World & w, const std::string & who,
     const std::string & container, const char * type) {
   Fresh fresh(w, who);
@@ -1362,6 +1415,9 @@ struct Ask {
   bool posts = false;                 ///< Ask the site.post surfaces too.
   std::vector<std::string> targets;   ///< Target names to aim per-target probes at.
   bool cond_true = false;             ///< Also ask a condition that HOLDS (a control).
+  /** Also ask the reads of unpublished records. Only for a principal who may
+   * see nothing: any reader is meant to see them there. */
+  bool saved = false;
 };
 
 /**
@@ -1412,6 +1468,11 @@ inline Obs Observe(World & w, const std::string & who, const Ask & ask) {
     if (ask.cond_true) {
       o.kv[pre + "cond.true"] = CondLine(w, who, target, true);
     }
+    if (ask.saved) {
+      o.kv[pre + "read-saved.title"] = ReadSavedLine(w, who, target, "title");
+      o.kv[pre + "read-saved.secret"] = ReadSavedLine(w, who, target, "secret");
+      o.kv[pre + "sees-saved"] = SeesSavedLine(w, who, target);
+    }
     if (ask.posts) {
       o.kv[pre + "page.echo"] = PageLine(w, who, true, "/echo/" + name);
     }
@@ -1444,6 +1505,7 @@ inline Obs Observe(World & w, const std::string & who, const Ask & ask) {
   }
   o.kv["g:render-key"] = KeyLine(w, who);
   o.kv["g:can-create.type"] = CanCreateLine(w, who, std::string(), "site.note");
+  o.kv["g:can-new.read"] = CanNewLine(w, who, "read");
   o.kv["g:can-field.type"] =
       CanFieldLine(w, who, std::string(), "create", "site.note", "title");
   o.kv["g:can-type.read"] = CanLine(w, who, std::string(), "read", "site.note");

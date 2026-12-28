@@ -218,4 +218,28 @@ plant resolved-tree-accepted-by-save src/entity/entity.c testLanguage \
   '  if (0 && tree->resolved) {
     static const char why[] ='
 
+# The opt-in list keeps the published flag in the compiled filter.
+plant opt-in-list-still-published src/access/access.c testListplan \
+  'ListPlan.AnOptInListHoldsUnpublishedRecords' \
+  '  if (!ev->saved) {' \
+  '  if (1) {'
+
+# An opt-in reads what readers see, so an unpublished row has no values.
+plant opt-in-reads-published src/access/access.c testListplan \
+  'ListPlan.AnOptInListHoldsUnpublishedRecords' \
+  '  return saved ? GDEFCORE_VIEW_CURRENT : GDEFCORE_VIEW_PUBLISHED;' \
+  '  return saved > 1 ? GDEFCORE_VIEW_CURRENT : GDEFCORE_VIEW_PUBLISHED;'
+
+# An opt-in that shows a deleted record.
+plant opt-in-shows-deleted src/access/access.c testListplan \
+  'ListPlan.AnOptInListHoldsUnpublishedRecords' \
+  '    return look.exists && look.revision != 0 && !look.deleted;' \
+  '    return look.exists && (look.revision != 0 || look.deleted);'
+
+# A new record is allowed by a condition on what only a stored one has.
+plant can-new-takes-stored-condition src/access/access.c testListplan \
+  'ListPlan.CanNewDecidesForARecordNotYetStored' \
+  '  if (slot->suspended || gdefcore_condition_reads_record(slot->cond)) {' \
+  '  if (slot->suspended) {'
+
 plant_finish

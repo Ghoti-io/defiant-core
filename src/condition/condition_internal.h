@@ -140,4 +140,16 @@ int cond_now_as(int type, int scale, int64_t now, GDEFSTOR_Value * out);
  * own filter, sort and condition). A plan begins following the order. */
 void gdefcore_plan_read_source(GDEFCORE_Plan * plan, int source);
 
+/* Whether @p condition reads something only a stored record has: a field, the
+ * state or the revision's author. `creator` is not one: it is known for a
+ * record about to be made. */
+int gdefcore_condition_reads_record(const GDEFCORE_Condition * condition);
+
+/* Whether @p condition holds for a record of @p type_name the request's
+ * principal is creating, with the principal as its creator. Ask it only of a
+ * condition that reads nothing else of the record. */
+int gdefcore_condition_eval_new(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const GDEFCORE_Condition * condition,
+    const char * type_name, size_t type_name_len, int * out_failed);
+
 #endif /* GHOTI_IO_GDEFCORE_SRC_CONDITION_CONDITION_INTERNAL_H */

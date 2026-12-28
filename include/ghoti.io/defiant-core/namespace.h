@@ -112,6 +112,7 @@
 #define gdefcore_access_principal_roles                                        \
   GHOTIIO_DEFCORE(gdefcore_access_principal_roles)
 #define gdefcore_access_read GHOTIIO_DEFCORE(gdefcore_access_read)
+#define gdefcore_access_read_saved GHOTIIO_DEFCORE(gdefcore_access_read_saved)
 #define gdefcore_access_render_key GHOTIIO_DEFCORE(gdefcore_access_render_key)
 #define gdefcore_access_role_create GHOTIIO_DEFCORE(gdefcore_access_role_create)
 #define gdefcore_access_role_grants GHOTIIO_DEFCORE(gdefcore_access_role_grants)
@@ -149,6 +150,8 @@
   GHOTIIO_DEFCORE(gdefcore_access_field_governed)
 #define gdefcore_access_row_action GHOTIIO_DEFCORE(gdefcore_access_row_action)
 #define gdefcore_access_can GHOTIIO_DEFCORE(gdefcore_access_can)
+#define gdefcore_access_can_new GHOTIIO_DEFCORE(gdefcore_access_can_new)
+#define gdefcore_access_sees_saved GHOTIIO_DEFCORE(gdefcore_access_sees_saved)
 #define gdefcore_access_can_with GHOTIIO_DEFCORE(gdefcore_access_can_with)
 #define gdefcore_access_route_check \
   GHOTIIO_DEFCORE(gdefcore_access_route_check)
