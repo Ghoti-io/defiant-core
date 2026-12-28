@@ -612,7 +612,7 @@ static int directly_in(const GDEFCORE_Text * path, const char * group,
 /* The required groups of the root, and the required fields and items of
  * every group item, are there (story S6d). */
 static int groups_have_required(const GDEFCORE_Lang * l,
-    const GDEFCORE_Decl * decls, size_t ndecls) {
+    const GDEFCORE_Decl * decls, size_t ndecls, int localized_only) {
   const GDEFCORE_Tree * g = l->groups;
   size_t n = gdefcore_tree_item_count(g);
   size_t d;
@@ -637,6 +637,10 @@ static int groups_have_required(const GDEFCORE_Lang * l,
     under = gdefcore_ent_decl_at(decls, ndecls, it.path, it.path_len);
     if (under == NULL || under->type != GDEFSTOR_FIELD_GROUP) {
       continue; /* an item of a multiple field: its value is required by the port */
+    }
+    if (localized_only &&
+        !gdefcore_ent_localized(decls, ndecls, it.path, it.path_len)) {
+      continue; /* a shared item: the source's to fill */
     }
     for (d = 0; d < ndecls; d++) {
       const char * leaf;
@@ -677,7 +681,12 @@ static int doc_has_required(const GDEFCORE_Doc * doc, const GDEFCORE_Decl * decl
     return 1;
   }
   for (i = 0; i < doc->nlangs; i++) {
-    for (d = 0; d < ndecls; d++) {
+    /* Required of the source language alone, but inside a language's own
+     * lists, which are each language's to fill. */
+    int source = doc->source.n == 0 ||
+                 span_eq(doc->source.p, doc->source.n, doc->langs[i].lang.p,
+                     doc->langs[i].lang.n);
+    for (d = 0; source && d < ndecls; d++) {
       int found = 0;
       if (!decls[d].required || !gdefcore_ent_decl_flat(&decls[d])) {
         continue;
@@ -695,7 +704,7 @@ static int doc_has_required(const GDEFCORE_Doc * doc, const GDEFCORE_Decl * decl
         return 0;
       }
     }
-    if (!groups_have_required(&doc->langs[i], decls, ndecls)) {
+    if (!groups_have_required(&doc->langs[i], decls, ndecls, !source)) {
       return 0;
     }
   }
@@ -1084,7 +1093,8 @@ static size_t field_subject(const GDEFCORE_Field * field, const char ** out) {
  * them (story S6d). @p total counts the fields at every depth. @p subjects:
  * the type's entities are subjects (::GDEFCORE_TYPE_SUBJECTS). */
 static GDEFCORE_Result check_level(const GDEFCORE_Field * fields, size_t count,
-    const GDEFCORE_Limits * limits, int depth, size_t * total, int subjects) {
+    const GDEFCORE_Limits * limits, int depth, size_t * total, int subjects,
+    int localized) {
   size_t i;
   size_t j;
   if (fields == NULL && count != 0) {
@@ -1122,6 +1132,7 @@ static GDEFCORE_Result check_level(const GDEFCORE_Field * fields, size_t count,
       /* A group has no value: nothing personal, indexed or constrained. */
       if (kids == NULL || nkids == 0 || field_personal(&fields[i]) ||
           field_indexed_of(&fields[i]) || subject_len != 0 ||
+          fields[i].translatable ||
           fields[i].min_len != 0 || fields[i].max_len != 0 ||
           fields[i].has_range || fields[i].pattern_len != 0) {
         return GDEFCORE_ERR_INVALID;
@@ -1129,7 +1140,8 @@ static GDEFCORE_Result check_level(const GDEFCORE_Field * fields, size_t count,
       if (depth + 1 > GDEFSTOR_MODEL_MAX_DEPTH) {
         return GDEFCORE_ERR_LIMIT;
       }
-      gr = check_level(kids, nkids, limits, depth + 1, total, subjects);
+      gr = check_level(kids, nkids, limits, depth + 1, total, subjects,
+          localized || fields[i].per_language);
       if (gr != GDEFCORE_OK) {
         return gr;
       }
@@ -1169,6 +1181,22 @@ static GDEFCORE_Result check_level(const GDEFCORE_Field * fields, size_t count,
        * be nobody's to say. */
       return GDEFCORE_ERR_INVALID;
     }
+    /* What a language may have of its own (model.h's rules): a value of a
+     * scalar, or a list; never both, and neither twice on one path. */
+    if ((fields[i].translatable && (fields[i].per_language || localized)) ||
+        (fields[i].per_language && (!fields[i].many || localized))) {
+      return GDEFCORE_ERR_INVALID;
+    }
+    if (fields[i].translatable) {
+      for (j = 0; j < count; j++) {
+        const char * s = NULL;
+        size_t n = field_subject(&fields[j], &s);
+        if (n > 0 && s != NULL &&
+            span_eq(s, n, fields[i].name, fields[i].name_len)) {
+          return GDEFCORE_ERR_INVALID;
+        }
+      }
+    }
     if (fields[i].pattern_len > 0) {
       GDEFCORE_Result pr;
       if (fields[i].pattern == NULL ||
@@ -1199,7 +1227,7 @@ static GDEFCORE_Result check_fields(const GDEFCORE_Field * fields,
     return count > limits->max_fields ? GDEFCORE_ERR_LIMIT
                                       : GDEFCORE_ERR_INVALID;
   }
-  return check_level(fields, count, limits, 0, &total, subjects);
+  return check_level(fields, count, limits, 0, &total, subjects, 0);
 }
 
 /* The kind a definition names, without ::GDEFCORE_TYPE_SUBJECTS; 0 when it
@@ -1255,6 +1283,8 @@ static GDEFCORE_Result fill_decls(const GDEFCORE_Allocator * alloc,
     d->type = field_type_of(&fields[i]);
     d->scale = field_scale_of(&fields[i]);
     d->indexed = field_indexed_of(&fields[i]);
+    d->translatable = fields[i].translatable ? 1 : 0;
+    d->per_language = fields[i].per_language ? 1 : 0;
     cr = copy_constraints(alloc, &fields[i], d);
     if (cr == GDEFCORE_OK && subject_len > 0) {
       cr = text_set(alloc, &d->subject, subject, subject_len);
@@ -2426,6 +2456,67 @@ static GDEFCORE_Result stage_finish(GDEFCORE_Changeset * changeset,
   return GDEFCORE_OK;
 }
 
+static const GDEFCORE_Lang * lang_of(const GDEFCORE_Doc * doc,
+    const GDEFCORE_Text * lang);
+
+typedef struct Refuse {
+  char text[224];
+} Refuse;
+
+/* Refuse, with a reason, a write of language @p lang that changes what every
+ * language shares (gdefcore_ent_translation_ok()). @p in is what the call
+ * writes, @p tentative the doc it is staged onto. */
+static GDEFCORE_Result translation_check(GDEFCORE_Changeset * changeset,
+    const char * canon, const Staging * st, const GDEFCORE_Op * op,
+    const GDEFCORE_Doc * tentative, const char * lang, size_t lang_len,
+    const GDEFCORE_Lang * in, const GDEFCORE_Value * only, size_t nonly) {
+  GDEFCORE_Catalog * cat = changeset->catalog;
+  GDEFCORE_Doc now;
+  const GDEFCORE_Doc * stored;
+  GDEFCORE_Text source;
+  const GDEFCORE_Lang * s;
+  GDEFCORE_Text path;
+  int is_new = 0;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  memset(&now, 0, sizeof now);
+  if (st->look.source_len != 0) {
+    source.p = (char *)st->look.source;
+    source.n = st->look.source_len;
+  } else {
+    source = tentative->source;
+  }
+  if (source.n == 0 || span_eq(source.p, source.n, lang, lang_len)) {
+    return GDEFCORE_OK;
+  }
+  s = lang_of(tentative, &source);
+  if (s == NULL) {
+    return GDEFCORE_OK;
+  }
+  stored = op == NULL ? &now : &op->base;
+  if (op == NULL) {
+    rc = current_doc(cat, canon, &st->look, &now);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_ent_translation_ok(cat->alloc, st->decls, st->ndecls, in,
+        only, nonly, s, lang_of(stored, &source), &path, &is_new);
+  }
+  if (rc == GDEFCORE_ERR_INVALID && path.p != NULL) {
+    Refuse why;
+    int n = snprintf(why.text, sizeof why.text,
+        is_new ? "%.*s: a new item is added in the source language (%.*s)"
+               : "%.*s: shared by every language; change it in the source "
+                 "language (%.*s)",
+        (int)path.n, path.p, (int)source.n, source.p);
+    if (n > 0) {
+      (void)gdefcore_changeset_set_refusal(changeset, why.text,
+          strlen(why.text));
+    }
+  }
+  text_clear(cat->alloc, &path);
+  doc_free(cat->alloc, &now);
+  return rc;
+}
+
 static GDEFCORE_Result stage_values(GDEFCORE_Changeset * changeset,
     const char * id, size_t id_len, const char * lang, size_t lang_len,
     const GDEFCORE_Value * values, size_t value_count, int draft) {
@@ -2523,6 +2614,20 @@ static GDEFCORE_Result stage_values(GDEFCORE_Changeset * changeset,
       return rc;
     }
   }
+  if (value_count > 0) {
+    GDEFCORE_Text written;
+    const GDEFCORE_Lang * in;
+    written.p = (char *)lang;
+    written.n = lang_len;
+    in = lang_of(&tentative, &written);
+    rc = translation_check(changeset, canon, &st, op, &tentative, lang,
+        lang_len, in, values, value_count);
+    if (rc != GDEFCORE_OK) {
+      doc_free(cat->alloc, &tentative);
+      staging_free(cat, &st);
+      return rc;
+    }
+  }
   return stage_finish(changeset, canon, &st, op, &tentative, draft);
 }
 
@@ -2596,9 +2701,6 @@ static GDEFCORE_Result canon_one(GDEFCORE_Catalog * cat, int accept_personal,
 
 /* A refusal's words, kept for the changeset: the path of the field and what
  * it broke. */
-typedef struct Refuse {
-  char text[224];
-} Refuse;
 
 static void refuse_set(Refuse * why, const char * path, size_t path_len,
     const char * what) {
@@ -2975,6 +3077,41 @@ static GDEFCORE_Result tree_to_lang(GDEFCORE_Catalog * cat, int accept_personal,
       }
     }
   }
+  /* The per-language lists the tree names, empty ones included. */
+  for (i = 0; rc == GDEFCORE_OK && i < in->nlists; i++) {
+    const GDEFCORE_TreeLocked * m = &in->lists[i];
+    const GDEFCORE_Decl * d;
+    GDEFCORE_Text path;
+    if (m->item >= n || map[m->item] == kScalarItem) {
+      rc = GDEFCORE_ERR_INVALID;
+      break;
+    }
+    rc = gdefcore_ent_tree_value_path(in, m->item, m->field, m->field_len,
+        &path);
+    if (rc != GDEFCORE_OK) {
+      break;
+    }
+    d = gdefcore_ent_decl_at(decls, ndecls, path.p, path.n);
+    text_clear(cat->alloc, &path);
+    if (d == NULL || !d->per_language ||
+        (m->item == 0 && !with_root && d->type != GDEFSTOR_FIELD_GROUP)) {
+      rc = GDEFCORE_ERR_INVALID;
+      break;
+    }
+    if (m->item == 0 && d->type != GDEFSTOR_FIELD_GROUP) {
+      if (gdefcore_tree_child_count(in, 0, m->field, m->field_len) == 0) {
+        rc = gdefcore_ent_lang_empty(cat->alloc, l, m->field, m->field_len);
+      }
+      continue;
+    }
+    if (l->groups == NULL) {
+      rc = gdefcore_ent_tree_new(cat->alloc, &l->groups);
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_tree_set_list(l->groups, map[m->item], m->field,
+          m->field_len);
+    }
+  }
   gcu_allocator_free(cat->alloc, map);
   return rc;
 }
@@ -3075,6 +3212,10 @@ static GDEFCORE_Result stage_tree(GDEFCORE_Changeset * changeset,
     memset(&tentative, 0, sizeof tentative);
   }
   if (rc == GDEFCORE_OK) {
+    rc = translation_check(changeset, canon, &st, op, &tentative, lang,
+        lang_len, &fresh, NULL, 0);
+  }
+  if (rc == GDEFCORE_OK) {
     slot = doc_lang_reset(cat, &tentative, lang, lang_len);
     if (slot == NULL) {
       rc = tentative.nlangs >= cat->limits.max_languages ? GDEFCORE_ERR_LIMIT
@@ -3123,6 +3264,9 @@ static GDEFCORE_Result lang_to_tree(GDEFCORE_Catalog * cat,
     const GDEFCORE_Vals * f = &l->fields[j];
     const GDEFCORE_Decl * d = decl_named(decls, ndecls, f->name.p, f->name.n);
     int items = f->ids != NULL || (d != NULL ? d->many : f->nvals != 1);
+    if (d != NULL && d->per_language) {
+      rc = gdefcore_tree_set_list(t, 0, f->name.p, f->name.n);
+    }
     for (k = 0; rc == GDEFCORE_OK && k < f->nvals; k++) {
       size_t item = 0;
       /* A personal value read from storage keeps the subject stored with
@@ -3142,7 +3286,7 @@ static GDEFCORE_Result lang_to_tree(GDEFCORE_Catalog * cat,
       }
     }
   }
-  if (rc == GDEFCORE_OK && gn > 1) {
+  if (rc == GDEFCORE_OK && gn > 0) {
     map = (size_t *)mem0(cat->alloc, gn * sizeof *map);
     if (map == NULL) {
       rc = GDEFCORE_ERR_OOM;
@@ -3173,6 +3317,12 @@ static GDEFCORE_Result lang_to_tree(GDEFCORE_Catalog * cat,
       }
     }
   }
+  for (j = 0; rc == GDEFCORE_OK && l->groups != NULL && j < l->groups->nlists;
+       j++) {
+    const GDEFCORE_TreeLocked * m = &l->groups->lists[j];
+    rc = gdefcore_tree_set_list(t, m->item == 0 ? 0 : map[m->item], m->field,
+        m->field_len);
+  }
   gcu_allocator_free(cat->alloc, map);
   if (rc != GDEFCORE_OK) {
     gdefcore_tree_free(t);
@@ -3201,7 +3351,15 @@ static GDEFCORE_Result doc_tree(GDEFCORE_Catalog * cat, const char * type,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = lang_to_tree(cat, decls, ndecls, &doc->langs[i], out);
+  {
+    GDEFCORE_Doc composed;
+    rc = gdefcore_ent_compose(cat->alloc, decls, ndecls, doc, lang, lang_len,
+        &composed);
+    if (rc == GDEFCORE_OK) {
+      rc = lang_to_tree(cat, decls, ndecls, &composed.langs[0], out);
+      doc_free(cat->alloc, &composed);
+    }
+  }
   decls_free(cat->alloc, decls, ndecls);
   return rc;
 }
@@ -3341,6 +3499,8 @@ GDEFCORE_Result gdefcore_type_tree_field(GDEFCORE_Catalog * catalog,
   info.required = d->required;
   info.personal = d->personal;
   info.indexed = d->indexed;
+  info.translatable = d->translatable;
+  info.per_language = d->per_language;
   if (d->subject.n > 0) {
     memcpy(info.subject, d->subject.p, d->subject.n);
     info.subject_len = d->subject.n;
@@ -3587,15 +3747,12 @@ GDEFCORE_Result gdefcore_entity_revision(GDEFCORE_Catalog * catalog,
   return GDEFCORE_OK;
 }
 
-static GDEFCORE_Result values_from(GDEFCORE_Catalog * cat, const GDEFCORE_Doc * doc,
-    const char * lang, size_t lang_len, const char * field, size_t field_len,
-    char *** out_texts, size_t ** out_lens, size_t * out_count) {
-  GDEFCORE_Vals * slot;
+static GDEFCORE_Result values_of(GDEFCORE_Catalog * cat,
+    const GDEFCORE_Vals * slot, char *** out_texts, size_t ** out_lens,
+    size_t * out_count) {
   char ** texts;
   size_t * lens;
   size_t i;
-  GDEFCORE_Doc * mutable_doc = (GDEFCORE_Doc *)doc;
-  slot = doc_field(mutable_doc, lang, lang_len, field, field_len);
   if (slot == NULL || slot->nvals == 0) {
     return GDEFCORE_ERR_INVALID;
   }
@@ -3623,6 +3780,46 @@ static GDEFCORE_Result values_from(GDEFCORE_Catalog * cat, const GDEFCORE_Doc * 
   *out_lens = lens;
   *out_count = slot->nvals;
   return GDEFCORE_OK;
+}
+
+/* The values of @p field in language @p lang of @p doc, an entity of type
+ * @p type, as that language reads (gdefcore_ent_compose()). */
+static GDEFCORE_Result values_from(GDEFCORE_Catalog * cat, const char * type,
+    size_t type_len, const GDEFCORE_Doc * doc, const char * lang,
+    size_t lang_len, const char * field, size_t field_len, char *** out_texts,
+    size_t ** out_lens, size_t * out_count) {
+  GDEFCORE_Decl * decls = NULL;
+  size_t ndecls = 0;
+  GDEFCORE_Doc composed;
+  GDEFCORE_Result rc;
+  size_t i;
+  int translated = 0;
+  /* Only a language other than the source reads differently from what it
+   * holds, so only that needs the declaration. */
+  for (i = 0; i < doc->nlangs; i++) {
+    translated |= span_eq(doc->langs[i].lang.p, doc->langs[i].lang.n,
+        doc->source.p, doc->source.n);
+  }
+  translated = translated &&
+      !span_eq(lang, lang_len, doc->source.p, doc->source.n);
+  if (!translated || builtin_name(type, type_len)) {
+    return values_of(cat, doc_field((GDEFCORE_Doc *)doc, lang, lang_len,
+                              field, field_len),
+        out_texts, out_lens, out_count);
+  }
+  rc = load_type(cat, type, type_len, NULL, &decls, &ndecls, NULL, NULL, NULL);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = gdefcore_ent_compose(cat->alloc, decls, ndecls, doc, lang, lang_len,
+      &composed);
+  if (rc == GDEFCORE_OK) {
+    rc = values_of(cat, doc_field(&composed, lang, lang_len, field, field_len),
+        out_texts, out_lens, out_count);
+    doc_free(cat->alloc, &composed);
+  }
+  decls_free(cat->alloc, decls, ndecls);
+  return rc;
 }
 
 void gdefcore_values_free(GDEFCORE_Catalog * catalog, char ** texts,
@@ -3707,6 +3904,7 @@ GDEFCORE_Result gdefcore_entity_values(GDEFCORE_Catalog * catalog,
     size_t * out_count) {
   char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
   const GDEFCORE_Op * op;
+  GDEFCORE_EntLook look;
   GDEFCORE_Doc doc;
   GDEFCORE_Result rc;
   if (catalog == NULL || out_texts == NULL || out_lens == NULL ||
@@ -3728,17 +3926,18 @@ GDEFCORE_Result gdefcore_entity_values(GDEFCORE_Catalog * catalog,
         if (op->kind == GDEFCORE_OP_CLEAR) {
           return GDEFCORE_ERR_INVALID;
         }
-        return values_from(catalog, &op->staged, lang, lang_len, field,
-            field_len, out_texts, out_lens, out_count);
+        return values_from(catalog, op->type_name.p, op->type_name.n,
+            &op->staged, lang, lang_len, field, field_len, out_texts, out_lens,
+            out_count);
       }
     }
   }
-  rc = view_doc(catalog, canon, view, NULL, &doc);
+  rc = view_doc(catalog, canon, view, &look, &doc);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = values_from(catalog, &doc, lang, lang_len, field, field_len, out_texts,
-      out_lens, out_count);
+  rc = values_from(catalog, look.type, look.type_len, &doc, lang, lang_len,
+      field, field_len, out_texts, out_lens, out_count);
   doc_free(catalog->alloc, &doc);
   return rc;
 }
@@ -3748,6 +3947,7 @@ GDEFCORE_Result gdefcore_entity_values_many(GDEFCORE_Catalog * catalog,
     size_t id_len, const char * lang, size_t lang_len,
     GDEFCORE_Field_Values * fields, size_t field_count) {
   char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
+  GDEFCORE_EntLook look;
   GDEFCORE_Doc doc;
   GDEFCORE_Result rc = GDEFCORE_OK;
   size_t i;
@@ -3783,14 +3983,14 @@ GDEFCORE_Result gdefcore_entity_values_many(GDEFCORE_Catalog * catalog,
       }
     }
   } else {
-    rc = view_doc(catalog, canon, view, NULL, &doc);
+    rc = view_doc(catalog, canon, view, &look, &doc);
     if (rc != GDEFCORE_OK) {
       return rc;
     }
     for (i = 0; rc == GDEFCORE_OK && i < field_count; i++) {
-      rc = values_from(catalog, &doc, lang, lang_len, fields[i].field,
-          fields[i].field_len, &fields[i].texts, &fields[i].lens,
-          &fields[i].count);
+      rc = values_from(catalog, look.type, look.type_len, &doc, lang, lang_len,
+          fields[i].field, fields[i].field_len, &fields[i].texts,
+          &fields[i].lens, &fields[i].count);
       if (rc == GDEFCORE_ERR_INVALID) {
         fields[i].texts = NULL;
         fields[i].lens = NULL;
@@ -3839,8 +4039,8 @@ GDEFCORE_Result gdefcore_entity_revision_values(GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return GDEFCORE_ERR_INVALID;
   }
-  rc = values_from(catalog, &doc, lang, lang_len, field, field_len, out_texts,
-      out_lens, out_count);
+  rc = values_from(catalog, look.type, look.type_len, &doc, lang, lang_len,
+      field, field_len, out_texts, out_lens, out_count);
   doc_free(catalog->alloc, &doc);
   return rc;
 }
@@ -3953,6 +4153,79 @@ static GDEFCORE_Result group_lines(const GDEFCORE_Allocator * alloc,
   return GDEFCORE_OK;
 }
 
+/* Every language of @p in and of @p other, each as it reads over @p in
+ * (gdefcore_ent_compose()), into @p out. */
+static GDEFCORE_Result composed_side(GDEFCORE_Catalog * cat,
+    const GDEFCORE_Decl * decls, size_t ndecls, const GDEFCORE_Doc * in,
+    const GDEFCORE_Doc * other, GDEFCORE_Doc * out) {
+  size_t pass;
+  size_t i;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  memset(out, 0, sizeof *out);
+  out->langs = (GDEFCORE_Lang *)mem0(cat->alloc,
+      (in->nlangs + other->nlangs + 1) * sizeof *out->langs);
+  if (out->langs == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  for (pass = 0; rc == GDEFCORE_OK && pass < 2; pass++) {
+    const GDEFCORE_Doc * from = pass == 0 ? in : other;
+    for (i = 0; rc == GDEFCORE_OK && i < from->nlangs; i++) {
+      const GDEFCORE_Text * lang = &from->langs[i].lang;
+      GDEFCORE_Doc one;
+      if (pass == 1 && lang_of(in, lang) != NULL) {
+        continue;
+      }
+      rc = gdefcore_ent_compose(cat->alloc, decls, ndecls, in, lang->p,
+          lang->n, &one);
+      if (rc == GDEFCORE_OK && one.nlangs > 0) {
+        out->langs[out->nlangs++] = one.langs[0];
+        memset(&one.langs[0], 0, sizeof one.langs[0]);
+        one.nlangs = 0;
+      }
+      if (rc == GDEFCORE_OK) {
+        doc_free(cat->alloc, &one);
+      }
+    }
+  }
+  if (rc != GDEFCORE_OK) {
+    doc_free(cat->alloc, out);
+  }
+  return rc;
+}
+
+static void composed_op_free(GDEFCORE_Catalog * cat, GDEFCORE_Op * shown) {
+  doc_free(cat->alloc, &shown->base);
+  doc_free(cat->alloc, &shown->staged);
+}
+
+/* @p op with its base and staged docs composed, borrowed but for those. */
+static GDEFCORE_Result composed_op(GDEFCORE_Catalog * cat,
+    const GDEFCORE_Op * op, GDEFCORE_Op * out) {
+  GDEFCORE_Decl * decls = NULL;
+  size_t ndecls = 0;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  *out = *op;
+  memset(&out->base, 0, sizeof out->base);
+  memset(&out->staged, 0, sizeof out->staged);
+  if (!builtin_name(op->type_name.p, op->type_name.n) && op->type_name.n > 0) {
+    rc = load_type(cat, op->type_name.p, op->type_name.n, NULL, &decls,
+        &ndecls, NULL, NULL, NULL);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = composed_side(cat, decls, ndecls, &op->base, &op->staged,
+        &out->base);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = composed_side(cat, decls, ndecls, &op->staged, &op->base,
+        &out->staged);
+  }
+  decls_free(cat->alloc, decls, ndecls);
+  if (rc != GDEFCORE_OK) {
+    composed_op_free(cat, out);
+  }
+  return rc;
+}
+
 GDEFCORE_Result gdefcore_changeset_diff(const GDEFCORE_Changeset * changeset,
     char ** out_text, size_t * out_len) {
   const GDEFCORE_Allocator * alloc;
@@ -3966,16 +4239,19 @@ GDEFCORE_Result gdefcore_changeset_diff(const GDEFCORE_Changeset * changeset,
   alloc = changeset->catalog->alloc;
   for (i = 0; i < changeset->nops; i++) {
     const GDEFCORE_Op * op = &changeset->ops[i];
-    size_t a;
-    size_t b;
+    GDEFCORE_Op shown;
+    GDEFCORE_Result cr;
     if (op->kind == GDEFCORE_OP_DEFINE) {
       continue;
     }
-    for (a = 0; a < op->base.nlangs; a++) {
-      for (b = 0; b < op->base.langs[a].nfields; b++) {
-        (void)b;
-      }
+    /* What each language reads before and after: a shared value that
+     * changes, changes in every one of them. */
+    cr = composed_op(changeset->catalog, op, &shown);
+    if (cr != GDEFCORE_OK) {
+      free_cstrs(alloc, lines, nlines);
+      return cr;
     }
+    op = &shown;
     {
       size_t pass;
       for (pass = 0; pass < 2; pass++) {
@@ -4025,6 +4301,7 @@ GDEFCORE_Result gdefcore_changeset_diff(const GDEFCORE_Changeset * changeset,
                                            doc->langs[li].fields[fi].name.p,
                                            doc->langs[li].fields[fi].name.n),
                     &left, &ln) != GDEFCORE_OK) {
+              composed_op_free(changeset->catalog, &shown);
               free_cstrs(alloc, lines, nlines);
               return GDEFCORE_ERR_OOM;
             }
@@ -4037,6 +4314,7 @@ GDEFCORE_Result gdefcore_changeset_diff(const GDEFCORE_Changeset * changeset,
                                      : &doc->langs[li].fields[fi],
                     &right, &rn) != GDEFCORE_OK) {
               gcu_allocator_free(alloc, left);
+              composed_op_free(changeset->catalog, &shown);
               free_cstrs(alloc, lines, nlines);
               return GDEFCORE_ERR_OOM;
             }
@@ -4059,6 +4337,7 @@ GDEFCORE_Result gdefcore_changeset_diff(const GDEFCORE_Changeset * changeset,
             if (line == NULL) {
               gcu_allocator_free(alloc, left);
               gcu_allocator_free(alloc, right);
+              composed_op_free(changeset->catalog, &shown);
               free_cstrs(alloc, lines, nlines);
               return GDEFCORE_ERR_OOM;
             }
@@ -4081,6 +4360,7 @@ GDEFCORE_Result gdefcore_changeset_diff(const GDEFCORE_Changeset * changeset,
             gcu_allocator_free(alloc, right);
             if (kn <= 0) {
               gcu_allocator_free(alloc, line);
+              composed_op_free(changeset->catalog, &shown);
               free_cstrs(alloc, lines, nlines);
               return GDEFCORE_ERR_LIMIT;
             }
@@ -4089,6 +4369,7 @@ GDEFCORE_Result gdefcore_changeset_diff(const GDEFCORE_Changeset * changeset,
                   alloc, lines, (nlines + 1) * sizeof *next);
               if (next == NULL) {
                 gcu_allocator_free(alloc, line);
+                composed_op_free(changeset->catalog, &shown);
                 free_cstrs(alloc, lines, nlines);
                 return GDEFCORE_ERR_OOM;
               }
@@ -4101,6 +4382,7 @@ GDEFCORE_Result gdefcore_changeset_diff(const GDEFCORE_Changeset * changeset,
     }
     {
       GDEFCORE_Result gr = group_lines(alloc, op, &lines, &nlines);
+      composed_op_free(changeset->catalog, &shown);
       if (gr != GDEFCORE_OK) {
         free_cstrs(alloc, lines, nlines);
         return gr;
@@ -4707,45 +4989,21 @@ static GDEFCORE_Result draft_fits(GDEFCORE_Changeset * cs, const GDEFCORE_Op * o
   return GDEFCORE_OK;
 }
 
-/* The stamp of revision @p op->target_seq's trees: one for every language it
- * holds, else ::GDEFCORE_ERR_UNSUPPORTED. */
+/* The stamp of revision @p op->target_seq's trees. */
 static GDEFCORE_Result revert_stamp(GDEFCORE_Catalog * cat,
     const GDEFCORE_Op * op, char out[GDEFSTOR_SCHEMA_MAX_BYTES + 1],
     size_t * out_len) {
   GDEFSTOR_History * h = NULL;
-  GDEFSTOR_Languages * langs = NULL;
-  size_t i;
   GDEFCORE_Result rc = map_stor(gdefstor_entity_history(cat->store,
       (const char *)cat->tenant, cat->tenant_len, op->id.p, op->id.n, NULL, 0,
       &h));
-  if (rc == GDEFCORE_OK) {
-    rc = map_stor(gdefstor_entity_languages(cat->store,
-        (const char *)cat->tenant, cat->tenant_len, op->id.p, op->id.n,
-        op->target_seq, &langs));
-  }
   *out_len = 0;
-  for (i = 0; rc == GDEFCORE_OK && i < gdefstor_languages_count(langs); i++) {
-    const char * lang = NULL;
-    size_t lang_len = 0;
-    char one[GDEFSTOR_SCHEMA_MAX_BYTES + 1];
-    size_t one_len = 0;
-    if (gdefstor_languages_get(langs, i, &lang, &lang_len) != GDEFSTOR_OK) {
-      rc = GDEFCORE_ERR_CORRUPT;
-      break;
-    }
-    rc = gdefcore_ent_lang_stamp(h, lang, lang_len, op->target_seq, one,
-        &one_len);
-    if (rc == GDEFCORE_OK && i == 0) {
-      memcpy(out, one, one_len + 1);
-      *out_len = one_len;
-    } else if (rc == GDEFCORE_OK && !span_eq(out, *out_len, one, one_len)) {
-      rc = GDEFCORE_ERR_UNSUPPORTED;
-    }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_ent_tree_stamp(h, op->target_seq, out, out_len);
   }
   if (rc == GDEFCORE_OK && *out_len == 0) {
-    rc = GDEFCORE_ERR_CORRUPT; /* a revision with no tree, or no stamp */
+    rc = GDEFCORE_ERR_CORRUPT; /* a revision with no stamp */
   }
-  gdefstor_languages_free(langs);
   gdefstor_history_free(h);
   return rc;
 }
@@ -5795,9 +6053,11 @@ GDEFCORE_Result gdefcore_changeset_serialize(const GDEFCORE_Changeset * changese
         } else if (op->decls[f].personal) {
           snprintf(personal, sizeof personal, " personal");
         }
-        fn = snprintf(flag, sizeof flag, "%s%s%s%s%s%s", word, personal,
+        fn = snprintf(flag, sizeof flag, "%s%s%s%s%s%s%s%s", word, personal,
             tw != NULL ? " " : "", tw != NULL ? tw : "", scale,
-            op->decls[f].indexed ? " indexed" : "");
+            op->decls[f].indexed ? " indexed" : "",
+            op->decls[f].translatable ? " translatable" : "",
+            op->decls[f].per_language ? " per-language" : "");
         if (fn <= 0 || (size_t)fn >= sizeof flag) {
           rc = GDEFCORE_ERR_LIMIT;
           break;
@@ -6425,6 +6685,8 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
           int many = 0;
           int personal = 0;
           int indexed = 0;
+          int translatable = 0;
+          int per_language = 0;
           int ftype = 0;
           int fscale = 0;
           const char * subject_at = NULL;
@@ -6456,6 +6718,8 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
             /* Read back in the reverse of the order they are written. */
             size_t t;
             int scale = 0;
+            per_language = strip_word(body, &body_len, "per-language");
+            translatable = strip_word(body, &body_len, "translatable");
             indexed = strip_word(body, &body_len, "indexed");
             if (body_len > 2) {
               size_t sp = body_len;
@@ -6548,6 +6812,8 @@ GDEFCORE_Result gdefcore_changeset_parse(GDEFCORE_Catalog * catalog,
           stack[nfields].type = ftype;
           stack[nfields].scale = fscale;
           stack[nfields].indexed = indexed;
+          stack[nfields].translatable = translatable;
+          stack[nfields].per_language = per_language;
           if (subject_at != NULL) {
             /* Borrowed from the patch file, which outlives the define. */
             stack[nfields].subject = subject_at;

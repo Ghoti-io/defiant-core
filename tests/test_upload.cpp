@@ -127,8 +127,10 @@ class Uploads : public GrantsFixture {
     image.type = GDEFSTOR_FIELD_REFERENCE;
     GDEFCORE_Field f[6];
     f[0] = Field("title");
+    f[0].translatable = 1;
     f[1] = Field("photo");
     f[1].type = GDEFSTOR_FIELD_REFERENCE;
+    f[1].translatable = 1;
     f[2] = Field("extras");
     f[2].type = GDEFSTOR_FIELD_REFERENCE;
     f[2].many = 1;

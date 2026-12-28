@@ -272,6 +272,8 @@
 #define gdefcore_tree_create GHOTIIO_DEFCORE(gdefcore_tree_create)
 #define gdefcore_tree_free GHOTIIO_DEFCORE(gdefcore_tree_free)
 #define gdefcore_tree_get GHOTIIO_DEFCORE(gdefcore_tree_get)
+#define gdefcore_tree_has_list GHOTIIO_DEFCORE(gdefcore_tree_has_list)
+#define gdefcore_tree_set_list GHOTIIO_DEFCORE(gdefcore_tree_set_list)
 #define gdefcore_tree_set_locked GHOTIIO_DEFCORE(gdefcore_tree_set_locked)
 #define gdefcore_tree_locked GHOTIIO_DEFCORE(gdefcore_tree_locked)
 #define gdefcore_tree_locked_count GHOTIIO_DEFCORE(gdefcore_tree_locked_count)

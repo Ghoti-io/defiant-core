@@ -394,6 +394,7 @@ void gdefcore_ent_type_free(const GDEFCORE_Allocator * alloc,
  *   id <public id>
  *   version <n>
  *   field <name> <required> <many> <personal> <type> <scale> <indexed>
+ *     <translatable> <per_language>
  *         <min_len> <max_len> <has_range> <range_min> <range_max> <pattern hex or ->
  *         [<subject or ->]
  *
@@ -442,7 +443,9 @@ static void type_text(Buf * b, const GDEFCORE_EntType * t) {
     buf_i64(b, d->type);
     buf_str(b, " ");
     buf_i64(b, d->scale);
-    buf_str(b, d->indexed ? " 1 " : " 0 ");
+    buf_str(b, d->indexed ? " 1" : " 0");
+    buf_str(b, d->translatable ? " 1" : " 0");
+    buf_str(b, d->per_language ? " 1 " : " 0 ");
     buf_u64(b, (uint64_t)d->min_len);
     buf_str(b, " ");
     buf_u64(b, (uint64_t)d->max_len);
@@ -615,6 +618,8 @@ static GDEFCORE_Result type_parse(const GDEFCORE_Allocator * alloc,
         if (!word_flag(&q, eol, &d.required) || !word_flag(&q, eol, &d.many) ||
             !word_flag(&q, eol, &d.personal) || !word_i64(&q, eol, &type) ||
             !word_i64(&q, eol, &scale) || !word_flag(&q, eol, &d.indexed) ||
+            !word_flag(&q, eol, &d.translatable) ||
+            !word_flag(&q, eol, &d.per_language) ||
             !word_u64(&q, eol, &min_len) || !word_u64(&q, eol, &max_len) ||
             !word_flag(&q, eol, &d.has_range) ||
             !word_i64(&q, eol, &d.range_min) ||
@@ -816,6 +821,8 @@ static GDEFCORE_Result build_specs(GDEFCORE_Catalog * cat,
         !d->personal && d->type == GDEFSTOR_FIELD_DECIMAL ? d->scale : 0;
     sp->flags = (d->many ? GDEFSTOR_FIELD_MULTIPLE : 0u) |
                 (d->indexed && !d->personal ? GDEFSTOR_FIELD_INDEXED : 0u) |
+                (d->translatable ? GDEFSTOR_FIELD_TRANSLATABLE : 0u) |
+                (d->per_language ? GDEFSTOR_FIELD_PER_LANGUAGE : 0u) |
                 (port_personal ? GDEFSTOR_FIELD_PERSONAL : 0u);
     if (port_personal && d->subject.n > 0) {
       /* Story S6d: the sibling reference that names the value's subject. */
@@ -1682,6 +1689,49 @@ static GDEFCORE_Result join_path(const GDEFCORE_Allocator * alloc,
   return GDEFCORE_OK;
 }
 
+/* The per-language lists of item @p at of @p tree, an item of type field
+ * @p of (::GDEFSTOR_TYPE_ROOT: the root), into @p l: onto item @p gi of its
+ * groups, or (the root's lists of values) as a field with none. */
+static GDEFCORE_Result lists_into(const GDEFCORE_Allocator * alloc,
+    const GDEFSTOR_Type * type, const GDEFSTOR_Tree * tree, size_t at,
+    size_t of, size_t gi, GDEFCORE_Lang * l) {
+  size_t n = gdefstor_type_field_count(type);
+  size_t f;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  for (f = 0; rc == GDEFCORE_OK && f < n; f++) {
+    GDEFSTOR_FieldInfo info;
+    int has = 0;
+    memset(&info, 0, sizeof info);
+    info.size = sizeof info;
+    if (gdefstor_type_field(type, f, &info) != GDEFSTOR_OK) {
+      return GDEFCORE_ERR_CORRUPT;
+    }
+    if (info.parent != of ||
+        (info.flags & GDEFSTOR_FIELD_PER_LANGUAGE) == 0) {
+      continue;
+    }
+    if (gdefstor_tree_has_list(tree, at, info.name, info.name_len, &has) !=
+        GDEFSTOR_OK) {
+      return GDEFCORE_ERR_CORRUPT;
+    }
+    if (!has) {
+      continue;
+    }
+    if (at == 0 && info.type != GDEFSTOR_FIELD_GROUP) {
+      rc = gdefcore_ent_lang_empty(alloc, l, info.name, info.name_len);
+      continue;
+    }
+    if (l->groups == NULL) {
+      rc = gdefcore_ent_tree_new(alloc, &l->groups);
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_tree_set_list(l->groups, at == 0 ? 0 : gi, info.name,
+          info.name_len);
+    }
+  }
+  return rc;
+}
+
 /*
  * A tree's values into language @p l of a doc, each in its canonical text:
  * the root's values and the items of the root's multiple fields (with their
@@ -1730,6 +1780,9 @@ static GDEFCORE_Result tree_into(const GDEFCORE_Allocator * alloc,
         rc = GDEFCORE_ERR_CORRUPT;
         break;
       }
+      if (under.type != GDEFSTOR_FIELD_GROUP && it.value_count == 0) {
+        continue; /* a shared list's item with no translation */
+      }
       if (l->groups == NULL) {
         rc = gdefcore_ent_tree_new(alloc, &l->groups);
         if (rc != GDEFCORE_OK) {
@@ -1742,6 +1795,15 @@ static GDEFCORE_Result tree_into(const GDEFCORE_Allocator * alloc,
         break;
       }
       gmap[i] = gi;
+    }
+    if (rc == GDEFCORE_OK) {
+      /* The item's per-language lists, empty ones included. */
+      size_t of = GDEFSTOR_TYPE_ROOT;
+      if (i == 0 ||
+          gdefstor_type_find(type, paths[i].p, paths[i].n, &of) ==
+              GDEFSTOR_OK) {
+        rc = lists_into(alloc, type, tree, i, of, gi, l);
+      }
     }
     for (k = 0; rc == GDEFCORE_OK && k < it.value_count; k++) {
       const char * field = NULL;
@@ -1892,7 +1954,7 @@ GDEFCORE_Result gdefcore_ent_read_doc_look(GDEFCORE_Catalog * cat,
       if (rc == GDEFCORE_OK && history != NULL) {
         char stamp[GDEFSTOR_SCHEMA_MAX_BYTES + 1];
         size_t stamp_len = 0;
-        rc = gdefcore_ent_lang_stamp(history, lang, lang_len,
+        rc = gdefcore_ent_tree_stamp(history,
             revision == 0 ? look.revision : revision, stamp, &stamp_len);
         if (rc == GDEFCORE_OK) {
           rc = gdefcore_ent_upcast(cat, look.type, look.type_len, type, stamp,
@@ -2328,6 +2390,603 @@ static const GDEFCORE_Text * root_value(const GDEFCORE_Lang * l,
   return NULL;
 }
 
+/* The values of field @p name of @p l, or NULL. */
+static const GDEFCORE_Vals * lang_vals(const GDEFCORE_Lang * l,
+    const char * name, size_t name_len) {
+  size_t j;
+  for (j = 0; j < l->nfields; j++) {
+    if (span_eq(l->fields[j].name.p, l->fields[j].name.n, name, name_len)) {
+      return &l->fields[j];
+    }
+  }
+  return NULL;
+}
+
+/* Where item @p parent of a language's groups @p l is in the composed tree:
+ * a per-language item where it was put, a shared one where the source's item
+ * of its id was; SIZE_MAX when it is not there. */
+static size_t composed_parent(const GDEFCORE_Decl * decls, size_t ndecls,
+    const GDEFCORE_Tree * l, size_t parent, const size_t * lmap,
+    const IdAt * sids, size_t nsids, const size_t * smap) {
+  GDEFCORE_TreeItem it;
+  size_t at;
+  if (parent == 0) {
+    return 0;
+  }
+  memset(&it, 0, sizeof it);
+  it.size = sizeof it;
+  if (gdefcore_tree_item(l, parent, &it) != GDEFCORE_OK) {
+    return SIZE_MAX;
+  }
+  if (gdefcore_ent_localized(decls, ndecls, it.path, it.path_len)) {
+    return lmap[parent];
+  }
+  at = index_of(sids, nsids, it.id);
+  return at == SIZE_MAX ? SIZE_MAX : smap[at];
+}
+
+/* ---- composing a language (model.h) --------------------------------------- */
+
+int gdefcore_ent_localized(const GDEFCORE_Decl * decls, size_t ndecls,
+    const char * path, size_t path_len) {
+  size_t i;
+  for (i = 1; i <= path_len; i++) {
+    if (i == path_len || path[i] == '.') {
+      const GDEFCORE_Decl * d = gdefcore_ent_decl_at(decls, ndecls, path, i);
+      if (d != NULL && d->per_language) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+GDEFCORE_Result gdefcore_ent_lang_empty(const GDEFCORE_Allocator * alloc,
+    GDEFCORE_Lang * l, const char * name, size_t name_len) {
+  GDEFCORE_Vals * next;
+  if (lang_vals(l, name, name_len) != NULL) {
+    return GDEFCORE_OK;
+  }
+  next = (GDEFCORE_Vals *)gcu_allocator_realloc(alloc, l->fields,
+      (l->nfields + 1) * sizeof *next);
+  if (next == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  l->fields = next;
+  memset(&next[l->nfields], 0, sizeof *next);
+  if (text_set(alloc, &next[l->nfields].name, name, name_len) != GDEFCORE_OK) {
+    return GDEFCORE_ERR_OOM;
+  }
+  l->nfields += 1;
+  return GDEFCORE_OK;
+}
+
+/* Value @p k of @p f, appended to @p out's field of the same name. */
+static GDEFCORE_Result copy_value(const GDEFCORE_Allocator * alloc,
+    GDEFCORE_Lang * out, const GDEFCORE_Vals * f, size_t k) {
+  GDEFCORE_Text text;
+  GDEFCORE_Result rc;
+  memset(&text, 0, sizeof text);
+  rc = text_set(alloc, &text, f->vals[k].p, f->vals[k].n);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = gdefcore_ent_lang_add(alloc, out, f->name.p, f->name.n, &text,
+      f->ids != NULL, f->ids != NULL ? f->ids[k] : 0,
+      f->subjects != NULL ? f->subjects[k].p : NULL,
+      f->subjects != NULL ? f->subjects[k].n : 0);
+  if (rc != GDEFCORE_OK) {
+    text_clear(alloc, &text);
+  }
+  return rc;
+}
+
+static GDEFCORE_Result copy_vals(const GDEFCORE_Allocator * alloc,
+    GDEFCORE_Lang * out, const GDEFCORE_Vals * f) {
+  size_t k;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  if (f->nvals == 0) {
+    return gdefcore_ent_lang_empty(alloc, out, f->name.p, f->name.n);
+  }
+  for (k = 0; rc == GDEFCORE_OK && k < f->nvals; k++) {
+    rc = copy_value(alloc, out, f, k);
+  }
+  return rc;
+}
+
+/* The root's fields of @p l as @p s (the source) and @p l make them. */
+static GDEFCORE_Result compose_root(const GDEFCORE_Allocator * alloc,
+    const GDEFCORE_Decl * decls, size_t ndecls, const GDEFCORE_Lang * s,
+    const GDEFCORE_Lang * l, GDEFCORE_Lang * out) {
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  size_t i;
+  size_t k;
+  size_t j;
+  for (i = 0; rc == GDEFCORE_OK && i < s->nfields; i++) {
+    const GDEFCORE_Vals * f = &s->fields[i];
+    const GDEFCORE_Decl * d = gdefcore_ent_decl_at(decls, ndecls, f->name.p,
+        f->name.n);
+    const GDEFCORE_Vals * own;
+    if (d != NULL && d->per_language) {
+      continue;
+    }
+    if (d == NULL || !d->translatable) {
+      rc = copy_vals(alloc, out, f);
+      continue;
+    }
+    own = l == NULL ? NULL : lang_vals(l, f->name.p, f->name.n);
+    if (own == NULL) {
+      continue;
+    }
+    if (!d->many || f->ids == NULL || own->ids == NULL) {
+      rc = copy_vals(alloc, out, own);
+      continue;
+    }
+    /* A list over shared items: the source's items, in its order, with the
+     * language's value where it has one. */
+    for (k = 0; rc == GDEFCORE_OK && k < f->nvals; k++) {
+      for (j = 0; f->ids[k] != 0 && j < own->nvals; j++) {
+        if (own->ids[j] == f->ids[k]) {
+          rc = copy_value(alloc, out, own, j);
+          break;
+        }
+      }
+    }
+  }
+  for (i = 0; rc == GDEFCORE_OK && l != NULL && i < l->nfields; i++) {
+    const GDEFCORE_Vals * f = &l->fields[i];
+    const GDEFCORE_Decl * d = gdefcore_ent_decl_at(decls, ndecls, f->name.p,
+        f->name.n);
+    if (d != NULL &&
+        (d->per_language || (d->translatable && !d->many &&
+                                lang_vals(s, f->name.p, f->name.n) == NULL))) {
+      rc = copy_vals(alloc, out, f);
+    }
+  }
+  return rc;
+}
+
+static GDEFCORE_Result out_tree(const GDEFCORE_Allocator * alloc,
+    GDEFCORE_Lang * out) {
+  return out->groups != NULL ? GDEFCORE_OK
+                             : gdefcore_ent_tree_new(alloc, &out->groups);
+}
+
+/* Value @p k of item @p i of @p g onto item @p at of @p out's groups. */
+static GDEFCORE_Result copy_item_value(const GDEFCORE_Tree * g, size_t i,
+    size_t k, GDEFCORE_Tree * out, size_t at) {
+  const char * f = NULL;
+  size_t fn = 0;
+  const char * text = NULL;
+  size_t len = 0;
+  size_t sn = 0;
+  const char * sub;
+  GDEFCORE_Result rc = gdefcore_tree_value(g, i, k, &f, &fn, &text, &len);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  sub = gdefcore_ent_tree_value_subject(g, i, k, &sn);
+  return gdefcore_ent_tree_put(out, at, f, fn, text, len, sub, sn);
+}
+
+/* The declaration of value @p k of item @p i, and which field it is. */
+static GDEFCORE_Result value_decl(const GDEFCORE_Allocator * alloc,
+    const GDEFCORE_Decl * decls, size_t ndecls, const GDEFCORE_Tree * g,
+    size_t i, size_t k, const char ** field, size_t * field_len,
+    const GDEFCORE_Decl ** out) {
+  const char * text = NULL;
+  size_t len = 0;
+  GDEFCORE_Text path;
+  GDEFCORE_Result rc = gdefcore_tree_value(g, i, k, field, field_len, &text,
+      &len);
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_ent_tree_value_path(g, i, *field, *field_len, &path);
+  }
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  *out = gdefcore_ent_decl_at(decls, ndecls, path.p, path.n);
+  text_clear(alloc, &path);
+  return GDEFCORE_OK;
+}
+
+/* The index of item @p i's value of @p field, or SIZE_MAX. */
+static size_t item_value_at(const GDEFCORE_Tree * g, size_t i,
+    const char * field, size_t field_len) {
+  size_t k;
+  const char * f = NULL;
+  size_t fn = 0;
+  const char * text = NULL;
+  size_t len = 0;
+  for (k = 0;
+       gdefcore_tree_value(g, i, k, &f, &fn, &text, &len) == GDEFCORE_OK; k++) {
+    if (fn == field_len && (fn == 0 || memcmp(f, field, fn) == 0)) {
+      return k;
+    }
+  }
+  return SIZE_MAX;
+}
+
+/* The group items of a language: the source's shared items with its shared
+ * values and the language's translatable ones (by item id), then the
+ * language's own lists under the same parents. */
+static GDEFCORE_Result compose_groups(const GDEFCORE_Allocator * alloc,
+    const GDEFCORE_Decl * decls, size_t ndecls, const GDEFCORE_Tree * s,
+    const GDEFCORE_Tree * l, GDEFCORE_Lang * out) {
+  size_t sn = s == NULL ? 0 : gdefcore_tree_item_count(s);
+  size_t ln = l == NULL ? 0 : gdefcore_tree_item_count(l);
+  size_t * smap = NULL;
+  size_t * lmap = NULL;
+  IdAt * sids = NULL;
+  IdAt * lids = NULL;
+  size_t nsids = 0;
+  size_t nlids = 0;
+  size_t i;
+  size_t k;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  smap = (size_t *)gcu_allocator_calloc(alloc, sn + 1, sizeof *smap);
+  lmap = (size_t *)gcu_allocator_calloc(alloc, ln + 1, sizeof *lmap);
+  if (smap == NULL || lmap == NULL) {
+    rc = GDEFCORE_ERR_OOM;
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = ids_of(alloc, s == NULL ? NULL : s->t, &sids, &nsids);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = ids_of(alloc, l == NULL ? NULL : l->t, &lids, &nlids);
+  }
+  for (i = 1; rc == GDEFCORE_OK && i < sn; i++) {
+    GDEFCORE_TreeItem it;
+    const GDEFCORE_Decl * d;
+    size_t at = 0;
+    size_t own;
+    int scalar;
+    memset(&it, 0, sizeof it);
+    it.size = sizeof it;
+    smap[i] = SIZE_MAX;
+    rc = gdefcore_tree_item(s, i, &it);
+    if (rc != GDEFCORE_OK || smap[it.parent] == SIZE_MAX ||
+        gdefcore_ent_localized(decls, ndecls, it.path, it.path_len)) {
+      continue;
+    }
+    d = gdefcore_ent_decl_at(decls, ndecls, it.path, it.path_len);
+    scalar = d != NULL && d->type != GDEFSTOR_FIELD_GROUP;
+    own = index_of(lids, nlids, it.id);
+    if (scalar && d->translatable &&
+        (own == SIZE_MAX || item_value_at(l, own, NULL, 0) == SIZE_MAX)) {
+      continue; /* a list's item with no translation */
+    }
+    rc = out_tree(alloc, out);
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_tree_add(out->groups, smap[it.parent], it.field,
+          it.field_len, it.id, &at);
+    }
+    if (rc != GDEFCORE_OK) {
+      break;
+    }
+    smap[i] = at;
+    if (scalar && d->translatable) {
+      rc = copy_item_value(l, own, item_value_at(l, own, NULL, 0),
+          out->groups, at);
+      continue;
+    }
+    for (k = 0; rc == GDEFCORE_OK && k < it.value_count; k++) {
+      const char * f = NULL;
+      size_t fn = 0;
+      const GDEFCORE_Decl * vd = NULL;
+      if (scalar) {
+        rc = copy_item_value(s, i, k, out->groups, at);
+        continue;
+      }
+      rc = value_decl(alloc, decls, ndecls, s, i, k, &f, &fn, &vd);
+      if (rc == GDEFCORE_OK && (vd == NULL || !vd->translatable)) {
+        rc = copy_item_value(s, i, k, out->groups, at);
+      }
+    }
+    for (k = 0; rc == GDEFCORE_OK && !scalar && own != SIZE_MAX; k++) {
+      const char * f = NULL;
+      size_t fn = 0;
+      const char * text = NULL;
+      size_t len = 0;
+      const GDEFCORE_Decl * vd = NULL;
+      if (gdefcore_tree_value(l, own, k, &f, &fn, &text, &len) !=
+          GDEFCORE_OK) {
+        break;
+      }
+      rc = value_decl(alloc, decls, ndecls, l, own, k, &f, &fn, &vd);
+      if (rc == GDEFCORE_OK && vd != NULL && vd->translatable) {
+        rc = copy_item_value(l, own, k, out->groups, at);
+      }
+    }
+  }
+  /* The language's own lists. A shared parent is matched by its id. */
+  for (i = 1; rc == GDEFCORE_OK && i < ln; i++) {
+    GDEFCORE_TreeItem it;
+    size_t at = 0;
+    size_t parent = 0;
+    memset(&it, 0, sizeof it);
+    it.size = sizeof it;
+    lmap[i] = SIZE_MAX;
+    rc = gdefcore_tree_item(l, i, &it);
+    if (rc != GDEFCORE_OK ||
+        !gdefcore_ent_localized(decls, ndecls, it.path, it.path_len)) {
+      continue;
+    }
+    parent = composed_parent(decls, ndecls, l, it.parent, lmap, sids, nsids,
+        smap);
+    if (parent == SIZE_MAX) {
+      continue;
+    }
+    rc = out_tree(alloc, out);
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_tree_add(out->groups, parent, it.field, it.field_len,
+          it.id, &at);
+    }
+    if (rc != GDEFCORE_OK) {
+      break;
+    }
+    lmap[i] = at;
+    for (k = 0; rc == GDEFCORE_OK && k < it.value_count; k++) {
+      rc = copy_item_value(l, i, k, out->groups, at);
+    }
+  }
+  for (i = 0; rc == GDEFCORE_OK && l != NULL && i < l->nlists; i++) {
+    size_t parent = composed_parent(decls, ndecls, l, l->lists[i].item, lmap,
+        sids, nsids, smap);
+    if (parent == SIZE_MAX) {
+      continue;
+    }
+    rc = out_tree(alloc, out);
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_tree_set_list(out->groups, parent, l->lists[i].field,
+          l->lists[i].field_len);
+    }
+  }
+  gcu_allocator_free(alloc, smap);
+  gcu_allocator_free(alloc, lmap);
+  gcu_allocator_free(alloc, sids);
+  gcu_allocator_free(alloc, lids);
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_ent_compose(const GDEFCORE_Allocator * alloc,
+    const GDEFCORE_Decl * decls, size_t ndecls, const GDEFCORE_Doc * doc,
+    const char * lang, size_t lang_len, GDEFCORE_Doc * out) {
+  const GDEFCORE_Lang * s = NULL;
+  const GDEFCORE_Lang * l = NULL;
+  size_t i;
+  GDEFCORE_Result rc;
+  memset(out, 0, sizeof *out);
+  for (i = 0; i < doc->nlangs; i++) {
+    const GDEFCORE_Lang * at = &doc->langs[i];
+    if (span_eq(at->lang.p, at->lang.n, lang, lang_len)) {
+      l = at;
+    }
+    if (span_eq(at->lang.p, at->lang.n, doc->source.p, doc->source.n)) {
+      s = at;
+    }
+  }
+  if (s == NULL || s == l) {
+    GDEFCORE_Doc one = *doc;
+    one.langs = (GDEFCORE_Lang *)l;
+    one.nlangs = l == NULL ? 0 : 1;
+    return gdefcore_ent_doc_clone(alloc, &one, out);
+  }
+  rc = text_set(alloc, &out->source, doc->source.p, doc->source.n);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  out->langs = (GDEFCORE_Lang *)gcu_allocator_calloc(alloc, 1,
+      sizeof *out->langs);
+  if (out->langs == NULL) {
+    gdefcore_ent_doc_free(alloc, out);
+    return GDEFCORE_ERR_OOM;
+  }
+  out->nlangs = 1;
+  rc = text_set(alloc, &out->langs[0].lang, lang, lang_len);
+  if (rc == GDEFCORE_OK) {
+    rc = compose_root(alloc, decls, ndecls, s, l, &out->langs[0]);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = compose_groups(alloc, decls, ndecls, s->groups,
+        l == NULL ? NULL : l->groups, &out->langs[0]);
+  }
+  if (rc != GDEFCORE_OK) {
+    gdefcore_ent_doc_free(alloc, out);
+  }
+  return rc;
+}
+
+/* ---- what a translation may write ----------------------------------------- */
+
+/* Whether every value of @p f is, by its item id, one of @p r's. */
+static int ids_among(const GDEFCORE_Vals * f, const GDEFCORE_Vals * r) {
+  size_t k;
+  size_t j;
+  if (f->ids == NULL) {
+    return 0;
+  }
+  for (k = 0; k < f->nvals; k++) {
+    for (j = 0; r != NULL && r->ids != NULL && j < r->nvals; j++) {
+      if (f->ids[k] != 0 && r->ids[j] == f->ids[k]) {
+        break;
+      }
+    }
+    if (r == NULL || r->ids == NULL || j == r->nvals) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int same_values(const GDEFCORE_Vals * f, const GDEFCORE_Vals * r) {
+  size_t k;
+  if (r == NULL || r->nvals != f->nvals) {
+    return r == NULL && f->nvals == 0;
+  }
+  for (k = 0; k < f->nvals; k++) {
+    if (!span_eq(f->vals[k].p, f->vals[k].n, r->vals[k].p, r->vals[k].n)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static GDEFCORE_Result refuse_path(const GDEFCORE_Allocator * alloc,
+    const char * path, size_t len, GDEFCORE_Text * out) {
+  GDEFCORE_Result rc = text_set(alloc, out, path, len);
+  return rc == GDEFCORE_OK ? GDEFCORE_ERR_INVALID : rc;
+}
+
+GDEFCORE_Result gdefcore_ent_translation_ok(const GDEFCORE_Allocator * alloc,
+    const GDEFCORE_Decl * decls, size_t ndecls, const GDEFCORE_Lang * in,
+    const GDEFCORE_Value * only, size_t nonly, const GDEFCORE_Lang * s,
+    const GDEFCORE_Lang * b, GDEFCORE_Text * path, int * is_new) {
+  IdAt * sids = NULL;
+  IdAt * bids = NULL;
+  size_t nsids = 0;
+  size_t nbids = 0;
+  size_t n;
+  size_t i;
+  size_t k;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  *is_new = 0;
+  memset(path, 0, sizeof *path);
+  for (i = 0; i < in->nfields; i++) {
+    const GDEFCORE_Vals * f = &in->fields[i];
+    const GDEFCORE_Decl * d = gdefcore_ent_decl_at(decls, ndecls, f->name.p,
+        f->name.n);
+    const GDEFCORE_Vals * now = lang_vals(s, f->name.p, f->name.n);
+    const GDEFCORE_Vals * was = b == NULL
+                                    ? NULL
+                                    : lang_vals(b, f->name.p, f->name.n);
+    for (k = 0; only != NULL && k < nonly; k++) {
+      if (span_eq(only[k].field, only[k].field_len, f->name.p, f->name.n)) {
+        break;
+      }
+    }
+    if (d == NULL || d->per_language || (only != NULL && k == nonly) ||
+        (d->translatable && !d->many)) {
+      continue;
+    }
+    if (d->translatable) {
+      /* A list over shared items: each value says which. */
+      if (f->ids == NULL) {
+        return refuse_path(alloc, f->name.p, f->name.n, path);
+      }
+      if (!ids_among(f, now) && !ids_among(f, was)) {
+        *is_new = 1;
+        return refuse_path(alloc, f->name.p, f->name.n, path);
+      }
+    } else if (!same_values(f, now) && !(was != NULL && same_values(f, was))) {
+      return refuse_path(alloc, f->name.p, f->name.n, path);
+    }
+  }
+  n = only != NULL || in->groups == NULL
+          ? 0
+          : gdefcore_tree_item_count(in->groups);
+  if (n <= 1) {
+    return GDEFCORE_OK;
+  }
+  rc = ids_of(alloc, s->groups == NULL ? NULL : s->groups->t, &sids, &nsids);
+  if (rc == GDEFCORE_OK) {
+    rc = ids_of(alloc, b == NULL || b->groups == NULL ? NULL : b->groups->t,
+        &bids, &nbids);
+  }
+  for (i = 1; rc == GDEFCORE_OK && i < n; i++) {
+    GDEFCORE_TreeItem it;
+    const GDEFCORE_Decl * d;
+    size_t now;
+    size_t was;
+    memset(&it, 0, sizeof it);
+    it.size = sizeof it;
+    rc = gdefcore_tree_item(in->groups, i, &it);
+    if (rc != GDEFCORE_OK ||
+        gdefcore_ent_localized(decls, ndecls, it.path, it.path_len)) {
+      continue;
+    }
+    d = gdefcore_ent_decl_at(decls, ndecls, it.path, it.path_len);
+    now = index_of(sids, nsids, it.id);
+    was = index_of(bids, nbids, it.id);
+    if (now == SIZE_MAX && was == SIZE_MAX) {
+      *is_new = 1;
+      rc = refuse_path(alloc, it.path, it.path_len, path);
+      break;
+    }
+    for (k = 0; rc == GDEFCORE_OK && k < it.value_count; k++) {
+      const char * f = NULL;
+      size_t fn = 0;
+      const char * text = NULL;
+      size_t len = 0;
+      const char * a = NULL;
+      size_t an = 0;
+      const GDEFCORE_Decl * vd = d;
+      GDEFCORE_Text at;
+      int same = 0;
+      rc = gdefcore_tree_value(in->groups, i, k, &f, &fn, &text, &len);
+      if (rc == GDEFCORE_OK) {
+        rc = gdefcore_ent_tree_value_path(in->groups, i, f, fn, &at);
+      }
+      if (rc != GDEFCORE_OK) {
+        break;
+      }
+      if (fn != 0) {
+        vd = gdefcore_ent_decl_at(decls, ndecls, at.p, at.n);
+      }
+      if (vd != NULL && !vd->translatable) {
+        size_t x = item_value_at(s->groups, now, f, fn);
+        if (now != SIZE_MAX && x != SIZE_MAX &&
+            gdefcore_tree_value(s->groups, now, x, &f, &fn, &a, &an) ==
+                GDEFCORE_OK) {
+          same = span_eq(a, an, text, len);
+        }
+        if (!same && was != SIZE_MAX &&
+            (x = item_value_at(b->groups, was, f, fn)) != SIZE_MAX &&
+            gdefcore_tree_value(b->groups, was, x, &f, &fn, &a, &an) ==
+                GDEFCORE_OK) {
+          same = span_eq(a, an, text, len);
+        }
+        if (!same) {
+          rc = refuse_path(alloc, at.p, at.n, path);
+        }
+      }
+      text_clear(alloc, &at);
+    }
+  }
+  gcu_allocator_free(alloc, sids);
+  gcu_allocator_free(alloc, bids);
+  return rc;
+}
+
+/* Whether port field @p info is per-language or sits under one. */
+static int port_localized(const GDEFSTOR_Type * type,
+    const GDEFSTOR_FieldInfo * info) {
+  GDEFSTOR_FieldInfo at = *info;
+  for (;;) {
+    size_t parent = at.parent;
+    if ((at.flags & GDEFSTOR_FIELD_PER_LANGUAGE) != 0) {
+      return 1;
+    }
+    if (parent == GDEFSTOR_TYPE_ROOT) {
+      return 0;
+    }
+    memset(&at, 0, sizeof at);
+    at.size = sizeof at;
+    if (gdefstor_type_field(type, parent, &at) != GDEFSTOR_OK) {
+      return 0;
+    }
+  }
+}
+
+/* Whether a translation's tree leaves out a value of the shared text @p src,
+ * a personal value recorded for another subject (NULL or empty: none was
+ * recorded): the subject changed, and the translation was of the old one. */
+static int old_subject(const GDEFSTOR_FieldInfo * info,
+    const char * recorded, size_t len, const GDEFCORE_Text * src) {
+  return (info->flags & GDEFSTOR_FIELD_PERSONAL) != 0 && len > 0 &&
+         src != NULL && !span_eq(recorded, len, src->p, src->n);
+}
+
 /*
  * The items of a language's groups into port tree @p tree, under their ids
  * (story S6d): each item is added under the item its parent became, so an
@@ -2338,13 +2997,13 @@ static const GDEFCORE_Text * root_value(const GDEFCORE_Lang * l,
 static GDEFCORE_Result build_groups(GDEFCORE_Catalog * cat,
     const GDEFSTOR_Type * type, const GDEFCORE_Lang * l, GDEFCORE_Seals * seals,
     const GDEFSTOR_Tree * now, const IdAt * ids, size_t nids,
-    GDEFSTOR_Tree * tree) {
+    int translation, GDEFSTOR_Tree * tree) {
   const GDEFCORE_Tree * g = l->groups;
   size_t n = gdefcore_tree_item_count(g);
   size_t * map;
   size_t i;
   GDEFCORE_Result rc = GDEFCORE_OK;
-  if (n <= 1) {
+  if (g == NULL) {
     return GDEFCORE_OK;
   }
   map = (size_t *)gcu_allocator_calloc(cat->alloc, n, sizeof *map);
@@ -2377,6 +3036,9 @@ static GDEFCORE_Result build_groups(GDEFCORE_Catalog * cat,
     if (under.retired) {
       continue;
     }
+    if (translation && it.id == 0 && !port_localized(type, &under)) {
+      continue; /* a new shared item: the source's to add */
+    }
     rc = gdefcore_ent_map(gdefstor_tree_add(tree, parent, it.field,
         it.field_len, it.id, &item));
     if (rc != GDEFCORE_OK) {
@@ -2408,7 +3070,9 @@ static GDEFCORE_Result build_groups(GDEFCORE_Catalog * cat,
         rc = GDEFCORE_ERR_INVALID;
         break;
       }
-      if (info.retired) {
+      if (info.retired ||
+          (translation && !port_localized(type, &info) &&
+              (info.flags & GDEFSTOR_FIELD_TRANSLATABLE) == 0)) {
         text_clear(cat->alloc, &path);
         continue;
       }
@@ -2426,6 +3090,14 @@ static GDEFCORE_Result build_groups(GDEFCORE_Catalog * cat,
           src = &source; /* named, and missing: refused */
         }
       }
+      if (translation && !port_localized(type, &info)) {
+        size_t sn = 0;
+        const char * sub = gdefcore_ent_tree_value_subject(g, i, k, &sn);
+        if (old_subject(&info, sub, sn, src)) {
+          text_clear(cat->alloc, &path);
+          continue;
+        }
+      }
       rc = gdefcore_value_parse(info.type, info.scale, text, len, &v);
       if (rc == GDEFCORE_OK) {
         rc = set_value(tree, item, &info, fn == 0 ? NULL : f, fn, path.p,
@@ -2435,7 +3107,256 @@ static GDEFCORE_Result build_groups(GDEFCORE_Catalog * cat,
       text_clear(cat->alloc, &path);
     }
   }
+  for (i = 0; rc == GDEFCORE_OK && i < g->nlists; i++) {
+    const GDEFCORE_TreeLocked * m = &g->lists[i];
+    GDEFCORE_Text path;
+    GDEFSTOR_FieldInfo info;
+    if (m->item >= n || map[m->item] == SIZE_MAX) {
+      continue;
+    }
+    rc = join_path(cat->alloc, &g->paths[m->item], m->field, m->field_len,
+        &path);
+    if (rc != GDEFCORE_OK) {
+      break;
+    }
+    if (field_at(type, path.p, path.n, &info) != GDEFCORE_OK) {
+      rc = GDEFCORE_ERR_INVALID;
+    } else if (!info.retired) {
+      rc = gdefcore_ent_map(gdefstor_tree_set_list(tree, map[m->item],
+          m->field, m->field_len));
+    }
+    text_clear(cat->alloc, &path);
+  }
   gcu_allocator_free(cat->alloc, map);
+  return rc;
+}
+
+/* Whether the value item @p at of @p now holds equals @p v. */
+static int value_at_is(const GDEFSTOR_Tree * now, size_t at,
+    const GDEFSTOR_Value * v) {
+  GDEFSTOR_Value held;
+  return now_value(now, at, NULL, 0, &held) != NULL && held.type == v->type &&
+         gdefcore_value_compare(&held, v) == 0;
+}
+
+/*
+ * The items of @p now that the id-less values of translatable list @p f are,
+ * by value in order (@p id, one per value of @p f; 0: a new item). The
+ * translations belong to the items, so where the values do not say which item
+ * stays the list is ::GDEFCORE_ERR_INVALID: a value held by items translated
+ * differently, of which fewer are kept, and a personal value, which is sealed
+ * anew and so matches by its sealed text alone, when an item that is not kept
+ * has a translation.
+ */
+static GDEFCORE_Result match_by_value(GDEFCORE_Catalog * cat,
+    const char * canon, const GDEFSTOR_FieldInfo * info,
+    const GDEFCORE_Vals * f, const GDEFSTOR_Tree * now, uint64_t * id,
+    size_t * place) {
+  size_t count = now == NULL ? 0 : gdefstor_tree_item_count(now);
+  int personal = (info->flags & GDEFSTOR_FIELD_PERSONAL) != 0;
+  size_t * at;
+  uint64_t * ids;
+  unsigned char * used;
+  GDEFSTOR_Languages * langs = NULL;
+  size_t n = 0;
+  size_t i;
+  size_t k;
+  size_t j;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  at = (size_t *)gcu_allocator_calloc(cat->alloc, count + 1, sizeof *at);
+  ids = (uint64_t *)gcu_allocator_calloc(cat->alloc, count + 1, sizeof *ids);
+  used = (unsigned char *)gcu_allocator_calloc(cat->alloc, count + 1, 1);
+  if (at == NULL || ids == NULL || used == NULL) {
+    rc = GDEFCORE_ERR_OOM;
+  }
+  for (i = 1; rc == GDEFCORE_OK && i < count; i++) {
+    GDEFSTOR_TreeItem it;
+    memset(&it, 0, sizeof it);
+    it.size = sizeof it;
+    if (gdefstor_tree_item(now, i, &it) == GDEFSTOR_OK && it.parent == 0 &&
+        span_eq(it.field, it.field_len, f->name.p, f->name.n)) {
+      at[n] = i;
+      ids[n++] = it.id;
+    }
+  }
+  for (k = 0; rc == GDEFCORE_OK && k < f->nvals; k++) {
+    GDEFSTOR_Value v;
+    id[k] = 0;
+    place[k] = SIZE_MAX;
+    if (personal) {
+      for (j = 0; j < n; j++) {
+        GDEFSTOR_Value held;
+        if (!used[j] && now_value(now, at[j], NULL, 0, &held) != NULL &&
+            span_eq((const char *)held.bytes, held.len, f->vals[k].p,
+                f->vals[k].n)) {
+          break;
+        }
+      }
+    } else {
+      rc = gdefcore_value_parse(info->type, info->scale, f->vals[k].p,
+          f->vals[k].n, &v);
+      if (rc != GDEFCORE_OK) {
+        break;
+      }
+      for (j = 0; j < n; j++) {
+        if (!used[j] && value_at_is(now, at[j], &v)) {
+          break;
+        }
+      }
+    }
+    if (j < n) {
+      used[j] = 1;
+      id[k] = ids[j];
+      place[k] = at[j];
+    }
+  }
+  /* What the items not kept have in other languages. */
+  for (j = 0; rc == GDEFCORE_OK && j < n && used[j]; j++) {
+    /* every item kept: nothing to ask */
+  }
+  if (rc == GDEFCORE_OK && j < n) {
+    rc = gdefcore_ent_map(gdefstor_entity_languages(cat->store,
+        (const char *)cat->tenant, cat->tenant_len, canon,
+        GDEFCORE_PUBLIC_ID_LEN, 0, &langs));
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < gdefstor_languages_count(langs); i++) {
+    const char * lang = NULL;
+    size_t lang_len = 0;
+    GDEFSTOR_Tree * other = NULL;
+    IdAt * oids = NULL;
+    size_t noids = 0;
+    if (gdefstor_languages_get(langs, i, &lang, &lang_len) != GDEFSTOR_OK) {
+      rc = GDEFCORE_ERR_CORRUPT;
+      break;
+    }
+    rc = gdefcore_ent_map(gdefstor_entity_tree(cat->store,
+        (const char *)cat->tenant, cat->tenant_len, canon,
+        GDEFCORE_PUBLIC_ID_LEN, lang, lang_len, 0, &other));
+    if (rc == GDEFCORE_OK) {
+      rc = ids_of(cat->alloc, other, &oids, &noids);
+    }
+    for (j = 0; rc == GDEFCORE_OK && j < n; j++) {
+      GDEFSTOR_Value mine;
+      GDEFSTOR_Value held;
+      size_t m;
+      int differs;
+      if (used[j] || now_value(now, at[j], NULL, 0, &mine) == NULL) {
+        continue;
+      }
+      differs = now_value(other, index_of(oids, noids, ids[j]), NULL, 0,
+                    &held) != NULL;
+      /* The source's tree shows its own values, not translations. */
+      if (differs && held.type == mine.type &&
+          gdefcore_value_compare(&held, &mine) == 0) {
+        differs = 0;
+      }
+      if (personal) {
+        if (differs) {
+          rc = GDEFCORE_ERR_INVALID;
+        }
+        continue;
+      }
+      /* Another item of this value is kept: which of the two stays matters
+       * when they are translated differently. */
+      for (m = 0; rc == GDEFCORE_OK && m < n; m++) {
+        GDEFSTOR_Value a;
+        GDEFSTOR_Value b;
+        const GDEFSTOR_Value * pa;
+        const GDEFSTOR_Value * pb;
+        if (!used[m] || !value_at_is(now, at[m], &mine)) {
+          continue;
+        }
+        pa = now_value(other, index_of(oids, noids, ids[j]), NULL, 0, &a);
+        pb = now_value(other, index_of(oids, noids, ids[m]), NULL, 0, &b);
+        if ((pa == NULL) != (pb == NULL) ||
+            (pa != NULL && gdefcore_value_compare(pa, pb) != 0)) {
+          rc = GDEFCORE_ERR_INVALID;
+        }
+      }
+    }
+    gcu_allocator_free(cat->alloc, oids);
+    gdefstor_tree_free(other);
+  }
+  gdefstor_languages_free(langs);
+  gcu_allocator_free(cat->alloc, at);
+  gcu_allocator_free(cat->alloc, ids);
+  gcu_allocator_free(cat->alloc, used);
+  return rc;
+}
+
+/* The items of the root's multiple field @p f into @p tree. */
+static GDEFCORE_Result build_list(GDEFCORE_Catalog * cat, const char * canon,
+    const GDEFSTOR_FieldInfo * info, const GDEFCORE_Vals * f, int translation,
+    const GDEFCORE_Text * src, GDEFCORE_Seals * seals,
+    const GDEFSTOR_Tree * now, const IdAt * byid, size_t nbyid,
+    GDEFSTOR_Tree * tree) {
+  uint64_t * ids;
+  size_t * at;
+  size_t nids = 0;
+  size_t count = now == NULL ? 0 : gdefstor_tree_item_count(now);
+  size_t cap = (f->nvals > count ? f->nvals : count) + 1;
+  size_t i;
+  size_t k;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  if (translation && f->ids == NULL) {
+    return GDEFCORE_OK; /* nothing says which shared item a value is */
+  }
+  ids = (uint64_t *)gcu_allocator_calloc(cat->alloc, cap, sizeof *ids);
+  at = (size_t *)gcu_allocator_calloc(cat->alloc, cap, sizeof *at);
+  if (ids == NULL || at == NULL) {
+    rc = GDEFCORE_ERR_OOM;
+  }
+  if (rc == GDEFCORE_OK && f->ids == NULL &&
+      (info->flags & GDEFSTOR_FIELD_TRANSLATABLE) != 0) {
+    rc = match_by_value(cat, canon, info, f, now, ids, at);
+    nids = f->nvals;
+  } else {
+    /* The ids of the items the field holds now, in order. */
+    for (i = 1; rc == GDEFCORE_OK && f->ids == NULL && i < count; i++) {
+      GDEFSTOR_TreeItem it;
+      memset(&it, 0, sizeof it);
+      it.size = sizeof it;
+      if (gdefstor_tree_item(now, i, &it) == GDEFSTOR_OK && it.parent == 0 &&
+          span_eq(it.field, it.field_len, f->name.p, f->name.n)) {
+        at[nids] = i;
+        ids[nids++] = it.id;
+      }
+    }
+  }
+  for (k = 0; rc == GDEFCORE_OK && k < f->nvals; k++) {
+    GDEFSTOR_Value v;
+    GDEFSTOR_Value held;
+    size_t item = 0;
+    uint64_t id = 0;
+    size_t place = SIZE_MAX;
+    if (f->ids != NULL) {
+      /* By id: a value that moved keeps its item (story S6d). */
+      id = f->ids[k];
+      place = index_of(byid, nbyid, id);
+    } else if (k < nids) {
+      id = ids[k];
+      place = at[k];
+    }
+    if (translation &&
+        (id == 0 || (f->subjects != NULL &&
+                        old_subject(info, f->subjects[k].p, f->subjects[k].n,
+                            src)))) {
+      continue;
+    }
+    rc = gdefcore_value_parse(info->type, info->scale, f->vals[k].p,
+        f->vals[k].n, &v);
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_ent_map(gdefstor_tree_add(tree, 0, f->name.p, f->name.n,
+          id, &item));
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = set_value(tree, item, info, NULL, 0, f->name.p, f->name.n, &v,
+          f->vals[k].p, f->vals[k].n, seals,
+          now_value(now, place, NULL, 0, &held), src);
+    }
+  }
+  gcu_allocator_free(cat->alloc, ids);
+  gcu_allocator_free(cat->alloc, at);
   return rc;
 }
 
@@ -2443,10 +3364,18 @@ static GDEFCORE_Result build_groups(GDEFCORE_Catalog * cat,
  * root keeps its items by id when the doc has them (a tree save, a read), else
  * by position: the k-th value goes in the item that holds the k-th value now,
  * so an unchanged list is unchanged. Group items keep their ids (story S6d).
- * Retired fields are left out, which keeps them. */
+ * Retired fields are left out, which keeps them.
+ *
+ * With @p translation, @p l is a language composed over the source
+ * (gdefcore_ent_compose()) and the tree is what that language may write: the
+ * shared items that have an id, by their id, with its translatable values, and
+ * its own lists. Shared values and new shared items are the source's tree's,
+ * and so are left out, as is a translation of a personal value whose subject
+ * has changed. */
 static GDEFCORE_Result build_tree(GDEFCORE_Catalog * cat,
     const GDEFSTOR_Type * type, const char * canon, int exists,
-    const GDEFCORE_Lang * l, GDEFCORE_Seals * seals, GDEFSTOR_Tree ** out) {
+    const GDEFCORE_Lang * l, int translation, GDEFCORE_Seals * seals,
+    GDEFSTOR_Tree ** out) {
   GDEFSTOR_Tree * tree = NULL;
   GDEFSTOR_Tree * now = NULL;
   IdAt * byid = NULL;
@@ -2473,12 +3402,13 @@ static GDEFCORE_Result build_tree(GDEFCORE_Catalog * cat,
     GDEFSTOR_FieldInfo info;
     const GDEFCORE_Text * src = NULL;
     GDEFCORE_Text none;
-    size_t k;
     if (field_at(type, f->name.p, f->name.n, &info) != GDEFCORE_OK) {
       rc = GDEFCORE_ERR_INVALID;
       break;
     }
-    if (info.retired) {
+    if (info.retired ||
+        (translation && !port_localized(type, &info) &&
+            (info.flags & GDEFSTOR_FIELD_TRANSLATABLE) == 0)) {
       continue;
     }
     if ((info.flags & GDEFSTOR_FIELD_PERSONAL) != 0 && info.subject != NULL) {
@@ -2497,6 +3427,10 @@ static GDEFCORE_Result build_tree(GDEFCORE_Catalog * cat,
         rc = GDEFCORE_ERR_INVALID;
         break;
       }
+      if (translation && !port_localized(type, &info) && f->subjects != NULL &&
+          old_subject(&info, f->subjects[0].p, f->subjects[0].n, src)) {
+        continue;
+      }
       rc = gdefcore_value_parse(info.type, info.scale, f->vals[0].p,
           f->vals[0].n, &v);
       if (rc == GDEFCORE_OK) {
@@ -2506,55 +3440,21 @@ static GDEFCORE_Result build_tree(GDEFCORE_Catalog * cat,
       }
       continue;
     }
-    {
-      /* The ids of the items the field holds now, in order. */
-      uint64_t ids[256];
-      size_t at[256];
-      size_t nids = 0;
-      size_t count = now == NULL ? 0 : gdefstor_tree_item_count(now);
-      size_t i;
-      for (i = 1; f->ids == NULL && i < count &&
-                  nids < sizeof ids / sizeof ids[0];
-           i++) {
-        GDEFSTOR_TreeItem it;
-        memset(&it, 0, sizeof it);
-        it.size = sizeof it;
-        if (gdefstor_tree_item(now, i, &it) == GDEFSTOR_OK && it.parent == 0 &&
-            span_eq(it.field, it.field_len, f->name.p, f->name.n)) {
-          at[nids] = i;
-          ids[nids++] = it.id;
-        }
-      }
-      for (k = 0; rc == GDEFCORE_OK && k < f->nvals; k++) {
-        GDEFSTOR_Value v;
-        GDEFSTOR_Value held;
-        size_t item = 0;
-        uint64_t id = 0;
-        size_t place = SIZE_MAX;
-        if (f->ids != NULL) {
-          /* By id: a value that moved keeps its item (story S6d). */
-          id = f->ids[k];
-          place = index_of(byid, nbyid, id);
-        } else if (k < nids) {
-          id = ids[k];
-          place = at[k];
-        }
-        rc = gdefcore_value_parse(info.type, info.scale, f->vals[k].p,
-            f->vals[k].n, &v);
-        if (rc == GDEFCORE_OK) {
-          rc = gdefcore_ent_map(gdefstor_tree_add(tree, 0, f->name.p,
-              f->name.n, id, &item));
-        }
-        if (rc == GDEFCORE_OK) {
-          rc = set_value(tree, item, &info, NULL, 0, f->name.p, f->name.n, &v,
-              f->vals[k].p, f->vals[k].n, seals,
-              now_value(now, place, NULL, 0, &held), src);
-        }
+    if ((info.flags & GDEFSTOR_FIELD_PER_LANGUAGE) != 0) {
+      /* The language has this list, which may be empty. */
+      rc = gdefcore_ent_map(gdefstor_tree_set_list(tree, 0, f->name.p,
+          f->name.n));
+      if (rc != GDEFCORE_OK) {
+        break;
       }
     }
+    rc = build_list(cat, canon, &info, f,
+        translation && !port_localized(type, &info), src, seals, now, byid,
+        nbyid, tree);
   }
   if (rc == GDEFCORE_OK) {
-    rc = build_groups(cat, type, l, seals, now, byid, nbyid, tree);
+    rc = build_groups(cat, type, l, seals, now, byid, nbyid, translation,
+        tree);
   }
   gcu_allocator_free(cat->alloc, byid);
   gdefstor_tree_free(now);
@@ -2648,10 +3548,14 @@ static void trees_free(const GDEFCORE_Allocator * alloc, Trees * t) {
 }
 
 static GDEFCORE_Result doc_trees(GDEFCORE_Catalog * cat,
-    const GDEFSTOR_Type * type, const char * canon, int exists,
-    const GDEFCORE_Doc * doc, GDEFCORE_Seals * seals, Trees * out) {
+    const GDEFSTOR_Type * type, const char * type_name, size_t type_len,
+    const char * canon, int exists, const GDEFCORE_Doc * doc,
+    GDEFCORE_Seals * seals, Trees * out) {
+  GDEFCORE_EntType decl;
+  int loaded = 0;
   size_t i;
   GDEFCORE_Result rc = GDEFCORE_OK;
+  memset(&decl, 0, sizeof decl);
   memset(out, 0, sizeof *out);
   if (doc->nlangs == 0) {
     return GDEFCORE_OK;
@@ -2665,11 +3569,30 @@ static GDEFCORE_Result doc_trees(GDEFCORE_Catalog * cat,
     return GDEFCORE_ERR_OOM;
   }
   for (i = 0; i < doc->nlangs; i++) {
-    rc = build_tree(cat, type, canon, exists, &doc->langs[i], seals,
-        &out->trees[i]);
+    const GDEFCORE_Text * lang = &doc->langs[i].lang;
+    if (doc->source.n == 0 ||
+        span_eq(doc->source.p, doc->source.n, lang->p, lang->n)) {
+      rc = build_tree(cat, type, canon, exists, &doc->langs[i], 0, seals,
+          &out->trees[i]);
+    } else {
+      GDEFCORE_Doc composed;
+      memset(&composed, 0, sizeof composed);
+      if (!loaded) {
+        rc = gdefcore_ent_type_load(cat, type_name, type_len, &decl);
+        loaded = rc == GDEFCORE_OK;
+      }
+      if (rc == GDEFCORE_OK) {
+        rc = gdefcore_ent_compose(cat->alloc, decl.decls, decl.ndecls, doc,
+            lang->p, lang->n, &composed);
+      }
+      if (rc == GDEFCORE_OK) {
+        rc = build_tree(cat, type, canon, exists, &composed.langs[0], 1, seals,
+            &out->trees[i]);
+        gdefcore_ent_doc_free(cat->alloc, &composed);
+      }
+    }
     if (rc != GDEFCORE_OK) {
-      trees_free(cat->alloc, out);
-      return rc;
+      break;
     }
     out->n = i + 1;
     out->langs[i].size = sizeof out->langs[i];
@@ -2679,7 +3602,13 @@ static GDEFCORE_Result doc_trees(GDEFCORE_Catalog * cat,
     out->langs[i].is_source = span_eq(doc->source.p, doc->source.n,
         doc->langs[i].lang.p, doc->langs[i].lang.n);
   }
-  return GDEFCORE_OK;
+  if (loaded) {
+    gdefcore_ent_type_free(cat->alloc, &decl);
+  }
+  if (rc != GDEFCORE_OK) {
+    trees_free(cat->alloc, out);
+  }
+  return rc;
 }
 
 GDEFCORE_Result gdefcore_ent_save_doc(GDEFCORE_Catalog * cat,
@@ -2696,7 +3625,7 @@ GDEFCORE_Result gdefcore_ent_save_doc(GDEFCORE_Catalog * cat,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = doc_trees(cat, type, canon, 1, doc, seals, &t);
+  rc = doc_trees(cat, type, type_name, type_len, canon, 1, doc, seals, &t);
   gdefstor_type_free(type);
   if (rc != GDEFCORE_OK) {
     return rc;
@@ -2725,7 +3654,8 @@ GDEFCORE_Result gdefcore_ent_put_draft(GDEFCORE_Catalog * cat,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = doc_trees(cat, type, canon, base > 0, doc, seals, &t);
+  rc = doc_trees(cat, type, type_name, type_len, canon, base > 0, doc, seals,
+      &t);
   if (rc == GDEFCORE_OK && t.n > 0) {
     drafts = (GDEFSTOR_DraftTree *)gcu_allocator_calloc(cat->alloc, t.n,
         sizeof *drafts);

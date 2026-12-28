@@ -308,19 +308,17 @@ GDEFCORE_Result gdefcore_ent_upcast(GDEFCORE_Catalog * cat, const char * type,
   return GDEFCORE_OK;
 }
 
-GDEFCORE_Result gdefcore_ent_lang_stamp(const GDEFSTOR_History * h,
-    const char * lang, size_t lang_len, uint64_t revision,
-    char out[GDEFSTOR_SCHEMA_MAX_BYTES + 1], size_t * out_len) {
-  size_t n = gdefstor_history_revision_count(h);
+GDEFCORE_Result gdefcore_ent_tree_stamp(const GDEFSTOR_History * h,
+    uint64_t revision, char out[GDEFSTOR_SCHEMA_MAX_BYTES + 1],
+    size_t * out_len) {
   size_t i;
   *out_len = 0;
   out[0] = '\0';
-  /* The newest revision up to @p revision that changed the language's tree:
-   * its writer wrote the whole tree (a save names each language's whole
-   * tree), so the tree as of @p revision is in that writer's shape. */
-  for (i = n; i > 0; i--) {
+  /* The newest revision up to @p revision: a save names each language's
+   * whole tree, and a tree holds what every language shares, so the tree as
+   * of @p revision is in that writer's shape. */
+  for (i = gdefstor_history_revision_count(h); i > 0; i--) {
     GDEFSTOR_RevisionInfo r;
-    size_t at = 0;
     memset(&r, 0, sizeof r);
     r.size = sizeof r;
     if (gdefstor_history_revision(h, i - 1, &r) != GDEFSTOR_OK) {
@@ -329,22 +327,13 @@ GDEFCORE_Result gdefcore_ent_lang_stamp(const GDEFSTOR_History * h,
     if (revision != 0 && r.revision > revision) {
       continue;
     }
-    while (at <= r.languages_len) {
-      size_t end = at;
-      while (end < r.languages_len && r.languages[end] != ',') {
-        end += 1;
-      }
-      if (gdefcore_ent_span_eq(r.languages + at, end - at, lang, lang_len)) {
-        if (r.schema_len > GDEFSTOR_SCHEMA_MAX_BYTES) {
-          return GDEFCORE_ERR_CORRUPT;
-        }
-        memcpy(out, r.schema, r.schema_len);
-        out[r.schema_len] = '\0';
-        *out_len = r.schema_len;
-        return GDEFCORE_OK;
-      }
-      at = end + 1;
+    if (r.schema_len > GDEFSTOR_SCHEMA_MAX_BYTES) {
+      return GDEFCORE_ERR_CORRUPT;
     }
+    memcpy(out, r.schema, r.schema_len);
+    out[r.schema_len] = '\0';
+    *out_len = r.schema_len;
+    return GDEFCORE_OK;
   }
   return GDEFCORE_ERR_CORRUPT; /* a tree no revision wrote */
 }

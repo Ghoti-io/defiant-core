@@ -206,6 +206,7 @@ class Subject : public ::testing::Test {
     fields[0].name_len = strlen(kField);
     fields[0].required = 1;
     fields[0].personal = 1;
+    fields[0].translatable = 1;
     fields[0].subject = kWho;
     fields[0].subject_len = strlen(kWho);
     fields[1].size = sizeof fields[1];
@@ -1396,6 +1397,73 @@ TEST_F(Subject, AReindexPutsBackEveryRowThatCanBeDecrypted) {
   EXPECT_EQ(std::vector<std::string>{ea}, Find(catalog_, "later"));
   EXPECT_EQ(std::vector<std::string>{eb}, Find(catalog_, kPlain));
   EXPECT_EQ(0u, BlindLinesInTheStore(c));
+}
+
+/* The rebuild reads every layer a personal value can be in: a shared value,
+ * the source's value of a translatable field, and a translation's. */
+TEST_F(Subject, AReindexReadsSharedSourceAndTranslatedValues) {
+  char a[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char entity[GDEFCORE_PUBLIC_ID_LEN + 1];
+  size_t rows = 0;
+  Open();
+  GDEFCORE_Field fields[3];
+  memset(fields, 0, sizeof fields);
+  const char * names[3] = {"legal", "pen", kWho};
+  for (size_t i = 0; i < 3; i++) {
+    fields[i].size = sizeof fields[i];
+    fields[i].name = names[i];
+    fields[i].name_len = strlen(names[i]);
+  }
+  for (size_t i = 0; i < 2; i++) {
+    fields[i].personal = 1;
+    fields[i].subject = kWho;
+    fields[i].subject_len = strlen(kWho);
+  }
+  fields[1].translatable = 1;
+  fields[2].type = GDEFSTOR_FIELD_REFERENCE;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_type_define(catalog_, "site.writer", 11, GDEFCORE_TYPE_CONTENT,
+          fields, 3));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_subject_create(subjects_, a));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_create(catalog_, "site.writer", 11, entity, NULL));
+  struct Value {
+    const char * field;
+    const char * lang;
+    const char * plain;
+  };
+  const Value values[3] = {{"legal", "en", "shared-name"},
+      {"pen", "en", "source-pen"}, {"pen", "fr", "translated-pen"}};
+  for (const Value & v : values) {
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_subject_save(subjects_, catalog_, a, strlen(a), entity,
+            strlen(entity), v.field, strlen(v.field), v.lang, strlen(v.lang),
+            v.plain, strlen(v.plain)))
+        << v.plain;
+  }
+  /* One row per version that holds each value: the second save rewrites the
+   * shared row, so `legal` has two. */
+  auto rows_now = BlindRowsIn(site_);
+  ASSERT_EQ(4u, rows_now.size());
+  GDEFSTOR_Write * w = NULL;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_write_begin(site_, (const char *)storage_,
+      sizeof storage_, NULL, &w));
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_blind_delete_subject(w, a, strlen(a)));
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_write_commit(w));
+  ASSERT_TRUE(BlindRowsIn(site_).empty());
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_subject_reindex(subjects_, site_, &rows));
+  EXPECT_EQ(4u, rows);
+  EXPECT_EQ(rows_now, BlindRowsIn(site_));
+  for (const Value & v : values) {
+    char ** ids = NULL;
+    size_t n = 0;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_subject_find(subjects_, catalog_, "site.writer", 11, v.field,
+            strlen(v.field), v.lang, strlen(v.lang), v.plain, strlen(v.plain),
+            &ids, &n));
+    EXPECT_EQ(1u, n) << v.plain;
+    gdefcore_ids_free(catalog_, ids, n);
+  }
 }
 
 /* A restore rebuilds the blind index a data set does not carry: a living

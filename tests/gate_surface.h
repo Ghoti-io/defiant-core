@@ -193,6 +193,8 @@ static const Surface kSurface[] = {
     {"gdefcore_tree_locked", "P"},
     {"gdefcore_tree_locked_count", "P"},
     {"gdefcore_tree_child_count", "P"},
+    {"gdefcore_tree_set_list", "P"},
+    {"gdefcore_tree_has_list", "P"},
     {"gdefcore_tree_child", "P"},
     {"gdefcore_tree_save", "W"},
     {"gdefcore_tree_save_draft", "W"},

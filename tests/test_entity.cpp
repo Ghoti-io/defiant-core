@@ -50,6 +50,7 @@ GDEFCORE_Field TitleField() {
   memset(&field, 0, sizeof field);
   field.size = sizeof field;
   field.name = "title";
+  field.translatable = 1;
   field.name_len = 5;
   field.required = 1;
   field.many = 0;
@@ -1208,13 +1209,18 @@ TEST_F(Entity, ValuesManyReadsEachFieldAsTheSingleReadDoes) {
     gdefcore_values_free(catalog_, got[i].texts, got[i].lens, got[i].count);
   }
 
-  /* Another language has none of them. */
+  /* Another language has none of the translatable ones, and every shared
+   * one. */
   Fill(got);
   ASSERT_EQ(GDEFCORE_OK,
       gdefcore_entity_values_many(catalog_, NULL, GDEFCORE_VIEW_PUBLISHED, id,
           strlen(id), "fr", 2, got, 4));
+  EXPECT_EQ(0u, got[0].count) << "title";
+  EXPECT_EQ(2u, got[1].count) << "tag";
+  EXPECT_EQ(0u, got[2].count) << "note";
+  EXPECT_EQ(0u, got[3].count) << "nosuchfield";
   for (i = 0; i < 4; i++) {
-    EXPECT_EQ(0u, got[i].count);
+    gdefcore_values_free(catalog_, got[i].texts, got[i].lens, got[i].count);
   }
 
   /* An entity that cannot be read in the view is as for the single read: not
@@ -1833,6 +1839,7 @@ TEST_F(Entity, TheStructsHereAreAcceptedAtOnlyTheirOwnSize) {
         GDEFCORE_Field group = TitleField();
         group.name = "lines";
         group.name_len = 5;
+        group.translatable = 0; /* a group holds no value of its own */
         group.type = GDEFSTOR_FIELD_GROUP;
         group.children = &kid;
         group.child_count = 1;

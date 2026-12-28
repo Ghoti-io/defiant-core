@@ -716,6 +716,8 @@ class GrantsFixture : public ::testing::Test {
   void DefinePost() {
     GDEFCORE_Field f[5] = {Field("title"), Field("group"), Field("rank"),
         Field("ssn", 1), Field("who")};
+    f[0].translatable = 1;
+    f[1].translatable = 1;
     f[3].subject = "who";
     f[3].subject_len = 3;
     f[4].type = GDEFSTOR_FIELD_REFERENCE;

@@ -146,6 +146,8 @@ struct Env {
       GDEFCORE_Field f[5] = {Field("title"), Field("group"),
           Field("rank", 0, 0, GDEFSTOR_FIELD_INTEGER),
           Field("embargo", 0, 0, GDEFSTOR_FIELD_INTEGER), Field("tags", 1)};
+      f[0].translatable = 1;
+      f[1].translatable = 1;
       EXPECT_EQ(GDEFCORE_OK,
           gdefcore_type_define(catalog, kBlog, strlen(kBlog),
               GDEFCORE_TYPE_CONTENT, f, 5));

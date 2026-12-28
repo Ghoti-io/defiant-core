@@ -137,49 +137,91 @@ void gdefcore_tree_free(GDEFCORE_Tree * tree) {
     gcu_allocator_free(tree->alloc, tree->locked[i].field);
   }
   gcu_allocator_free(tree->alloc, tree->locked);
+  for (i = 0; i < tree->nlists; i++) {
+    gcu_allocator_free(tree->alloc, tree->lists[i].field);
+  }
+  gcu_allocator_free(tree->alloc, tree->lists);
   gdefstor_tree_free(tree->t);
   gcu_allocator_free(tree->alloc, tree);
 }
 
+/* Add (@p item, @p field) to a set of the tree's: its locked marks, or its
+ * lists. The caller has seen that it is not there. */
+static GDEFCORE_Result mark_add(const GDEFCORE_Allocator * alloc,
+    GDEFCORE_TreeLocked ** set, size_t * n, size_t item, const char * field,
+    size_t field_len) {
+  GDEFCORE_TreeLocked * next = (GDEFCORE_TreeLocked *)gcu_allocator_realloc(
+      alloc, *set, (*n + 1) * sizeof *next);
+  char * copy;
+  if (next == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  *set = next;
+  copy = (char *)gcu_allocator_malloc(alloc, field_len + 1);
+  if (copy == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  memcpy(copy, field, field_len);
+  copy[field_len] = '\0';
+  next[*n].item = item;
+  next[*n].field = copy;
+  next[*n].field_len = field_len;
+  *n += 1;
+  return GDEFCORE_OK;
+}
+
+static int mark_has(const GDEFCORE_TreeLocked * set, size_t n, size_t item,
+    const char * field, size_t field_len) {
+  size_t i;
+  for (i = 0; i < n; i++) {
+    if (set[i].item == item && set[i].field_len == field_len &&
+        memcmp(set[i].field, field, field_len) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 GDEFCORE_Result gdefcore_tree_set_locked(GDEFCORE_Tree * tree, size_t item,
     const char * field, size_t field_len) {
-  GDEFCORE_TreeLocked * next;
-  char * copy;
   if (tree == NULL || item >= tree->npaths || !name_ok(field, field_len)) {
     return GDEFCORE_ERR_INVALID;
   }
   if (gdefcore_tree_locked(tree, item, field, field_len)) {
     return GDEFCORE_OK;
   }
-  next = (GDEFCORE_TreeLocked *)gcu_allocator_realloc(tree->alloc, tree->locked,
-      (tree->nlocked + 1) * sizeof *next);
-  if (next == NULL) {
-    return GDEFCORE_ERR_OOM;
+  return mark_add(tree->alloc, &tree->locked, &tree->nlocked, item, field,
+      field_len);
+}
+
+GDEFCORE_Result gdefcore_tree_set_list(GDEFCORE_Tree * tree, size_t item,
+    const char * field, size_t field_len) {
+  if (tree == NULL || item >= tree->npaths || !name_ok(field, field_len)) {
+    return GDEFCORE_ERR_INVALID;
   }
-  tree->locked = next;
-  copy = (char *)gcu_allocator_malloc(tree->alloc, field_len + 1);
-  if (copy == NULL) {
-    return GDEFCORE_ERR_OOM;
+  if (mark_has(tree->lists, tree->nlists, item, field, field_len)) {
+    return GDEFCORE_OK;
   }
-  memcpy(copy, field, field_len);
-  copy[field_len] = '\0';
-  tree->locked[tree->nlocked].item = item;
-  tree->locked[tree->nlocked].field = copy;
-  tree->locked[tree->nlocked].field_len = field_len;
-  tree->nlocked += 1;
-  return GDEFCORE_OK;
+  if (tree->nlists >= GDEFSTOR_MODEL_MAX_ITEMS) {
+    return GDEFCORE_ERR_LIMIT;
+  }
+  return mark_add(tree->alloc, &tree->lists, &tree->nlists, item, field,
+      field_len);
+}
+
+int gdefcore_tree_has_list(const GDEFCORE_Tree * tree, size_t item,
+    const char * field, size_t field_len) {
+  if (tree == NULL || field == NULL) {
+    return 0;
+  }
+  return mark_has(tree->lists, tree->nlists, item, field, field_len) ||
+         gdefcore_tree_child_count(tree, item, field, field_len) > 0;
 }
 
 int gdefcore_tree_locked(const GDEFCORE_Tree * tree, size_t item,
     const char * field, size_t field_len) {
-  size_t i;
-  for (i = 0; tree != NULL && field != NULL && i < tree->nlocked; i++) {
-    if (tree->locked[i].item == item && tree->locked[i].field_len == field_len &&
-        memcmp(tree->locked[i].field, field, field_len) == 0) {
-      return 1;
-    }
-  }
-  return 0;
+  return tree != NULL && field != NULL &&
+         mark_has(tree->locked, tree->nlocked, item, field, field_len);
 }
 
 size_t gdefcore_tree_locked_count(const GDEFCORE_Tree * tree) {
@@ -462,6 +504,10 @@ GDEFCORE_Result gdefcore_ent_tree_clone(const GDEFCORE_Tree * in,
       rc = gdefcore_ent_map(gdefstor_tree_set(t->t, i, f, fn, &v));
     }
   }
+  for (i = 0; rc == GDEFCORE_OK && i < in->nlists; i++) {
+    rc = gdefcore_tree_set_list(t, in->lists[i].item, in->lists[i].field,
+        in->lists[i].field_len);
+  }
   if (rc != GDEFCORE_OK) {
     gdefcore_tree_free(t);
     return rc;
@@ -562,6 +608,35 @@ static int val_cmp(const void * a, const void * b) {
   return x->field_len < y->field_len ? -1 : (x->field_len > y->field_len);
 }
 
+/* The lists item @p item has and no item under them, in name order. */
+static void ser_lists(Ser * s, const GDEFCORE_Tree * t, size_t item) {
+  Val * names;
+  size_t n = 0;
+  size_t i;
+  if (t->nlists == 0) {
+    return;
+  }
+  names = (Val *)gcu_allocator_calloc(s->alloc, t->nlists, sizeof *names);
+  if (names == NULL) {
+    s->oom = 1;
+    return;
+  }
+  for (i = 0; i < t->nlists; i++) {
+    if (t->lists[i].item == item &&
+        gdefcore_tree_child_count(t, item, t->lists[i].field,
+            t->lists[i].field_len) == 0) {
+      names[n].field = t->lists[i].field;
+      names[n++].field_len = t->lists[i].field_len;
+    }
+  }
+  qsort(names, n, sizeof *names, val_cmp);
+  for (i = 0; i < n; i++) {
+    ser_add(s, " l", 2);
+    ser_span(s, names[i].field, names[i].field_len);
+  }
+  gcu_allocator_free(s->alloc, names);
+}
+
 static void ser_item(Ser * s, const GDEFCORE_Tree * t, size_t item,
     int with_values, int depth) {
   GDEFSTOR_TreeItem it;
@@ -603,6 +678,7 @@ static void ser_item(Ser * s, const GDEFCORE_Tree * t, size_t item,
     }
     gcu_allocator_free(s->alloc, vals);
   }
+  ser_lists(s, t, item);
   for (i = item + 1; i < t->npaths; i++) {
     GDEFSTOR_TreeItem c;
     memset(&c, 0, sizeof c);

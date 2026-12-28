@@ -112,6 +112,8 @@ typedef struct GDEFCORE_Decl {
   int type;    /* a GDEFSTOR_FieldType, never 0 */
   int scale;   /* DECIMAL */
   int indexed;
+  int translatable;
+  int per_language;
   GDEFCORE_Text subject; /* PERSONAL: the sibling reference naming the subject */
 } GDEFCORE_Decl;
 
@@ -140,6 +142,9 @@ struct GDEFCORE_Tree {
   size_t cap;
   GDEFCORE_TreeLocked * locked;
   size_t nlocked;
+  /* The per-language lists an item has, empty ones included. */
+  GDEFCORE_TreeLocked * lists;
+  size_t nlists;
 };
 
 GDEFCORE_Result gdefcore_ent_tree_new(const GDEFCORE_Allocator * alloc,
@@ -408,6 +413,36 @@ GDEFCORE_Result gdefcore_ent_put_draft(GDEFCORE_Catalog * cat,
     size_t type_len, uint64_t base, const GDEFCORE_Doc * doc,
     GDEFCORE_Seals * seals, const char * stamp, size_t stamp_len);
 
+/* Whether @p path is a per-language field or sits under one. */
+int gdefcore_ent_localized(const GDEFCORE_Decl * decls, size_t ndecls,
+    const char * path, size_t path_len);
+/* Field @p name of @p l with no value: an empty per-language list. Nothing
+ * when the field is there. */
+GDEFCORE_Result gdefcore_ent_lang_empty(const GDEFCORE_Allocator * alloc,
+    GDEFCORE_Lang * l, const char * name, size_t name_len);
+/*
+ * The one composing function: language @p lang of @p doc as it reads, into
+ * @p out, a doc of that one language. The source's items and shared values,
+ * overlaid with the language's translatable values by item id and with its
+ * own lists. The source language reads as it is; a language @p doc lacks
+ * reads the shared values alone.
+ */
+GDEFCORE_Result gdefcore_ent_compose(const GDEFCORE_Allocator * alloc,
+    const GDEFCORE_Decl * decls, size_t ndecls, const GDEFCORE_Doc * doc,
+    const char * lang, size_t lang_len, GDEFCORE_Doc * out);
+
+/*
+ * Whether @p in, staged in a language that is not the source, changes nothing
+ * every language shares: each shared value is the source's as staged (@p s) or
+ * as stored (@p b, may be NULL), each shared item one of theirs. With @p only,
+ * the @p nonly fields written and no groups. ::GDEFCORE_ERR_INVALID with the
+ * field in @p path (the caller's to free), *is_new for a new item.
+ */
+GDEFCORE_Result gdefcore_ent_translation_ok(const GDEFCORE_Allocator * alloc,
+    const GDEFCORE_Decl * decls, size_t ndecls, const GDEFCORE_Lang * in,
+    const GDEFCORE_Value * only, size_t nonly, const GDEFCORE_Lang * s,
+    const GDEFCORE_Lang * b, GDEFCORE_Text * path, int * is_new);
+
 /* The subject the entity's current tree, else its draft, records for sealed
  * text @p text of personal field @p field in @p lang; *out_found 0 when
  * neither holds it. */
@@ -464,11 +499,11 @@ int gdefcore_ent_upcasts(GDEFCORE_Catalog * cat, const char * type,
 GDEFCORE_Result gdefcore_ent_upcast(GDEFCORE_Catalog * cat, const char * type,
     size_t type_len, const GDEFSTOR_Type * decl, const char * stamp,
     size_t stamp_len, GDEFSTOR_Tree * tree);
-/* The stamp of language @p lang's tree as of @p revision (0: now): that of
- * the newest revision up to it that changed the language. */
-GDEFCORE_Result gdefcore_ent_lang_stamp(const GDEFSTOR_History * h,
-    const char * lang, size_t lang_len, uint64_t revision,
-    char out[GDEFSTOR_SCHEMA_MAX_BYTES + 1], size_t * out_len);
+/* The stamp of a tree as of @p revision (0: now): that of the newest
+ * revision up to it. */
+GDEFCORE_Result gdefcore_ent_tree_stamp(const GDEFSTOR_History * h,
+    uint64_t revision, char out[GDEFSTOR_SCHEMA_MAX_BYTES + 1],
+    size_t * out_len);
 
 /* ---- schedule.c ---------------------------------------------------------- */
 

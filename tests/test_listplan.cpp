@@ -170,6 +170,10 @@ struct Site {
       GDEFCORE_Field f[5] = {Field("title"), Field("group"),
           Field("rank", 0, 0, GDEFSTOR_FIELD_INTEGER),
           Field("embargo", 0, 0, GDEFSTOR_FIELD_INTEGER), Field("tags", 1)};
+      /* title and group are each language's own wording; rank, embargo and
+       * tags are shared. */
+      f[0].translatable = 1;
+      f[1].translatable = 1;
       EXPECT_EQ(GDEFCORE_OK,
           gdefcore_type_define(catalog, kBlog, strlen(kBlog),
               GDEFCORE_TYPE_CONTENT, f, 5));
@@ -506,7 +510,14 @@ World MakeWorld(Site & site, Rng & rng, size_t nblogs) {
     /* Saved and published, saved with a draft over it and unpublished, or a
      * draft that was never saved (in no list, never a revision). */
     int mode = rng.chance(75) ? 0 : (rng.chance(80) ? 2 : 1);
-    std::string id = site.Make(kBlog, creator, v, mode);
+    /* Some are written in French first: their source is not the language most
+     * lists ask for, and they may or may not have an English translation. */
+    const bool french = rng.chance(20);
+    std::string id = site.Make(kBlog, creator, v, mode, french ? "fr" : "en");
+    if (french && mode == 0 && rng.chance(60)) {
+      site.Save(id, creator, {{"title", {"en" + std::to_string(i)}},
+          {"group", {pick()}}}, 0, "en");
+    }
     if (mode == 1) {
       w.drafts.push_back(id);
       continue;

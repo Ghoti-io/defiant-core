@@ -492,6 +492,7 @@ class Erasure : public ::testing::Test {
     fields[0].name_len = strlen(kField);
     fields[0].required = 1;
     fields[0].personal = 1;
+    fields[0].translatable = 1;
     fields[0].subject = kWho;
     fields[0].subject_len = strlen(kWho);
     fields[1].size = sizeof fields[1];

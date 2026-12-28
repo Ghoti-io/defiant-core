@@ -190,6 +190,18 @@ typedef struct GDEFCORE_Field {
   int type;                 ///< A ::GDEFSTOR_FieldType other than GROUP; 0 is text.
   int scale;                ///< DECIMAL: digits after the point, 0 to 18.
   int indexed;              ///< Non-zero asks the store to index it (a hint).
+  /** Non-zero: each language has its own value of it, over one record shared
+   * by all of them (::GDEFSTOR_FIELD_TRANSLATABLE): a scalar field, single or
+   * many, that is not inside a @ref per_language field and that no personal
+   * field names as its subject. An entity's source language is the one its
+   * first revision was written in; its shared values and structure are
+   * changed by saving that language. */
+  int translatable;
+  /** Non-zero: each language has its own list
+   * (::GDEFSTOR_FIELD_PER_LANGUAGE): a @ref many field, scalar or group, that
+   * is not inside another per-language field and is not also
+   * @ref translatable. */
+  int per_language;
   /** GROUP (@ref type ::GDEFSTOR_FIELD_GROUP): its fields, at least one, each
    * one a GDEFCORE_Field of its own, recursively (story S6d). NULL for any
    * other field. */
@@ -1347,6 +1359,8 @@ typedef struct GDEFCORE_FieldInfo {
   int required;                        ///< Non-zero: a value (a group: an item) is required.
   int personal;                        ///< Non-zero: personal (AD-19).
   int indexed;                         ///< Non-zero: asked to be indexed.
+  int translatable;                    ///< Non-zero: a value per language.
+  int per_language;                    ///< Non-zero: a list per language.
   char subject[65];                    ///< PERSONAL: its subject field, or empty.
   size_t subject_len;                  ///< Length of @ref subject.
 } GDEFCORE_FieldInfo;
@@ -1470,6 +1484,22 @@ GDEFCORE_API int gdefcore_tree_locked(const GDEFCORE_Tree * tree, size_t item,
 
 /** @brief How many fields of the tree are marked locked. */
 GDEFCORE_API size_t gdefcore_tree_locked_count(const GDEFCORE_Tree * tree);
+
+/**
+ * @brief Say that item @p item has a list of the per-language field @p field
+ * (@ref GDEFCORE_Field::per_language), which may be empty: a language whose
+ * list is empty differs from one that has none. An item under the field says
+ * so already. Naming one twice is once.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_tree_set_list(GDEFCORE_Tree * tree,
+    size_t item, const char * field, size_t field_len);
+
+/**
+ * @brief Whether item @p item has a list under @p field: one named by
+ * gdefcore_tree_set_list(), or an item there.
+ */
+GDEFCORE_API int gdefcore_tree_has_list(const GDEFCORE_Tree * tree,
+    size_t item, const char * field, size_t field_len);
 
 /**
  * @brief The value of @p field on item @p item, borrowed: @p out_text NULL

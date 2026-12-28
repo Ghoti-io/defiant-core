@@ -222,6 +222,9 @@ class Personal : public ::testing::Test {
   void DefineTypes() {
     GDEFCORE_Field member[3] = {Plain("title"), Secret("name"),
         Secret("email")};
+    member[0].translatable = 1;
+    member[1].translatable = 1;
+    member[2].translatable = 1;
     ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog_, kMember,
         strlen(kMember), GDEFCORE_TYPE_CONTENT | GDEFCORE_TYPE_SUBJECTS, member,
         3));

@@ -9,7 +9,7 @@ content or configuration, and its fields hold one value or many, each of a
 logical type (`GDEFCORE_Field::type`): text (the default), integer, decimal
 (with a scale), float, boolean, date, date-time or reference. A field may ask
 the store to index it (`GDEFCORE_Field::indexed`, a hint that changes no
-answer). Values are kept per language. The built-in types are
+answer). The built-in types are
 `core.entity_type` and `core.changeset`.
 
 Since story S6b an entity is the storage port's (defiant-storage `model.h`):
@@ -41,6 +41,22 @@ at the trust of its caller, and the path in front of it asks `gdefcore_access_ca
 changeset that has a request, which story A8 retires. `gdefcore_entity_values()`
 and `gdefcore_entity_revision_values()` are the unfiltered previews; a principal
 reads through `gdefcore_access_read()` and `gdefcore_access_revision_values()`.
+
+## Languages
+
+An entity is one record in every language. Its **source language** is the one
+its first revision was written in. A field declared
+`GDEFCORE_Field::translatable` has a value in each language over that one
+record; a `many` field or group declared `GDEFCORE_Field::per_language` has a
+list of its own in each language, which may be empty; every other value, and
+the items and their order, are **shared**, and are read the same in every
+language, also in one that holds nothing of the entity. A shared value or a
+shared item is changed by saving the source language: a tree or a flat save of
+another language that changes one, or adds a shared item, is refused with a
+reason naming the field. It may restate a shared value or leave it out.
+Required shared and translatable values are required of the source language
+only; a required field inside a per-language list is required in every
+language's list.
 
 ## The entity record
 
@@ -167,7 +183,7 @@ version the entity has since left is a conflict, whatever the epoch says.
 | `entity/<id>/lang/<lang>/<field>/<index>` | one field value |
 | `entity/<id>/subject/<lang>/<field>/<index>` | the canonical public id of the subject of that value, for a personal field (story S6c; an addition to `/1`) |
 | `type/<machine>/kind` | `content` or `config`, then ` subjects` for a type whose entities are subjects (story S7) |
-| `type/<machine>/field/<name>` | `required one`, `required many`, `optional one`, or `optional many`, then ` personal` for a personal field that takes the entity's own subject or ` personal:<reference>` for one that names a reference (story S7), then the type word when it is not text (`integer`, `decimal <scale>`, `float`, `boolean`, `date`, `datetime`, `reference`), then ` indexed` for the index hint, then the constraints after a `|` |
+| `type/<machine>/field/<name>` | `required one`, `required many`, `optional one`, or `optional many`, then ` personal` for a personal field that takes the entity's own subject or ` personal:<reference>` for one that names a reference (story S7), then the type word when it is not text (`integer`, `decimal <scale>`, `float`, `boolean`, `date`, `datetime`, `reference`), then ` indexed` for the index hint, ` translatable`, ` per-language`, then the constraints after a `|` |
 
 A field may be called `kind`: `type/core.template/field/kind` is that field,
 and not the kind of a type called `core.template/field`. The parser takes

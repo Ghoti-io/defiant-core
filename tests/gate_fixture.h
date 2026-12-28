@@ -210,6 +210,7 @@ struct Site {
     fields[0].name = "title";
     fields[0].name_len = 5;
     fields[0].required = 1;
+    fields[0].translatable = 1;
     fields[1].size = sizeof fields[1];
     fields[1].name = "secret";
     fields[1].name_len = 6;
