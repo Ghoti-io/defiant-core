@@ -353,6 +353,42 @@ GDEFCORE_API GDEFCORE_Result gdefcore_language_method_listed(
     GDEFCORE_Catalog * catalog, const char * name, size_t name_len, int * out);
 
 /**
+ * @brief Writes into @p out the signed form token the switcher's form posts for
+ * a signed-in person, as text with its NUL.
+ *
+ * @return 1, or 0 when there is none to give.
+ */
+typedef int (*GDEFCORE_Language_Token_Fn)(void * user, char * out, size_t cap);
+
+/**
+ * @brief Let the `core.language_switcher` widget draw for a request that
+ * gdefcore_language_negotiate() has been asked about.
+ *
+ * The widget offers a language only when choosing it would show it to this
+ * visitor, which it asks gdefcore_language_choose() with the request's input.
+ * Without this call it draws nothing. Nothing of @p input is copied but the
+ * struct: its strings, its header lookup and @p user must live until the
+ * request is destroyed.
+ *
+ * @param token NULL for a host that has no signed forms; a signed-in person is
+ *   then offered nothing.
+ * @return ::GDEFCORE_OK, or ::GDEFCORE_ERR_INVALID for a request that was not
+ *   negotiated.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_language_switcher_bind(
+    GDEFCORE_Request * request, const GDEFCORE_Language_Input * input,
+    GDEFCORE_Language_Token_Fn token, void * user);
+
+/**
+ * @brief The request headers the switcher's questions consulted while the page
+ * was drawn, for the response's `Vary`.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_language_switcher_vary(
+    const GDEFCORE_Request * request,
+    char names[GDEFCORE_LANGUAGE_VARY_MAX][GDEFCORE_LANGUAGE_VARY_NAME_MAX + 1],
+    size_t * out_count);
+
+/**
  * @brief Which language @p input's request would be shown in.
  *
  * It reads the site's settings and @p input, and changes nothing, so it can be

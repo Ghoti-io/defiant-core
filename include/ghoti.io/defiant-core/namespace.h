@@ -200,6 +200,10 @@
   GHOTIIO_DEFCORE(gdefcore_language_call_account)
 #define gdefcore_language_method_listed \
   GHOTIIO_DEFCORE(gdefcore_language_method_listed)
+#define gdefcore_language_switcher_bind \
+  GHOTIIO_DEFCORE(gdefcore_language_switcher_bind)
+#define gdefcore_language_switcher_vary \
+  GHOTIIO_DEFCORE(gdefcore_language_switcher_vary)
 #define gdefcore_account_login GHOTIIO_DEFCORE(gdefcore_account_login)
 #define gdefcore_account_logout_everywhere                                     \
   GHOTIIO_DEFCORE(gdefcore_account_logout_everywhere)
@@ -933,6 +937,8 @@
 #define gdefcore_lang_method_list GHOTIIO_DEFCORE(gdefcore_lang_method_list)
 #define gdefcore_lang_prefix_list GHOTIIO_DEFCORE(gdefcore_lang_prefix_list)
 #define gdefcore_lang_accept_parse GHOTIIO_DEFCORE(gdefcore_lang_accept_parse)
+#define gdefcore_lang_switch GHOTIIO_DEFCORE(gdefcore_lang_switch)
+#define gdefcore_lang_switch_free GHOTIIO_DEFCORE(gdefcore_lang_switch_free)
 #define gdefcore_lang_prefix_collision \
   GHOTIIO_DEFCORE(gdefcore_lang_prefix_collision)
 #define gdefcore_lang_module_collision \

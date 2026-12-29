@@ -1418,6 +1418,14 @@ typedef struct Links {
   size_t path_len;
   char * query;
   size_t query_len;
+  /* What the switcher asks with (gdefcore_language_switcher_bind()), and what
+   * its questions consulted. */
+  int bound;
+  GDEFCORE_Language_Input input;
+  GDEFCORE_Language_Token_Fn token;
+  void * token_user;
+  char vary[GDEFCORE_LANGUAGE_VARY_MAX][GDEFCORE_LANGUAGE_VARY_NAME_MAX + 1];
+  size_t nvary;
 } Links;
 
 static Links * links_new(const GDEFCORE_Catalog * catalog) {
@@ -2078,4 +2086,238 @@ GDEFCORE_Result gdefcore_lang_links_key(const GDEFCORE_Request * request,
   }
   *out_len = at;
   return GDEFCORE_OK;
+}
+
+/* ---- the switcher ------------------------------------------------------- */
+
+GDEFCORE_Result gdefcore_language_switcher_bind(GDEFCORE_Request * request,
+    const GDEFCORE_Language_Input * input, GDEFCORE_Language_Token_Fn token,
+    void * user) {
+  Links * links;
+  if (request == NULL || input == NULL || input->size != sizeof *input) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  links = (Links *)gdefcore_request_links(request);
+  if (links == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  links->input = *input;
+  links->token = token;
+  links->token_user = user;
+  links->bound = 1;
+  return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_language_switcher_vary(
+    const GDEFCORE_Request * request,
+    char names[GDEFCORE_LANGUAGE_VARY_MAX][GDEFCORE_LANGUAGE_VARY_NAME_MAX + 1],
+    size_t * out_count) {
+  const Links * links;
+  size_t i;
+  if (request == NULL || names == NULL || out_count == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  links = (const Links *)gdefcore_request_links(request);
+  *out_count = links == NULL ? 0 : links->nvary;
+  for (i = 0; i < *out_count; i++) {
+    memcpy(names[i], links->vary[i], sizeof links->vary[i]);
+  }
+  return GDEFCORE_OK;
+}
+
+/* The request's headers, with the language cookie the form would set ahead of
+ * what the visitor sent. */
+typedef struct Trial {
+  const GDEFCORE_Language_Input * input;
+  const char * cookie;
+  char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
+  char * line;
+} Trial;
+
+static int trial_header(void * data, const char * name, size_t name_len,
+    const char ** value, size_t * value_len) {
+  Trial * trial = (Trial *)data;
+  const GDEFCORE_Language_Input * input = trial->input;
+  const char * sent = NULL;
+  size_t sent_len = 0;
+  int have = input->header != NULL &&
+             input->header(input->header_data, name, name_len, &sent,
+                 &sent_len);
+  if (name_len == 6 && ieq(name, name_len, "cookie", 6)) {
+    size_t cap = strlen(trial->cookie) + strlen(trial->tag) + sent_len + 4;
+    int n;
+    gcu_allocator_free(NULL, trial->line);
+    trial->line = (char *)gcu_allocator_malloc(NULL, cap);
+    if (trial->line == NULL) {
+      return 0;
+    }
+    n = snprintf(trial->line, cap, "%s=%s; %.*s", trial->cookie, trial->tag,
+        have ? (int)sent_len : 0, have ? sent : "");
+    if (n < 0) {
+      return 0;
+    }
+    *value = trial->line;
+    *value_len = (size_t)n;
+    return 1;
+  }
+  if (have) {
+    *value = sent;
+    *value_len = sent_len;
+  }
+  return have;
+}
+
+/* Point @p sim at the request a visitor following @p dest would make. */
+static void trial_destination(GDEFCORE_Language_Input * sim, const char * dest,
+    size_t n) {
+  size_t at = 0;
+  size_t end;
+  if (n > 0 && dest[0] != '/') {
+    for (at = 0; at < n && dest[at] != ':'; at++) {
+    }
+    sim->scheme = dest;
+    sim->scheme_len = at;
+    at = at + 3 < n ? at + 3 : n;
+    for (end = at; end < n && dest[end] != '/' && dest[end] != '?'; end++) {
+    }
+    sim->host = dest + at;
+    sim->host_len = end - at;
+    at = end;
+  }
+  for (end = at; end < n && dest[end] != '?'; end++) {
+  }
+  sim->path = end > at ? dest + at : "/";
+  sim->path_len = end > at ? end - at : 1;
+  sim->query = end < n ? dest + end + 1 : "";
+  sim->query_len = end < n ? n - end - 1 : 0;
+}
+
+/* Whether a visitor who took @p item would be shown its language. */
+static GDEFCORE_Result trial_takes(GDEFCORE_Catalog * catalog, Links * links,
+    const char * who, int post, int cookie,
+    const GDEFCORE_Switch_Item * item, int * out) {
+  GDEFCORE_Language_Input sim = links->input;
+  GDEFCORE_Language_Choice choice;
+  Trial trial;
+  GDEFCORE_Result rc;
+  size_t i;
+  *out = 0;
+  memset(&trial, 0, sizeof trial);
+  trial_destination(&sim, item->href, strlen(item->href));
+  sim.principal = who;
+  sim.principal_len = who == NULL ? 0 : strlen(who);
+  if (who != NULL) {
+    sim.account_language = item->tag;
+    sim.account_language_len = strlen(item->tag);
+  }
+  if (post && cookie) {
+    trial.input = &links->input;
+    trial.cookie = cookie_name(&sim);
+    memcpy(trial.tag, item->tag, sizeof trial.tag);
+    sim.header = trial_header;
+    sim.header_data = &trial;
+  }
+  memset(&choice, 0, sizeof choice);
+  choice.size = sizeof choice;
+  rc = gdefcore_language_choose(catalog, &sim, &choice);
+  gcu_allocator_free(NULL, trial.line);
+  if (rc == GDEFCORE_ERR_INVALID) {
+    return GDEFCORE_OK;
+  }
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  for (i = 0; i < choice.nvary; i++) {
+    if (!vary_add(links->vary, &links->nvary, choice.vary[i],
+            strlen(choice.vary[i]))) {
+      return GDEFCORE_ERR_LIMIT;
+    }
+  }
+  *out = strcmp(choice.tag, item->tag) == 0;
+  return GDEFCORE_OK;
+}
+
+void gdefcore_lang_switch_free(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Switch * sw) {
+  size_t i;
+  for (i = 0; i < sw->count; i++) {
+    gdefcore_text_free(catalog, sw->items[i].href);
+  }
+  gcu_allocator_free(catalog->alloc, sw->to);
+  sw->count = 0;
+  sw->to = NULL;
+}
+
+GDEFCORE_Result gdefcore_lang_switch(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, GDEFCORE_Switch * out) {
+  Links * links = (Links *)gdefcore_request_links(request);
+  char who[GDEFCORE_PUBLIC_ID_LEN + 1];
+  const char * principal;
+  size_t who_n = 0;
+  int cookie = 0;
+  size_t at = 0;
+  const char * tag;
+  size_t tag_len;
+  size_t n;
+  GDEFCORE_Result rc;
+  if (links == NULL || !links->bound || links->catalog != catalog) {
+    return GDEFCORE_OK;
+  }
+  principal = gdefcore_request_principal(request, &who_n);
+  out->signed_in = principal != NULL && who_n == GDEFCORE_PUBLIC_ID_LEN;
+  if (out->signed_in) {
+    memcpy(who, principal, who_n);
+    who[who_n] = '\0';
+  }
+  n = links->path_len + links->query_len + 2;
+  out->to = (char *)gcu_allocator_malloc(catalog->alloc, n);
+  if (out->to == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  snprintf(out->to, n, "%s%s%s", links->path, links->query_len > 0 ? "?" : "",
+      links->query);
+  if (!gdefcore_language_path_relative(out->to, strlen(out->to)) ||
+      gdefcore_language_path_excluded(out->to, strlen(out->to))) {
+    return GDEFCORE_OK;
+  }
+  rc = gdefcore_language_method_listed(catalog,
+      GDEFCORE_LANGUAGE_METHOD_COOKIE,
+      sizeof GDEFCORE_LANGUAGE_METHOD_COOKIE - 1, &cookie);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  out->post = out->signed_in || cookie;
+  while (rc == GDEFCORE_OK && out->count < GDEFCORE_LANGUAGE_SWITCH_MAX &&
+         next_word(links->lists.declared, links->lists.declared_len, &at, &tag,
+             &tag_len)) {
+    GDEFCORE_Switch_Item * item = &out->items[out->count];
+    size_t href_len = 0;
+    int takes = 0;
+    if (span_eq(tag, tag_len, links->tag, links->tag_len) ||
+        tag_len >= sizeof item->tag) {
+      continue;
+    }
+    memcpy(item->tag, tag, tag_len);
+    item->tag[tag_len] = '\0';
+    rc = gdefcore_language_link(catalog, request, NULL, out->to,
+        strlen(out->to), tag, tag_len, &item->href, &href_len);
+    if (rc == GDEFCORE_OK) {
+      rc = trial_takes(catalog, links, out->signed_in ? who : NULL, out->post,
+          cookie, item, &takes);
+    }
+    if (rc == GDEFCORE_OK && takes) {
+      out->count += 1;
+    } else {
+      gdefcore_text_free(catalog, item->href);
+      item->href = NULL;
+    }
+  }
+  if (rc == GDEFCORE_OK && out->count > 0 && out->signed_in &&
+      (links->token == NULL ||
+          !links->token(links->token_user, out->token, sizeof out->token))) {
+    /* A choice that could not be saved would not take. */
+    gdefcore_request_mark_uncacheable(request);
+    gdefcore_lang_switch_free(catalog, out);
+  }
+  return rc;
 }

@@ -159,6 +159,17 @@ express the language write it. Templates reach it as `url()` and `url_in()`
 fragment rendered for `/fr/about` is not served to a visitor whose browser
 asked for French at `/about`.
 
+The `core.language_switcher` widget offers a declared language only when
+choosing it would show it to this visitor: it writes the destination (and for a
+form the cookie and the preference the choice would save) and asks
+`gdefcore_language_choose()` about it, so a method above the one that would
+record the choice hides it. A signed-in person, and anyone where `core.cookie`
+is enabled, is given forms that post `language` and `to` to `/language`;
+otherwise links. A signed-in person's forms carry their token and are never
+cached. With nothing to offer it draws nothing. A host lets it draw with
+`gdefcore_language_switcher_bind()` and adds what
+`gdefcore_language_switcher_vary()` reports to the response's `Vary`.
+
 A **resolved** read answers in the first language of a chain that has the
 value. The chain is the declared languages among the tag asked for and its
 truncations (`fr-CA`, then `fr`), then the record's source, where it stops.

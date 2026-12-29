@@ -30,6 +30,7 @@
 #include <ghoti.io/defiant-core/macros.h>
 
 #include "render_internal.h"
+#include "../language/language_internal.h"
 
 #include <ghoti.io/defiant-core/access.h>
 #include <ghoti.io/defiant-core/asset.h>
@@ -136,6 +137,26 @@ static const char kMessagesBody[] =
     "<% use items; %><% for (item : items) { %><div class=\"message "
     "<%= item.kind %>\"><%= item.text %></div><% } %>";
 
+/* The language switcher. A language that is posted is a form, which carries the
+ * token of a signed-in person; another is a link. Nothing at all is printed when
+ * there is nothing to offer. */
+static const char kLanguageBody[] =
+    "<% use items; use account; use url; %>"
+    "<ul class=\"languages\"><% for (item : items) { %><li>"
+    "<% if (item.post) { %>"
+    "<form method=\"post\" action=\"/language\">"
+    "<input type=\"hidden\" name=\"language\" value=\"<%= item.tag %>\">"
+    "<input type=\"hidden\" name=\"to\" value=\"<%= item.to %>\">"
+    "<% if (item.token != \"\") { %>"
+    "<input type=\"hidden\" name=\"token\" value=\"<%= item.token %>\">"
+    "<% } %><button type=\"submit\" lang=\"<%= item.tag %>\">"
+    "<%= item.tag %></button></form>"
+    "<% } else { %><a href=\"<%= url(item.href) %>\" "
+    "hreflang=\"<%= item.tag %>\" lang=\"<%= item.tag %>\">"
+    "<%= item.tag %></a><% } %></li><% } %>"
+    "<% if (account != \"\") { %><li><a href=\"<%= url(account) %>\">"
+    "Account language</a></li><% } %></ul>";
+
 /*
  * The built-in kinds and the contract each template really uses. A page
  * layout calls region() and may call url(); a pane reads title, body or
@@ -167,6 +188,12 @@ static const char * const kCrumbsVars[] = {
     "items list The trail to the page, from the top. Each is a map with name, "
     "label, route, href and current (the page itself)."};
 static const char * const kNavFns[] = {"url 1", "url_in 2"};
+
+static const char * const kLanguageVars[] = {
+    "items list The languages the visitor may choose, each a map with tag, "
+    "href (the page written for it), post (whether it is posted to /language), "
+    "to (the page, without a language) and token (a signed-in person's).",
+    "account text /account/language for a signed-in person, else empty."};
 
 /* The view widget's kind reads one structure: the view's columns and rows. */
 static const char * const kViewListVars[] = {
@@ -2483,6 +2510,162 @@ static GDEFCORE_Result render_view_widget(GDEFCORE_Catalog * catalog,
 }
 
 /* Draw one placement: the widget type by name, with what its source gives. */
+/* The offers of the language switcher as a value: a list of maps. */
+static GDEFCORE_Result describe_switch(const GDEFCORE_Switch * sw,
+    GLTANG_ValueDescription ** out) {
+  GLTANG_ValueDescription * d = NULL;
+  GLTANG_ValueRef list;
+  GLTANG_Result lr;
+  size_t i;
+  *out = NULL;
+  if (gltang_value_description_create(NULL, &d) != GLTANG_OK) {
+    return GDEFCORE_ERR_OOM;
+  }
+  lr = gltang_value_array(d, &list);
+  for (i = 0; lr == GLTANG_OK && i < sw->count; i++) {
+    const GDEFCORE_Switch_Item * item = &sw->items[i];
+    GLTANG_ValueRef map;
+    lr = gltang_value_map(d, &map);
+    if (lr == GLTANG_OK) {
+      lr = nav_text(d, map, "tag", item->tag, strlen(item->tag));
+    }
+    if (lr == GLTANG_OK) {
+      lr = nav_text(d, map, "href", item->href, strlen(item->href));
+    }
+    if (lr == GLTANG_OK) {
+      lr = nav_bool(d, map, "post", sw->post);
+    }
+    if (lr == GLTANG_OK) {
+      lr = nav_text(d, map, "to", sw->to, strlen(sw->to));
+    }
+    if (lr == GLTANG_OK) {
+      lr = nav_text(d, map, "token", sw->token, strlen(sw->token));
+    }
+    if (lr == GLTANG_OK) {
+      lr = gltang_value_array_push(d, list, map);
+    }
+  }
+  if (lr == GLTANG_OK) {
+    lr = gltang_value_set_root(d, list);
+  }
+  if (lr != GLTANG_OK) {
+    gltang_value_description_release(d);
+    return lr == GLTANG_ERR_LIMIT ? GDEFCORE_ERR_LIMIT : GDEFCORE_ERR_OOM;
+  }
+  *out = d;
+  return GDEFCORE_OK;
+}
+
+/* The key of a switcher with no token in it: the request's render key, the
+ * template, the page it is on and what it offers. */
+static GDEFCORE_Result switch_key(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * tmpl, size_t tmpl_len,
+    const GDEFCORE_Switch * sw, char ** out_key, size_t * out_len) {
+  KeyBuf k;
+  char * base = NULL;
+  size_t base_len = 0;
+  size_t i;
+  GDEFCORE_Result rc;
+  memset(&k, 0, sizeof k);
+  rc = gdefcore_access_render_key(catalog, request, NULL, 0, NULL, 0, &base,
+      &base_len);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  keybuf_add(&k, base, base_len);
+  keybuf_add(&k, "widget:language\ntemplate:", 25);
+  gdefcore_text_free(catalog, base);
+  keybuf_add(&k, tmpl, tmpl_len);
+  keybuf_add(&k, "\nto:", 4);
+  keybuf_add(&k, sw->to, strlen(sw->to));
+  /* A reference holds no space or line end, so they part the items. */
+  for (i = 0; i < sw->count; i++) {
+    keybuf_add(&k, "\n", 1);
+    keybuf_add(&k, sw->items[i].tag, strlen(sw->items[i].tag));
+    keybuf_add(&k, sw->post ? " post " : " link ", 6);
+    keybuf_add(&k, sw->items[i].href, strlen(sw->items[i].href));
+  }
+  if (k.oom) {
+    free(k.p);
+    return GDEFCORE_ERR_OOM;
+  }
+  *out_key = k.p;
+  *out_len = k.n;
+  return GDEFCORE_OK;
+}
+
+/*
+ * The language switcher: the languages that choosing would show this visitor,
+ * or nothing. A signed-in person's carries their form token, so it is never
+ * cached and marks the request.
+ */
+static GDEFCORE_Result render_language(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const NavCtx * nav, const char * tmpl,
+    size_t tmpl_len, uint64_t fuel, char ** html, size_t * html_len) {
+  static const char kAccount[] = "/account/language";
+  GDEFCORE_Switch * sw = (GDEFCORE_Switch *)calloc(1, sizeof *sw);
+  GLTANG_ValueDescription * value = NULL;
+  GDEFCORE_FragmentCache * cache = NULL;
+  char * key = NULL;
+  size_t key_len = 0;
+  TangBind bind;
+  GDEFCORE_Result rc;
+  *html = NULL;
+  *html_len = 0;
+  if (sw == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  rc = gdefcore_lang_switch(catalog, request, sw);
+  if (rc != GDEFCORE_OK) {
+    goto done;
+  }
+  if (sw->count == 0) {
+    rc = gdefcore_text_dup(catalog, "", 0, html);
+    goto done;
+  }
+  if (sw->token[0] != '\0') {
+    gdefcore_request_mark_uncacheable(request);
+  } else if (nav != NULL && nav->cache != NULL) {
+    char * hit = NULL;
+    size_t hit_len = 0;
+    int found = 0;
+    cache = nav->cache;
+    rc = switch_key(catalog, request, tmpl, tmpl_len, sw, &key, &key_len);
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_fragment_get(cache, key, key_len, &hit, &hit_len, &found);
+    }
+    if (rc != GDEFCORE_OK) {
+      goto done;
+    }
+    if (found) {
+      rc = gdefcore_text_dup(catalog, hit, hit_len, html);
+      if (rc == GDEFCORE_OK) {
+        *html_len = hit_len;
+      }
+      gdefcore_fragment_free(cache, hit);
+      goto done;
+    }
+  }
+  rc = describe_switch(sw, &value);
+  if (rc == GDEFCORE_OK) {
+    bind.name = "account";
+    bind.text = sw->signed_in ? kAccount : "";
+    bind.len = sw->signed_in ? sizeof kAccount - 1 : 0;
+    rc = render_kind(catalog, request, tmpl, tmpl_len, "core.language", 13,
+        fuel, &bind, 1, "items", value, html, html_len);
+  }
+  if (rc == GDEFCORE_OK && cache != NULL) {
+    (void)gdefcore_fragment_put(cache, request, key, key_len, *html,
+        *html_len);
+  }
+done:
+  gltang_value_description_release(value);
+  gdefcore_lang_switch_free(catalog, sw);
+  free(sw);
+  free(key);
+  return rc;
+}
+
 static GDEFCORE_Result render_widget_at(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const NavCtx * nav, const char * widget,
     size_t widget_len, const char * target, size_t target_len, uint64_t fuel,
@@ -2518,6 +2701,9 @@ static GDEFCORE_Result render_widget_at(GDEFCORE_Catalog * catalog,
         target_len, fuel, html, html_len);
   case 7:
     return render_messages(catalog, request, tmpl, tmpl_len, fuel, html, html_len);
+  case 10:
+    return render_language(catalog, request, nav, tmpl, tmpl_len, fuel, html,
+        html_len);
   case 9:
     return render_view_widget(catalog, request, w.template_name, w.template_len,
         target, target_len, fuel, html, html_len);
@@ -3774,6 +3960,13 @@ static GDEFCORE_Result write_kit(GDEFCORE_Catalog * catalog) {
   }
   if (rc == GDEFCORE_OK) {
     rc = ensure_template(catalog, "viewlist", kViewListBody, "core.viewlist");
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = ensure_kind(catalog, "core.language", "Language switcher",
+        kLanguageVars, 2, kNavFns, 2);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = ensure_template(catalog, "language", kLanguageBody, "core.language");
   }
   if (rc == GDEFCORE_OK) {
     /* The types of the site's own entries and overrides, and the permission to

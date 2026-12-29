@@ -165,6 +165,8 @@ static const Surface kSurface[] = {
     {"gdefcore_account_language_set", "W"},
     {"gdefcore_language_call_account", "P"},
     {"gdefcore_language_method_listed", "RA"},
+    {"gdefcore_language_switcher_bind", "W"},
+    {"gdefcore_language_switcher_vary", "W"},
     {"gdefcore_allocator_default", "P"},
     {"gdefcore_result_string", "P"},
     {"gdefcore_limits_default", "P"},

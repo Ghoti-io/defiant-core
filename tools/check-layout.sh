@@ -18,7 +18,7 @@
 #   template-change-breaks-layout            Layouts.ChangingAPageTemplateCannotLeaveALayoutBroken
 #   layout-with-gone-widget-never-applied    Layouts.AModuleWidgetAndSelectorChangeAPageWithNoKernelChange
 #   disabled-module-widget-still-drawn       Layouts.AModuleWidgetAndSelectorChangeAPageWithNoKernelChange
-#   module-widget-needs-a-kernel-change      Layouts.TheCatalogHasNineTypesAndAModuleAddsMore, Layouts.AModuleWidgetAndSelectorChangeAPageWithNoKernelChange
+#   module-widget-needs-a-kernel-change      Layouts.TheCatalogHasTenTypesAndAModuleAddsMore, Layouts.AModuleWidgetAndSelectorChangeAPageWithNoKernelChange
 #   overlap-resolved-by-registration-order   Layouts.OverlappingContributorsResolveTheSameWayWhateverTheRegistrationOrder
 #   site-rule-not-before-a-module            Layouts.ModulesEnabledInAnyOrderGiveTheSameOffersAndTheSiteBeatsAModule
 #   type-of-a-rule-ignored                   Layouts.TheMoreSpecificRuleWinsAndTheOffersAreInOneOrder
@@ -139,7 +139,7 @@ plant kept-placement-of-gone-widget-refused $LAYOUT testLayout \
 
 # Plant 5: the catalog is the built-in list: a module's type is not in it.
 plant module-widget-needs-a-kernel-change $LAYOUT testLayout \
-  'Layouts.TheCatalogHasNineTypesAndAModuleAddsMore Layouts.AModuleWidgetAndSelectorChangeAPageWithNoKernelChange' \
+  'Layouts.TheCatalogHasTenTypesAndAModuleAddsMore Layouts.AModuleWidgetAndSelectorChangeAPageWithNoKernelChange' \
   '  rc = module_widgets(catalog, projection, &items, &n);
   if (rc != GDEFCORE_OK) {
     return rc == GDEFCORE_ERR_OOM ? rc : GDEFCORE_ERR_INVALID;

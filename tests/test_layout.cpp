@@ -556,13 +556,14 @@ TEST_F(Layouts, TheKitMovesTheFrontAndPostDisplaysOntoLayoutsChosenByRules) {
   EXPECT_EQ(front, Show("", "/", routes)) << "the front page is a rule of its own";
 }
 
-TEST_F(Layouts, TheCatalogHasNineTypesAndAModuleAddsMore) {
-  EXPECT_EQ(9u, gdefcore_layout_widget_count(catalog_));
-  const char * kinds[9][2] = {{"sitename", "core.sitename"}, {"title", "core.title"},
+TEST_F(Layouts, TheCatalogHasTenTypesAndAModuleAddsMore) {
+  EXPECT_EQ(10u, gdefcore_layout_widget_count(catalog_));
+  const char * kinds[10][2] = {{"sitename", "core.sitename"}, {"title", "core.title"},
       {"content", "core.pane"}, {"menu", "core.menu"}, {"tabs", "core.tabs"},
       {"breadcrumbs", "core.breadcrumbs"}, {"messages", "core.messages"},
-      {"recent", "core.pane"}, {"view", "core.viewlist"}};
-  for (size_t i = 0; i < 9; i++) {
+      {"recent", "core.pane"}, {"view", "core.viewlist"},
+      {"core.language_switcher", "core.language"}};
+  for (size_t i = 0; i < 10; i++) {
     GDEFCORE_Layout_Widget w;
     memset(&w, 0, sizeof w);
     w.size = sizeof w;
@@ -578,7 +579,7 @@ TEST_F(Layouts, TheCatalogHasNineTypesAndAModuleAddsMore) {
   GDEFCORE_Layout_Widget past;
   memset(&past, 0, sizeof past);
   past.size = sizeof past;
-  EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_layout_widget_at(catalog_, 9, &past));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_layout_widget_at(catalog_, 10, &past));
   EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_layout_widget_find(catalog_, "news.ticker", 11, &past));
   /* A module adds one, with no change to the kernel; it is the module's while
    * it is enabled. */
@@ -586,15 +587,15 @@ TEST_F(Layouts, TheCatalogHasNineTypesAndAModuleAddsMore) {
   ModDef * news = NewMod("news");
   news->Widget("ticker", "core.pane", TickerFn, &ticker);
   ASSERT_EQ(GDEFCORE_OK, Install(news));
-  EXPECT_EQ(9u, gdefcore_layout_widget_count(catalog_)) << "installed, not enabled";
+  EXPECT_EQ(10u, gdefcore_layout_widget_count(catalog_)) << "installed, not enabled";
   ASSERT_EQ(GDEFCORE_OK, Enable("news", {})) << last_error_;
-  EXPECT_EQ(10u, gdefcore_layout_widget_count(catalog_));
+  EXPECT_EQ(11u, gdefcore_layout_widget_count(catalog_));
   ASSERT_EQ(GDEFCORE_OK, gdefcore_layout_widget_find(catalog_, "news.ticker", 11, &past));
   EXPECT_EQ("news", std::string(past.module, past.module_len));
   EXPECT_EQ(0, past.builtin);
   EXPECT_EQ("news.ticker", std::string(past.template_name, past.template_len));
   ASSERT_EQ(GDEFCORE_OK, Disable("news"));
-  EXPECT_EQ(9u, gdefcore_layout_widget_count(catalog_));
+  EXPECT_EQ(10u, gdefcore_layout_widget_count(catalog_));
   EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_layout_widget_find(catalog_, "news.ticker", 11, &past));
 }
 

@@ -178,4 +178,36 @@ void gdefcore_request_keep_declared(GDEFCORE_Request * request,
 }
 #endif
 
+/* A token in base64url, with its NUL. */
+#define GDEFCORE_LANGUAGE_TOKEN_SIZE 4097
+/* More than a site declares. */
+#define GDEFCORE_LANGUAGE_SWITCH_MAX 64
+
+/* One language the switcher offers. */
+typedef struct GDEFCORE_Switch_Item {
+  char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
+  /* The reference written for it. */
+  char * href;
+} GDEFCORE_Switch_Item;
+
+typedef struct GDEFCORE_Switch {
+  GDEFCORE_Switch_Item items[GDEFCORE_LANGUAGE_SWITCH_MAX];
+  size_t count;
+  /* Whether the items are posted to /language rather than followed. */
+  int post;
+  /* Whether somebody is signed in, and their form token. */
+  int signed_in;
+  char token[GDEFCORE_LANGUAGE_TOKEN_SIZE];
+  /* The page being shown, without its language prefix, and its query. */
+  char * to;
+} GDEFCORE_Switch;
+
+/* What the switcher offers this request's visitor, into a zeroed @p out. A
+ * request that was never bound is offered nothing. Release with
+ * gdefcore_lang_switch_free() whatever it returns. */
+GDEFCORE_Result gdefcore_lang_switch(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, GDEFCORE_Switch * out);
+void gdefcore_lang_switch_free(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Switch * sw);
+
 #endif /* GHOTI_IO_GDEFCORE_SRC_LANGUAGE_LANGUAGE_INTERNAL_H */
