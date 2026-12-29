@@ -455,6 +455,10 @@ TEST_F(Views, ASaveIsRefusedWithTheReasonForEveryWayAViewCanBeWrong) {
          s->condition = "(= field.title $x)";
          s->args = {{"x", GDEFCORE_VIEW_SOURCE_URL, ""}, {"x", GDEFCORE_VIEW_SOURCE_URL, ""}};
        }, "twice"},
+      {"an argument called as the language parameter is", [](Spec * s) {
+         s->condition = "(= field.title $language)";
+         s->args = {{"language", GDEFCORE_VIEW_SOURCE_EXPOSED, ""}};
+       }, "cannot be called language"},
       {"an argument with no source", [](Spec * s) {
          s->condition = "(= field.title $x)";
          s->args = {{"x", 0, ""}};

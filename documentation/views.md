@@ -46,7 +46,8 @@ the same. The value is put into the condition as a quoted constant, with `"`
 and `\` escaped: it cannot become an operator, a field or another clause. A
 value the condition language cannot hold (a control character, over 256 bytes)
 is refused. A `$` inside a quoted constant of the stored condition is that
-constant's own.
+constant's own. No argument may be called `language`: that query parameter
+names the request's language (entities.md).
 
 ## Saving
 

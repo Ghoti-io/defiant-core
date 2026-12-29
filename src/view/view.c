@@ -30,6 +30,7 @@
 #include <ghoti.io/defiant-core/access.h>
 #include <ghoti.io/defiant-core/condition.h>
 #include <ghoti.io/defiant-core/entity.h>
+#include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/request.h>
 #include <ghoti.io/defiant-core/view.h>
 #include <ghoti.io/defiant-storage/value.h>
@@ -630,6 +631,11 @@ GDEFCORE_Result gdefcore_view_validate(GDEFCORE_Catalog * catalog,
     }
     if (!name_ok(a->name, a->name_len)) {
       REFUSE("the argument name %.*s is not lower-case letters, digits, - and _", a->name, a->name_len);
+    }
+    /* The query parameter a request's language is named by. */
+    if (a->name_len == sizeof GDEFCORE_LANGUAGE_QUERY - 1 &&
+        memcmp(a->name, GDEFCORE_LANGUAGE_QUERY, a->name_len) == 0) {
+      REFUSE("an argument cannot be called %.*s", a->name, a->name_len);
     }
     if (a->source < GDEFCORE_VIEW_SOURCE_URL || a->source > GDEFCORE_VIEW_SOURCE_FIXED) {
       REFUSE("the argument %.*s has no source", a->name, a->name_len);
