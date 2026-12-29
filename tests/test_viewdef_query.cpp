@@ -32,6 +32,11 @@
 
 #include "keystore_rig.h"
 
+#include <ghoti.io/defiant-storage-sqlite/defiant-storage-sqlite.h>
+
+#include <filesystem>
+#include <random>
+
 namespace {
 
 using gfx::ModDef;
@@ -116,7 +121,7 @@ class ViewQueries : public vdfx::ViewDefFixture {
  protected:
   void SetUp() override {
     gfx::Defs().clear();
-    ASSERT_EQ(GDEFSMEMORY_OK, gdefsmemory_store_create(NULL, NULL, &store_));
+    OpenStore();
     ASSERT_EQ(GDEFCORE_OK,
         gdefcore_catalog_open(store_, (const uint8_t *)gfx::kTenant, 1, NULL,
             NULL, &catalog_));
@@ -133,6 +138,10 @@ class ViewQueries : public vdfx::ViewDefFixture {
 
   GDEFSTOR_Store * store() {
     return store_;
+  }
+
+  virtual void OpenStore() {
+    ASSERT_EQ(GDEFSMEMORY_OK, gdefsmemory_store_create(NULL, NULL, &store_));
   }
 
   template <typename F> void Write(F f) {
@@ -518,6 +527,90 @@ TEST_F(ViewBlog, AFilterAndATrimOnATagLabel) {
   got = Query(required);
   EXPECT_EQ(0, got.total);
   EXPECT_EQ(Rows{}, got.rows);
+}
+
+/* The same view over the SQLite backend: the rows memory gives, from one data
+ * statement a page, whose text does not depend on the page's size or on how
+ * much the store holds. */
+class ViewBlogSqlite : public ViewBlog {
+ protected:
+  static void OnStatement(void * ctx, const GDEFSSQLITE_StatementStats * s) {
+    if (s->sql_len > 4 && memcmp(s->sql, "WITH", 4) == 0) {
+      static_cast<std::vector<std::string> *>(ctx)->emplace_back(s->sql,
+          s->sql_len);
+    }
+  }
+
+  void OpenStore() override {
+    std::error_code ec;
+    std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+    std::random_device entropy;
+    for (int i = 0; i < 100 && dir_.empty(); i++) {
+      std::filesystem::path p =
+          base / ("gdefcore-viewdef-" + std::to_string(entropy()));
+      if (std::filesystem::create_directory(p, ec) && !ec) {
+        dir_ = p.string();
+      }
+    }
+    ASSERT_FALSE(dir_.empty());
+    GDEFSSQLITE_ModelOptions o;
+    gdefssqlite_model_options_default(&o);
+    o.synchronous = GDEFSSQLITE_SYNC_OFF;
+    o.on_statement = OnStatement;
+    o.on_statement_ctx = &statements_;
+    ASSERT_EQ(GDEFSSQLITE_OK, gdefssqlite_model_store_create(dir_.c_str(), &o,
+        NULL, NULL, &store_));
+  }
+
+  void TearDown() override {
+    ViewBlog::TearDown();
+    std::error_code ec;
+    std::filesystem::remove_all(dir_, ec);
+  }
+
+  std::string dir_;
+  std::vector<std::string> statements_;
+};
+
+TEST_F(ViewBlogSqlite, APageIsOneStatementAndTheRowsMemoryGives) {
+  Blog b = Make(40);
+  int64_t total = 0;
+  auto all = [](const std::vector<std::string> &) { return true; };
+  auto each = [](const std::string &) { return true; };
+  Rows want = Expected(b, all, each, &total);
+  statements_.clear();
+  Ran got = Query(View());
+  ASSERT_EQ(GDEFCORE_OK, got.lowered);
+  ASSERT_EQ(GDEFSTOR_OK, got.rc);
+  EXPECT_EQ(total, got.total);
+  EXPECT_EQ(want, got.rows);
+  ASSERT_EQ(1u, statements_.size());
+  const std::string first = statements_[0];
+  statements_.clear();
+  EXPECT_EQ(want, Query(View(), {}, "", 1).rows);
+  got = Query(View(), {}, "", 9);
+  EXPECT_EQ(total, got.total);
+  EXPECT_EQ(Rows{}, got.rows);
+  ASSERT_EQ(2u, statements_.size());
+  EXPECT_EQ(first, statements_[0]);
+  EXPECT_EQ(first, statements_[1]);
+  /* The filter and the trim. */
+  V v = View();
+  v.args = {{"label", GDEFCORE_VIEW_SOURCE_URL, ""}};
+  v.Filter("(= (path \"tags.label\") $label)", 1);
+  v.lists[0].trim = "(= field.label \"red\")";
+  want = Expected(b,
+      [](const std::vector<std::string> & labels) {
+        return std::find(labels.begin(), labels.end(), "red") != labels.end();
+      },
+      [](const std::string & l) { return l == "red"; }, &total);
+  statements_.clear();
+  got = Query(v, {{"label", "red"}});
+  EXPECT_EQ(total, got.total);
+  EXPECT_EQ(want, got.rows);
+  EXPECT_EQ(1u, statements_.size());
+  budget_ = 3;
+  EXPECT_EQ(GDEFSTOR_ERR_BUDGET, Query(View()).rc);
 }
 
 TEST_F(ViewQueries, AListStopsAtItsCapOrTheCallersOrAHundred) {
