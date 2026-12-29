@@ -107,7 +107,16 @@ struct GDEFCORE_Request {
     void * data;
     GDEFCORE_Request_Release_Fn release;
   } attach[GDEFCORE_REQUEST_ATTACH_MAX];
+  /* What a negotiated request writes its links from (negotiate.c). */
+  void * links;
+  void (*links_release)(void * links);
   const GDEFCORE_Allocator * allocator;
 };
+
+/* Keep @p links on the request in place of any it has; it is released with the
+ * request. */
+void gdefcore_request_keep_links(GDEFCORE_Request * request, void * links,
+    void (*release)(void * links));
+const void * gdefcore_request_links(const GDEFCORE_Request * request);
 
 #endif /* GHOTI_IO_GDEFCORE_SRC_REQUEST_REQUEST_INTERNAL_H */

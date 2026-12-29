@@ -5611,6 +5611,8 @@ GDEFCORE_Result gdefcore_access_render_key(GDEFCORE_Catalog * catalog,
   int time_dependent = 0;
   Eval ev;
   GDEFCORE_Chain chain;
+  char links[GDEFCORE_LANGUAGE_LINKS_KEY_SIZE];
+  size_t links_len = 0;
   GDEFCORE_Result rc;
   memset(&ev, 0, sizeof ev);
   if (catalog == NULL || request == NULL || out_key == NULL) {
@@ -5639,6 +5641,10 @@ GDEFCORE_Result gdefcore_access_render_key(GDEFCORE_Catalog * catalog,
     return rc;
   }
   rc = gdefcore_lang_chain(catalog, request, NULL, 0, &chain);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = gdefcore_lang_links_key(request, links, &links_len);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
@@ -5832,6 +5838,9 @@ GDEFCORE_Result gdefcore_access_render_key(GDEFCORE_Catalog * catalog,
       }
       ADD_KEY(chain.tags[i].tag, chain.tags[i].len);
     }
+    /* What the request's links are written from. */
+    ADD_KEY("\nlinks:", 7);
+    ADD_KEY(links, links_len);
     if (ev.has_ceiling) {
       /* The answer is the intersection with the acting principal's grants. */
       size_t acting_len = 0;

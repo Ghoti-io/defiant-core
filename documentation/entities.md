@@ -151,6 +151,14 @@ Some first path segments are never negotiated and have no prefixed form
 is not site-relative (`gdefcore_language_path_relative()`), before or after its
 prefix is taken off, is not one either.
 
+A method in the URL also writes links. `gdefcore_language_link()` marks a
+reference as the request's own URL was marked, or for another language: it
+takes every method's mark off and lets the first enabled method that can
+express the language write it. Templates reach it as `url()` and `url_in()`
+(render.md). The render key holds what the links are written from, so a
+fragment rendered for `/fr/about` is not served to a visitor whose browser
+asked for French at `/about`.
+
 A **resolved** read answers in the first language of a chain that has the
 value. The chain is the declared languages among the tag asked for and its
 truncations (`fr-CA`, then `fr`), then the record's source, where it stops.

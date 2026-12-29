@@ -937,6 +937,26 @@
 #define GDEFCORE_Language_Choice GHOTIIO_DEFCORE(GDEFCORE_Language_Choice)
 #define GDEFCORE_Language_Call GHOTIIO_DEFCORE(GDEFCORE_Language_Call)
 #define GDEFCORE_Language_Method GHOTIIO_DEFCORE(GDEFCORE_Language_Method)
+#define gdefcore_language_call_scheme \
+  GHOTIIO_DEFCORE(gdefcore_language_call_scheme)
+#define gdefcore_language_call_port GHOTIIO_DEFCORE(gdefcore_language_call_port)
+#define gdefcore_language_reference_path \
+  GHOTIIO_DEFCORE(gdefcore_language_reference_path)
+#define gdefcore_language_reference_add_prefix \
+  GHOTIIO_DEFCORE(gdefcore_language_reference_add_prefix)
+#define gdefcore_language_reference_remove_prefix \
+  GHOTIIO_DEFCORE(gdefcore_language_reference_remove_prefix)
+#define gdefcore_language_reference_set_parameter \
+  GHOTIIO_DEFCORE(gdefcore_language_reference_set_parameter)
+#define gdefcore_language_link GHOTIIO_DEFCORE(gdefcore_language_link)
+#define gdefcore_request_language_path \
+  GHOTIIO_DEFCORE(gdefcore_request_language_path)
+#define gdefcore_request_language_query \
+  GHOTIIO_DEFCORE(gdefcore_request_language_query)
+#define gdefcore_lang_links_key GHOTIIO_DEFCORE(gdefcore_lang_links_key)
+#define gdefcore_request_keep_links GHOTIIO_DEFCORE(gdefcore_request_keep_links)
+#define gdefcore_request_links GHOTIIO_DEFCORE(gdefcore_request_links)
+#define GDEFCORE_Language_Reference GHOTIIO_DEFCORE(GDEFCORE_Language_Reference)
 #define GDEFCORE_Accept_Range GHOTIIO_DEFCORE(GDEFCORE_Accept_Range)
 #define gdefcore_lang_canon GHOTIIO_DEFCORE(gdefcore_lang_canon)
 #define gdefcore_lang_list GHOTIIO_DEFCORE(gdefcore_lang_list)

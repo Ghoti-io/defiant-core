@@ -54,6 +54,26 @@ escaped inside the attribute.
 <a href="<%= url(link) %>">read</a>
 ```
 
+In a request whose language was chosen by a method that puts it in the URL
+(entities.md, "Choosing a web request's language"), `url(x)` also writes that
+language into `x`: `url("/about")` gives `/fr/about` on a page reached as
+`/fr/...`. A reference that is not a path of this site, one under an excluded
+segment such as `/admin`, and one that names a language already are not
+changed. A request that was never negotiated, such as a preview, changes
+nothing.
+
+`url_in(x, tag)` is `url(x)` in the declared language `tag`, for a link to the
+same page in another language:
+
+```
+<a href="<%= url_in("/about", "fr") %>">Français</a>
+```
+
+With no method that can put `tag` in the URL, it gives `x` unchanged.
+
+Links written by hand in a template without `url()`, and links inside content
+text, are not rewritten.
+
 ### Script strings
 
 No built-in template produces inline `<script>` content. A value that

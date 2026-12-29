@@ -1139,7 +1139,7 @@ TEST_F(Templates, BuiltInsAndContracts) {
     EXPECT_GT(v.description_len, 0u);
   }
   EXPECT_EQ("title:1 body:1 summary:1 ", vars);
-  EXPECT_EQ(1u, gdefcore_template_contract_fn_count(c));
+  EXPECT_EQ(2u, gdefcore_template_contract_fn_count(c));
   GDEFCORE_Contract_Fn f;
   ASSERT_EQ(GDEFCORE_OK, gdefcore_template_contract_fn_at(c, 0, &f));
   EXPECT_EQ("url", std::string(f.name, f.name_len));
@@ -1153,7 +1153,8 @@ TEST_F(Templates, BuiltInsAndContracts) {
     ASSERT_EQ(GDEFCORE_OK, gdefcore_template_contract_fn_at(c, i, &f));
     page_fns.insert(std::string(f.name, f.name_len) + "/" + std::to_string(f.arity));
   }
-  EXPECT_EQ((std::set<std::string>{"asset/1", "region/1", "url/1"}), page_fns);
+  EXPECT_EQ((std::set<std::string>{"asset/1", "region/1", "url/1", "url_in/2"}),
+      page_fns);
   gdefcore_template_contract_close(c);
 }
 

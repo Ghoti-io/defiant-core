@@ -103,6 +103,20 @@ int gdefcore_lang_prefix_list(const char * in, size_t len,
     char out[GDEFCORE_LANGUAGE_PREFIXES_SIZE], size_t * out_len, char * why,
     size_t why_cap);
 
+/* The bytes of a link state's render-key text. */
+#define GDEFCORE_LANGUAGE_LINKS_KEY_SIZE                                       \
+  (512 + GDEFCORE_LANGUAGE_METHODS_MAX *                                       \
+             (GDEFCORE_LANGUAGE_METHOD_NAME_MAX + GDEFCORE_LANGUAGE_TAG_SIZE + \
+                 4))
+
+/*
+ * What changes a request's links, as text: the scheme, the configured host and
+ * port, and each method that writes with its tag. Empty for a request never
+ * negotiated.
+ */
+GDEFCORE_Result gdefcore_lang_links_key(const GDEFCORE_Request * request,
+    char out[GDEFCORE_LANGUAGE_LINKS_KEY_SIZE], size_t * out_len);
+
 /* One range of an Accept-Language: it points into the header. */
 typedef struct GDEFCORE_Accept_Range {
   const char * tag; /* a tag, or "*" */

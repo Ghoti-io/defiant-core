@@ -26,6 +26,8 @@
  */
 
 #include "language_internal.h"
+#include "../entity/entity_internal.h"
+#include "../request/request_internal.h"
 
 #include <ghoti.io/defiant-core/module.h>
 #include <ghoti.io/defiant-core/negotiate.h>
@@ -453,6 +455,16 @@ size_t gdefcore_lang_accept_parse(const char * in, size_t len,
 
 /* ---- what a method is handed -------------------------------------------------- */
 
+/* The declaration and the two lists, as one choice or link reads them. */
+typedef struct Lists {
+  char declared[GDEFCORE_LANGUAGE_LIST_SIZE];
+  size_t declared_len;
+  char methods[GDEFCORE_LANGUAGE_METHODS_SIZE];
+  size_t methods_len;
+  char prefixes[GDEFCORE_LANGUAGE_PREFIXES_SIZE];
+  size_t prefixes_len;
+} Lists;
+
 struct GDEFCORE_Language_Call {
   const GDEFCORE_Language_Input * input;
   const char * declared;
@@ -480,6 +492,18 @@ const char * gdefcore_language_call_host(const GDEFCORE_Language_Call * call,
     size_t * out_len) {
   return span_of(call == NULL ? NULL : call->input->host,
       call == NULL ? 0 : call->input->host_len, out_len);
+}
+
+const char * gdefcore_language_call_scheme(
+    const GDEFCORE_Language_Call * call, size_t * out_len) {
+  if (call != NULL && call->input->scheme != NULL) {
+    return span_of(call->input->scheme, call->input->scheme_len, out_len);
+  }
+  return span_of("https", 5, out_len);
+}
+
+uint32_t gdefcore_language_call_port(const GDEFCORE_Language_Call * call) {
+  return call == NULL ? 0 : call->input->site_port;
 }
 
 const char * gdefcore_language_call_path(const GDEFCORE_Language_Call * call,
@@ -878,21 +902,234 @@ static GDEFCORE_Result detect_cookie(GDEFCORE_Language_Call * call,
   return GDEFCORE_OK;
 }
 
-#define METHOD(method_name, method_label, method_description, fn, url)        \
+/* ---- links -------------------------------------------------------------------- */
+
+/* One reference being rewritten: path, then `?query`, then `#fragment`. */
+struct GDEFCORE_Language_Reference {
+  const GDEFCORE_Allocator * alloc;
+  char * s;
+  size_t n;
+  int oom;
+};
+
+/* Where the path ends and where the query does. */
+static void reference_parts(const GDEFCORE_Language_Reference * r,
+    size_t * path_end, size_t * query_end) {
+  size_t i = 0;
+  while (i < r->n && r->s[i] != '?' && r->s[i] != '#') {
+    i += 1;
+  }
+  *path_end = i;
+  if (i < r->n && r->s[i] == '?') {
+    while (i < r->n && r->s[i] != '#') {
+      i += 1;
+    }
+  }
+  *query_end = i;
+}
+
+/* Replace bytes [from, to) with @p len bytes of @p text. */
+static int reference_splice(GDEFCORE_Language_Reference * r, size_t from,
+    size_t to, const char * text, size_t len) {
+  size_t n = r->n - (to - from) + len;
+  char * s = (char *)gcu_allocator_malloc(r->alloc, n + 1);
+  if (s == NULL) {
+    r->oom = 1;
+    return 0;
+  }
+  if (from > 0) {
+    memcpy(s, r->s, from);
+  }
+  if (len > 0) {
+    memcpy(s + from, text, len);
+  }
+  if (r->n > to) {
+    memcpy(s + from + len, r->s + to, r->n - to);
+  }
+  s[n] = '\0';
+  gcu_allocator_free(r->alloc, r->s);
+  r->s = s;
+  r->n = n;
+  return 1;
+}
+
+static int reference_set(GDEFCORE_Language_Reference * r, const char * s,
+    size_t n) {
+  return reference_splice(r, 0, r->n, s, n);
+}
+
+const char * gdefcore_language_reference_path(
+    const GDEFCORE_Language_Reference * reference, size_t * out_len) {
+  size_t path_end;
+  size_t query_end;
+  if (reference == NULL) {
+    return span_of(NULL, 0, out_len);
+  }
+  reference_parts(reference, &path_end, &query_end);
+  return span_of(reference->s, path_end, out_len);
+}
+
+GDEFCORE_Result gdefcore_language_reference_add_prefix(
+    GDEFCORE_Language_Reference * reference, const char * segment,
+    size_t len) {
+  char text[GDEFCORE_LANGUAGE_PREFIX_MAX + 1];
+  if (reference == NULL || segment == NULL || !prefix_text_ok(segment, len)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  text[0] = '/';
+  memcpy(text + 1, segment, len);
+  return reference_splice(reference, 0, 0, text, len + 1) ? GDEFCORE_OK
+                                                          : GDEFCORE_ERR_OOM;
+}
+
+GDEFCORE_Result gdefcore_language_reference_remove_prefix(
+    GDEFCORE_Language_Reference * reference, size_t len) {
+  size_t path_end;
+  size_t query_end;
+  if (reference == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  reference_parts(reference, &path_end, &query_end);
+  if (len == 0 || len > path_end ||
+      (len < path_end && reference->s[len] != '/')) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  return reference_splice(reference, 0, len, "/", len == path_end ? 1 : 0)
+             ? GDEFCORE_OK
+             : GDEFCORE_ERR_OOM;
+}
+
+/* Append @p s percent-encoded: all but the unreserved bytes. */
+static size_t encode(const char * s, size_t n, char * out) {
+  static const char hex[] = "0123456789ABCDEF";
+  size_t i;
+  size_t w = 0;
+  for (i = 0; i < n; i++) {
+    unsigned char c = (unsigned char)s[i];
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' ||
+        c == '~') {
+      out[w++] = (char)c;
+    } else {
+      out[w++] = '%';
+      out[w++] = hex[c >> 4];
+      out[w++] = hex[c & 15];
+    }
+  }
+  return w;
+}
+
+GDEFCORE_Result gdefcore_language_reference_set_parameter(
+    GDEFCORE_Language_Reference * reference, const char * name,
+    size_t name_len, const char * value, size_t value_len) {
+  size_t path_end;
+  size_t query_end;
+  size_t at;
+  size_t w = 0;
+  char * query;
+  int ok;
+  if (reference == NULL || name == NULL || name_len == 0 ||
+      (value == NULL && value_len != 0)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  reference_parts(reference, &path_end, &query_end);
+  query = (char *)gcu_allocator_malloc(reference->alloc,
+      query_end - path_end + 3 * (name_len + value_len) + 4);
+  if (query == NULL) {
+    reference->oom = 1;
+    return GDEFCORE_ERR_OOM;
+  }
+  /* The pairs that are not this parameter, as they were. */
+  for (at = path_end + 1; at < query_end;) {
+    size_t end;
+    size_t eq;
+    char key[64];
+    size_t key_len = 0;
+    for (end = at; end < query_end && reference->s[end] != '&'; end++) {
+    }
+    for (eq = at; eq < end && reference->s[eq] != '='; eq++) {
+    }
+    if (end > at && !(decode(reference->s + at, eq - at, key, sizeof key,
+                          &key_len) &&
+                        span_eq(key, key_len, name, name_len))) {
+      query[w] = w == 0 ? '?' : '&';
+      w += 1;
+      memcpy(query + w, reference->s + at, end - at);
+      w += end - at;
+    }
+    at = end + 1;
+  }
+  if (value != NULL) {
+    query[w] = w == 0 ? '?' : '&';
+    w += 1;
+    w += encode(name, name_len, query + w);
+    query[w++] = '=';
+    w += encode(value, value_len, query + w);
+  }
+  ok = reference_splice(reference, path_end, query_end, query, w);
+  gcu_allocator_free(reference->alloc, query);
+  return ok ? GDEFCORE_OK : GDEFCORE_ERR_OOM;
+}
+
+static int is_prefix(const char * declared, size_t declared_len,
+    const char * pairs, size_t pairs_len, const char * segment, size_t len);
+
+static GDEFCORE_Result link_url_prefix(const GDEFCORE_Language_Call * call,
+    const char * tag, size_t tag_len, GDEFCORE_Language_Reference * reference,
+    void * user) {
+  char prefix[GDEFCORE_LANGUAGE_PREFIX_MAX + 1];
+  size_t prefix_len = 0;
+  (void)user;
+  if (tag_len > 0) {
+    prefix_of(call->prefixes, call->prefixes_len, tag, tag_len, prefix,
+        &prefix_len);
+    return gdefcore_language_reference_add_prefix(reference, prefix,
+        prefix_len);
+  }
+  {
+    const char * path;
+    size_t n = 0;
+    size_t end;
+    path = gdefcore_language_reference_path(reference, &n);
+    if (n < 2) {
+      return GDEFCORE_OK;
+    }
+    for (end = 1; end < n && path[end] != '/'; end++) {
+    }
+    if (!is_prefix(call->declared, call->declared_len, call->prefixes,
+            call->prefixes_len, path + 1, end - 1)) {
+      return GDEFCORE_OK;
+    }
+    return gdefcore_language_reference_remove_prefix(reference, end);
+  }
+}
+
+static GDEFCORE_Result link_query(const GDEFCORE_Language_Call * call,
+    const char * tag, size_t tag_len, GDEFCORE_Language_Reference * reference,
+    void * user) {
+  (void)call;
+  (void)user;
+  return gdefcore_language_reference_set_parameter(reference,
+      GDEFCORE_LANGUAGE_QUERY, sizeof GDEFCORE_LANGUAGE_QUERY - 1,
+      tag_len > 0 ? tag : NULL, tag_len);
+}
+
+#define METHOD(method_name, method_label, method_description, detect, link)   \
   {sizeof(GDEFCORE_Language_Method), method_name, sizeof method_name - 1,     \
-      method_label, method_description, fn, url, NULL}
+      method_label, method_description, detect, link, NULL}
 
 static const GDEFCORE_Language_Method kBuiltins[] = {
     METHOD(GDEFCORE_LANGUAGE_METHOD_URL_PREFIX, "URL path prefix",
-        "The first part of the path, as in /fr/about.", detect_url_prefix, 1),
+        "The first part of the path, as in /fr/about.", detect_url_prefix,
+        link_url_prefix),
     METHOD(GDEFCORE_LANGUAGE_METHOD_BROWSER, "Browser setting",
-        "The languages the visitor's browser asks for.", detect_browser, 0),
+        "The languages the visitor's browser asks for.", detect_browser, NULL),
     METHOD(GDEFCORE_LANGUAGE_METHOD_QUERY, "Query parameter",
         "The language parameter of the URL, as in ?language=fr.",
-        detect_query, 1),
+        detect_query, link_query),
     METHOD(GDEFCORE_LANGUAGE_METHOD_COOKIE, "Cookie",
         "The language the visitor chose before, kept in a cookie.",
-        detect_cookie, 0),
+        detect_cookie, NULL),
 };
 
 static const GDEFCORE_Language_Method * find_builtin(const char * name,
@@ -980,22 +1217,34 @@ static size_t word_count(const char * s, size_t n) {
   return count;
 }
 
-/* Fill @p choice. @p request, which may be NULL, only remembers the declared
- * list it reads. */
+static GDEFCORE_Result load_all(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, Lists * lists) {
+  GDEFCORE_Result rc = gdefcore_lang_declared(catalog, request,
+      lists->declared, &lists->declared_len);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  return load_lists(catalog, lists->methods, &lists->methods_len,
+      lists->prefixes, &lists->prefixes_len);
+}
+
+/*
+ * Fill @p choice and @p lists. @p request, which may be NULL, only remembers
+ * the declared list it reads. @p writers receives the methods in the URL that
+ * named a declared language.
+ */
 static GDEFCORE_Result choose(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const GDEFCORE_Language_Input * input,
-    GDEFCORE_Language_Choice * choice) {
-  char declared[GDEFCORE_LANGUAGE_LIST_SIZE];
-  size_t declared_len = 0;
-  char methods[GDEFCORE_LANGUAGE_METHODS_SIZE];
-  size_t methods_len = 0;
-  char prefixes[GDEFCORE_LANGUAGE_PREFIXES_SIZE];
-  size_t prefixes_len = 0;
+    GDEFCORE_Language_Choice * choice, Lists * lists,
+    const GDEFCORE_Language_Method * writers[GDEFCORE_LANGUAGE_METHODS_MAX],
+    size_t * nwriters) {
   size_t at = 0;
   const char * name;
   size_t name_len;
   size_t first;
+  size_t methods_len;
   GDEFCORE_Result rc;
+  *nwriters = 0;
   memset(choice, 0, sizeof *choice);
   choice->size = sizeof *choice;
   choice->path = "/";
@@ -1005,17 +1254,15 @@ static GDEFCORE_Result choose(GDEFCORE_Catalog * catalog,
   }
   choice->path = input->path;
   choice->path_len = input->path_len;
-  rc = gdefcore_lang_declared(catalog, request, declared, &declared_len);
+  rc = load_all(catalog, request, lists);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  if (!gdefcore_language_path_excluded(input->path, input->path_len)) {
-    rc = load_lists(catalog, methods, &methods_len, prefixes, &prefixes_len);
-    if (rc != GDEFCORE_OK) {
-      return rc;
-    }
-  }
-  while (next_word(methods, methods_len, &at, &name, &name_len)) {
+  /* No method is asked about an excluded path. */
+  methods_len = gdefcore_language_path_excluded(input->path, input->path_len)
+                    ? 0
+                    : lists->methods_len;
+  while (next_word(lists->methods, methods_len, &at, &name, &name_len)) {
     const GDEFCORE_Language_Method * m = find_builtin(name, name_len);
     GDEFCORE_Language_Call call;
     char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
@@ -1023,16 +1270,16 @@ static GDEFCORE_Result choose(GDEFCORE_Catalog * catalog,
     size_t i;
     /* A name nothing answers to is skipped. A method that is not in the URL
      * has nothing to say once there is a winner. */
-    if (m == NULL || (!m->in_url && choice->method_len > 0)) {
+    if (m == NULL || (m->link == NULL && choice->method_len > 0)) {
       continue;
     }
     memset(&call, 0, sizeof call);
     call.input = input;
-    call.declared = declared;
-    call.declared_len = declared_len;
-    call.prefixes = prefixes;
-    call.prefixes_len = prefixes_len;
-    call.in_url = m->in_url;
+    call.declared = lists->declared;
+    call.declared_len = lists->declared_len;
+    call.prefixes = lists->prefixes;
+    call.prefixes_len = lists->prefixes_len;
+    call.in_url = m->link != NULL;
     rc = m->detect(&call, m->user);
     if (rc == GDEFCORE_ERR_OOM) {
       return rc;
@@ -1048,9 +1295,13 @@ static GDEFCORE_Result choose(GDEFCORE_Catalog * catalog,
         choice->uncacheable = 1;
       }
     }
-    if (call.tag_len == 0 || !match_in(declared, declared_len, call.tag,
-                                 call.tag_len, tag, &tag_len)) {
+    if (call.tag_len == 0 ||
+        !match_in(lists->declared, lists->declared_len, call.tag, call.tag_len,
+            tag, &tag_len)) {
       continue;
+    }
+    if (m->link != NULL) {
+      writers[(*nwriters)++] = m;
     }
     if (choice->prefix_len == 0) {
       choice->prefix_len = call.prefix_len;
@@ -1064,14 +1315,16 @@ static GDEFCORE_Result choose(GDEFCORE_Catalog * catalog,
     }
   }
   /* A site with one language answers every request alike. */
-  if (word_count(declared, declared_len) < 2) {
+  if (word_count(lists->declared, lists->declared_len) < 2) {
     memset(choice->vary, 0, sizeof choice->vary);
     choice->nvary = 0;
   }
   if (choice->method_len == 0) {
-    for (first = 0; first < declared_len && declared[first] != ' '; first++) {
+    for (first = 0;
+         first < lists->declared_len && lists->declared[first] != ' ';
+         first++) {
     }
-    memcpy(choice->tag, declared, first);
+    memcpy(choice->tag, lists->declared, first);
     choice->tag[first] = '\0';
     choice->tag_len = first;
   }
@@ -1091,13 +1344,93 @@ static GDEFCORE_Result choose(GDEFCORE_Catalog * catalog,
   return GDEFCORE_OK;
 }
 
+/* What a negotiated request's links are written from. */
+typedef struct Links {
+  const GDEFCORE_Allocator * alloc;
+  const GDEFCORE_Catalog * catalog;
+  Lists lists;
+  char scheme[8];
+  char host[256];
+  uint32_t port;
+  /* The declared tag chosen, and the methods in the URL that write it. */
+  char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
+  size_t tag_len;
+  const GDEFCORE_Language_Method * writers[GDEFCORE_LANGUAGE_METHODS_MAX];
+  size_t nwriters;
+  /* The request's path, without its prefix, and its query. */
+  char * path;
+  size_t path_len;
+  char * query;
+  size_t query_len;
+} Links;
+
+static Links * links_new(const GDEFCORE_Catalog * catalog) {
+  Links * links =
+      (Links *)gcu_allocator_calloc(catalog->alloc, 1, sizeof *links);
+  if (links != NULL) {
+    links->alloc = catalog->alloc;
+    links->catalog = catalog;
+  }
+  return links;
+}
+
+static void links_free(void * data) {
+  Links * links = (Links *)data;
+  if (links != NULL) {
+    gcu_allocator_free(links->alloc, links->path);
+    gcu_allocator_free(links->alloc, links->query);
+    gcu_allocator_free(links->alloc, links);
+  }
+}
+
+static char * dup_bytes(const GDEFCORE_Allocator * alloc, const char * s,
+    size_t n) {
+  char * out;
+  if (s == NULL) {
+    n = 0;
+  }
+  out = (char *)gcu_allocator_malloc(alloc, n + 1);
+  if (out != NULL) {
+    if (n > 0) {
+      memcpy(out, s, n);
+    }
+    out[n] = '\0';
+  }
+  return out;
+}
+
+/* The scheme, host and port of @p input. ERR_LIMIT for one too long to be
+ * configured. */
+static GDEFCORE_Result links_origin(Links * links,
+    const GDEFCORE_Language_Input * input) {
+  const char * scheme = input->scheme != NULL ? input->scheme : "https";
+  size_t scheme_len = input->scheme != NULL ? input->scheme_len : 5;
+  if (scheme_len >= sizeof links->scheme ||
+      input->site_host_len >= sizeof links->host) {
+    return GDEFCORE_ERR_LIMIT;
+  }
+  memcpy(links->scheme, scheme, scheme_len);
+  links->scheme[scheme_len] = '\0';
+  if (input->site_host != NULL && input->site_host_len > 0) {
+    memcpy(links->host, input->site_host, input->site_host_len);
+    links->host[input->site_host_len] = '\0';
+  } else {
+    links->host[0] = '\0';
+  }
+  links->port = input->site_port;
+  return GDEFCORE_OK;
+}
+
 GDEFCORE_Result gdefcore_language_choose(GDEFCORE_Catalog * catalog,
     const GDEFCORE_Language_Input * input, GDEFCORE_Language_Choice * choice) {
+  Lists lists;
+  const GDEFCORE_Language_Method * writers[GDEFCORE_LANGUAGE_METHODS_MAX];
+  size_t nwriters = 0;
   if (catalog == NULL || input == NULL || input->size != sizeof *input ||
       choice == NULL || choice->size != sizeof *choice) {
     return GDEFCORE_ERR_INVALID;
   }
-  return choose(catalog, NULL, input, choice);
+  return choose(catalog, NULL, input, choice, &lists, writers, &nwriters);
 }
 
 GDEFCORE_Result gdefcore_language_negotiate(GDEFCORE_Catalog * catalog,
@@ -1105,6 +1438,7 @@ GDEFCORE_Result gdefcore_language_negotiate(GDEFCORE_Catalog * catalog,
     GDEFCORE_Language_Choice * choice) {
   GDEFCORE_Language_Input in;
   GDEFCORE_Language_Choice own;
+  Links * links;
   GDEFCORE_Result rc;
   if (catalog == NULL || request == NULL || input == NULL ||
       input->size != sizeof *input ||
@@ -1117,17 +1451,55 @@ GDEFCORE_Result gdefcore_language_negotiate(GDEFCORE_Catalog * catalog,
   }
   memset(&own, 0, sizeof own);
   own.size = sizeof own;
-  rc = choose(catalog, request, &in, &own);
+  links = links_new(catalog);
+  if (links == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  rc = choose(catalog, request, &in, &own, &links->lists, links->writers,
+      &links->nwriters);
+  if (rc == GDEFCORE_OK) {
+    rc = links_origin(links, &in);
+  }
+  if (rc == GDEFCORE_OK) {
+    memcpy(links->tag, own.tag, own.tag_len + 1);
+    links->tag_len = own.tag_len;
+    links->path = dup_bytes(links->alloc, own.path, own.path_len);
+    links->path_len = own.path_len;
+    links->query = dup_bytes(links->alloc, in.query, in.query_len);
+    links->query_len = in.query == NULL ? 0 : in.query_len;
+    if (links->path == NULL || links->query == NULL) {
+      rc = GDEFCORE_ERR_OOM;
+    }
+  }
   if (rc == GDEFCORE_OK && own.method_len > 0) {
     rc = gdefcore_request_set_language(request, own.tag, own.tag_len);
   }
   if (rc == GDEFCORE_OK && own.uncacheable) {
     gdefcore_request_mark_uncacheable(request);
   }
+  if (rc == GDEFCORE_OK) {
+    gdefcore_request_keep_links(request, links, links_free);
+  } else {
+    links_free(links);
+  }
   if (choice != NULL) {
     *choice = own;
   }
   return rc;
+}
+
+const char * gdefcore_request_language_path(const GDEFCORE_Request * request,
+    size_t * out_len) {
+  const Links * links = (const Links *)gdefcore_request_links(request);
+  return span_of(links == NULL ? NULL : links->path,
+      links == NULL ? 0 : links->path_len, out_len);
+}
+
+const char * gdefcore_request_language_query(const GDEFCORE_Request * request,
+    size_t * out_len) {
+  const Links * links = (const Links *)gdefcore_request_links(request);
+  return span_of(links == NULL ? NULL : links->query,
+      links == NULL ? 0 : links->query_len, out_len);
 }
 
 /* ---- what a prefix may not collide with --------------------------------------- */
@@ -1363,4 +1735,269 @@ GDEFCORE_Result gdefcore_lang_alias_collision(GDEFCORE_Catalog * catalog,
         "A path cannot begin with \"%s\": it is a language's prefix.", safe);
   }
   return rc;
+}
+
+/* ---- writing a link ----------------------------------------------------------- */
+
+/* A call that reads @p reference as a request's path and query. */
+static void call_for(const Links * links, const GDEFCORE_Language_Method * m,
+    const GDEFCORE_Language_Input * input, GDEFCORE_Language_Call * call) {
+  memset(call, 0, sizeof *call);
+  call->input = input;
+  call->declared = links->lists.declared;
+  call->declared_len = links->lists.declared_len;
+  call->prefixes = links->lists.prefixes;
+  call->prefixes_len = links->lists.prefixes_len;
+  call->in_url = m->link != NULL;
+}
+
+static void input_for(const Links * links,
+    const GDEFCORE_Language_Reference * reference,
+    GDEFCORE_Language_Input * input) {
+  size_t path_end;
+  size_t query_end;
+  reference_parts(reference, &path_end, &query_end);
+  memset(input, 0, sizeof *input);
+  input->size = sizeof *input;
+  input->scheme = links->scheme;
+  input->scheme_len = strlen(links->scheme);
+  input->host = links->host;
+  input->host_len = strlen(links->host);
+  input->site_host = input->host;
+  input->site_host_len = input->host_len;
+  input->site_port = links->port;
+  input->path = reference->s;
+  input->path_len = path_end;
+  if (query_end > path_end) {
+    input->query = reference->s + path_end + 1;
+    input->query_len = query_end - path_end - 1;
+  }
+}
+
+/* The declared language the method @p m reads from @p reference, if any. */
+static GDEFCORE_Result reads(const Links * links,
+    const GDEFCORE_Language_Method * m,
+    const GDEFCORE_Language_Reference * reference,
+    char tag[GDEFCORE_LANGUAGE_TAG_SIZE], size_t * tag_len) {
+  GDEFCORE_Language_Input input;
+  GDEFCORE_Language_Call call;
+  GDEFCORE_Result rc;
+  *tag_len = 0;
+  input_for(links, reference, &input);
+  call_for(links, m, &input, &call);
+  rc = m->detect(&call, m->user);
+  if (rc != GDEFCORE_OK) {
+    return rc == GDEFCORE_ERR_OOM ? rc : GDEFCORE_OK;
+  }
+  if (call.tag_len > 0 && !match_in(links->lists.declared,
+                              links->lists.declared_len, call.tag,
+                              call.tag_len, tag, tag_len)) {
+    *tag_len = 0;
+  }
+  return GDEFCORE_OK;
+}
+
+/* Have @p m mark the reference with @p tag, or with an empty one take its mark
+ * off. */
+static GDEFCORE_Result write_mark(const Links * links,
+    const GDEFCORE_Language_Method * m, const char * tag, size_t tag_len,
+    GDEFCORE_Language_Reference * reference) {
+  GDEFCORE_Language_Input input;
+  GDEFCORE_Language_Call call;
+  GDEFCORE_Result rc;
+  input_for(links, reference, &input);
+  /* The method edits the reference; the call shows it only the site. */
+  input.path = NULL;
+  input.path_len = 0;
+  input.query = NULL;
+  input.query_len = 0;
+  call_for(links, m, &input, &call);
+  rc = m->link(&call, tag, tag_len, reference, m->user);
+  return reference->oom ? GDEFCORE_ERR_OOM : rc;
+}
+
+/* The enabled methods that are in the URL, in order. */
+static size_t url_methods(const Links * links,
+    const GDEFCORE_Language_Method * out[GDEFCORE_LANGUAGE_METHODS_MAX]) {
+  size_t at = 0;
+  size_t n = 0;
+  const char * name;
+  size_t name_len;
+  while (next_word(links->lists.methods, links->lists.methods_len, &at, &name,
+      &name_len)) {
+    const GDEFCORE_Language_Method * m = find_builtin(name, name_len);
+    if (m != NULL && m->link != NULL) {
+      out[n++] = m;
+    }
+  }
+  return n;
+}
+
+/*
+ * Rewrite @p r: with no @p tag, mark it as the request's links are marked,
+ * unless it names a language itself; with a tag, so that it is read as that
+ * language. ERR_INVALID when it is to be left as it was.
+ */
+static GDEFCORE_Result rewrite(const Links * links, const char * tag,
+    size_t tag_len, GDEFCORE_Language_Reference * r) {
+  const GDEFCORE_Language_Method * url[GDEFCORE_LANGUAGE_METHODS_MAX];
+  char wanted[GDEFCORE_LANGUAGE_TAG_SIZE];
+  size_t wanted_len = 0;
+  char got[GDEFCORE_LANGUAGE_TAG_SIZE];
+  size_t got_len = 0;
+  size_t n = url_methods(links, url);
+  size_t i;
+  size_t writer;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  if (tag == NULL) {
+    for (i = 0; i < n; i++) {
+      rc = reads(links, url[i], r, got, &got_len);
+      if (rc != GDEFCORE_OK || got_len > 0) {
+        return rc != GDEFCORE_OK ? rc : GDEFCORE_ERR_INVALID;
+      }
+    }
+    for (i = 0; rc == GDEFCORE_OK && i < links->nwriters; i++) {
+      rc = write_mark(links, links->writers[i], links->tag, links->tag_len, r);
+    }
+    return rc;
+  }
+  if (!match_in(links->lists.declared, links->lists.declared_len, tag, tag_len,
+          wanted, &wanted_len)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < n; i++) {
+    rc = write_mark(links, url[i], "", 0, r);
+  }
+  if (rc != GDEFCORE_OK || n == 0) {
+    return rc;
+  }
+  /* What the marks covered may be no page of the site's. */
+  if (!gdefcore_language_path_relative(r->s, r->n) ||
+      gdefcore_language_path_excluded(r->s, r->n)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  /* The first that can express the tag writes it. */
+  for (writer = 0; writer < n; writer++) {
+    rc = write_mark(links, url[writer], wanted, wanted_len, r);
+    if (rc != GDEFCORE_ERR_INVALID) {
+      break;
+    }
+  }
+  if (writer == n) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  /* A method above it that reads another language from the result writes
+   * too. */
+  for (i = 0; rc == GDEFCORE_OK && i < writer; i++) {
+    rc = reads(links, url[i], r, got, &got_len);
+    if (rc == GDEFCORE_OK && got_len > 0 &&
+        !span_eq(got, got_len, wanted, wanted_len)) {
+      rc = write_mark(links, url[i], wanted, wanted_len, r);
+    }
+  }
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_language_link(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const GDEFCORE_Language_Input * input,
+    const char * reference, size_t reference_len, const char * tag,
+    size_t tag_len, char ** out, size_t * out_len) {
+  const Links * kept;
+  Links * own = NULL;
+  GDEFCORE_Language_Reference r;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  if (out == NULL || out_len == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  *out = NULL;
+  *out_len = 0;
+  if (catalog == NULL || request == NULL ||
+      (reference == NULL && reference_len != 0) ||
+      (tag == NULL && tag_len != 0) ||
+      (input != NULL && input->size != sizeof *input)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  if (reference == NULL) {
+    reference = "";
+  }
+  kept = (const Links *)gdefcore_request_links(request);
+  if (kept != NULL && kept->catalog != catalog) {
+    kept = NULL;
+  }
+  if (kept == NULL && tag != NULL) {
+    if (input == NULL) {
+      return GDEFCORE_ERR_INVALID;
+    }
+    own = links_new(catalog);
+    if (own == NULL) {
+      return GDEFCORE_ERR_OOM;
+    }
+    rc = links_origin(own, input);
+    if (rc == GDEFCORE_OK) {
+      rc = load_all(catalog, request, &own->lists);
+    }
+    kept = own;
+  }
+  memset(&r, 0, sizeof r);
+  r.alloc = catalog->alloc;
+  if (rc == GDEFCORE_OK && kept != NULL &&
+      gdefcore_language_path_relative(reference, reference_len) &&
+      !gdefcore_language_path_excluded(reference, reference_len)) {
+    if (!reference_set(&r, reference, reference_len)) {
+      rc = GDEFCORE_ERR_OOM;
+    } else {
+      rc = rewrite(kept, tag, tag_len, &r);
+      if (rc == GDEFCORE_ERR_INVALID) {
+        rc = GDEFCORE_OK;
+        gcu_allocator_free(r.alloc, r.s);
+        r.s = NULL;
+      } else if (rc == GDEFCORE_OK &&
+                 (!gdefcore_language_path_relative(r.s, r.n) ||
+                     gdefcore_language_path_excluded(r.s, r.n))) {
+        gcu_allocator_free(r.alloc, r.s);
+        r.s = NULL;
+      }
+    }
+  }
+  if (rc == GDEFCORE_OK) {
+    const char * text = r.s != NULL ? r.s : reference;
+    size_t n = r.s != NULL ? r.n : reference_len;
+    rc = gdefcore_text_dup(catalog, text, n, out);
+    if (rc == GDEFCORE_OK) {
+      *out_len = n;
+    }
+  }
+  gcu_allocator_free(r.alloc, r.s);
+  links_free(own);
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_lang_links_key(const GDEFCORE_Request * request,
+    char out[GDEFCORE_LANGUAGE_LINKS_KEY_SIZE], size_t * out_len) {
+  const Links * links = (const Links *)gdefcore_request_links(request);
+  size_t at = 0;
+  size_t i;
+  int k;
+  out[0] = '\0';
+  *out_len = 0;
+  if (links == NULL) {
+    return GDEFCORE_OK;
+  }
+  k = snprintf(out, GDEFCORE_LANGUAGE_LINKS_KEY_SIZE, "%s;%s;%u", links->scheme,
+      links->host, (unsigned)links->port);
+  if (k < 0 || (size_t)k >= GDEFCORE_LANGUAGE_LINKS_KEY_SIZE) {
+    return GDEFCORE_ERR_LIMIT;
+  }
+  at = (size_t)k;
+  for (i = 0; i < links->nwriters; i++) {
+    k = snprintf(out + at, GDEFCORE_LANGUAGE_LINKS_KEY_SIZE - at,
+        ";%.*s=%s", (int)links->writers[i]->name_len, links->writers[i]->name,
+        links->tag);
+    if (k < 0 || (size_t)k >= GDEFCORE_LANGUAGE_LINKS_KEY_SIZE - at) {
+      return GDEFCORE_ERR_LIMIT;
+    }
+    at += (size_t)k;
+  }
+  *out_len = at;
+  return GDEFCORE_OK;
 }

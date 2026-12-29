@@ -39,6 +39,7 @@
 #include <ghoti.io/defiant-core/menu.h>
 #include <ghoti.io/defiant-core/message.h>
 #include <ghoti.io/defiant-core/module.h>
+#include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/request.h>
 #include <ghoti.io/defiant-core/settings.h>
 #include <ghoti.io/defiant-core/template.h>
@@ -143,7 +144,8 @@ static const char kMessagesBody[] =
  * renderer has.
  */
 static const char * const kPageVars[] = {NULL};
-static const char * const kPageFns[] = {"region 1", "url 1", "asset 1"};
+static const char * const kPageFns[] = {
+    "region 1", "url 1", "url_in 2", "asset 1"};
 static const char * const kPaneVars[] = {
     "title text The title of the post being shown.",
     "body text The body of the post being shown. It is text: printing it "
@@ -151,7 +153,7 @@ static const char * const kPaneVars[] = {
     "summary text The summary of a post in a list: its summary field, else the "
     "text before the break marker, else its first 600 characters. The "
     "recent-posts view binds it."};
-static const char * const kPaneFns[] = {"url 1"};
+static const char * const kPaneFns[] = {"url 1", "url_in 2"};
 
 /* A widget's kind reads the list of what it shows, and url(). */
 static const char * const kMenuVars[] = {
@@ -164,7 +166,7 @@ static const char * const kTabsVars[] = {
 static const char * const kCrumbsVars[] = {
     "items list The trail to the page, from the top. Each is a map with name, "
     "label, route, href and current (the page itself)."};
-static const char * const kNavFns[] = {"url 1"};
+static const char * const kNavFns[] = {"url 1", "url_in 2"};
 
 /* The view widget's kind reads one structure: the view's columns and rows. */
 static const char * const kViewListVars[] = {
@@ -624,28 +626,6 @@ static int url_allowed(const char * s, size_t n) {
 }
 
 /*
- * url(x): x when it is safe in an href, else "#". The answer carries the
- * HTML_ATTRIBUTE tag, so it is escaped in an attribute whatever it holds.
- */
-static bool native_url(GLTANG_NativeCall * call, void * user) {
-  size_t n = 0;
-  const char * text;
-  (void)user;
-  text = gltang_call_count(call) == 1 &&
-          gltang_call_kind(call, 0) == GLTANG_KIND_STRING
-      ? gltang_call_text(call, 0, &n)
-      : NULL;
-  if (text == NULL || !url_allowed(text, n)) {
-    gltang_call_return_string(call, "#", 1,
-        GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE);
-    return true;
-  }
-  gltang_call_return_string(call, text, n,
-      GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE);
-  return true;
-}
-
-/*
  * asset("owner/name"): the address of a file a module ships, with the hash of
  * its bytes in the query, or nothing when the tenant has no such file. The
  * user pointer is the catalog; the answer is an attribute-safe string, so a
@@ -737,6 +717,7 @@ static void region_clear(RegionSet * set) {
   set->n = 0;
 }
 
+/* One run of a template. */
 typedef struct {
   GDEFCORE_Catalog * catalog;
   GDEFCORE_Request * request;
@@ -757,6 +738,79 @@ typedef struct {
   size_t * out_len;
   GDEFCORE_Result rc;
 } TangJob;
+
+static bool url_answer(GLTANG_NativeCall * call, const char * text, size_t n) {
+  gltang_call_return_string(call, text, n,
+      GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE);
+  return true;
+}
+
+/*
+ * Answer with @p text written as a link of the request: in the request's
+ * language, or in @p tag. With no request, or one never negotiated and no
+ * tag, the text is unchanged.
+ */
+static bool url_localized(GLTANG_NativeCall * call, const TangJob * job,
+    const char * text, size_t n, const char * tag, size_t tag_len) {
+  char * out = NULL;
+  size_t len = 0;
+  GDEFCORE_Result rc;
+  if (job == NULL || job->catalog == NULL || job->request == NULL) {
+    return url_answer(call, text, n);
+  }
+  rc = gdefcore_language_link(job->catalog, job->request, NULL, text, n, tag,
+      tag_len, &out, &len);
+  if (rc == GDEFCORE_ERR_INVALID) {
+    return url_answer(call, text, n);
+  }
+  if (rc != GDEFCORE_OK) {
+    /* A link that could not be written is not one to keep. */
+    gdefcore_request_mark_uncacheable(job->request);
+    return false;
+  }
+  url_answer(call, out, len);
+  gdefcore_text_free(job->catalog, out);
+  return true;
+}
+
+static const char * url_argument(GLTANG_NativeCall * call, size_t at,
+    size_t * n) {
+  return gltang_call_kind(call, at) == GLTANG_KIND_STRING
+             ? gltang_call_text(call, at, n)
+             : NULL;
+}
+
+/*
+ * url(x): x, in the request's language, when it is safe in an href, else "#".
+ * The answer carries the HTML_ATTRIBUTE tag, so it is escaped in an attribute
+ * whatever it holds. The user pointer is the render's job.
+ */
+static bool native_url(GLTANG_NativeCall * call, void * user) {
+  size_t n = 0;
+  const char * text = gltang_call_count(call) == 1
+                          ? url_argument(call, 0, &n)
+                          : NULL;
+  if (text == NULL || !url_allowed(text, n)) {
+    return url_answer(call, "#", 1);
+  }
+  return url_localized(call, (const TangJob *)user, text, n, NULL, 0);
+}
+
+/* url_in(x, tag): url(x), in the declared language `tag`. */
+static bool native_url_in(GLTANG_NativeCall * call, void * user) {
+  size_t n = 0;
+  size_t tag_len = 0;
+  const char * text = NULL;
+  const char * tag = NULL;
+  if (gltang_call_count(call) == 2) {
+    text = url_argument(call, 0, &n);
+    tag = url_argument(call, 1, &tag_len);
+  }
+  if (text == NULL || tag == NULL || !url_allowed(text, n)) {
+    return url_answer(call, "#", 1);
+  }
+  return url_localized(call, (const TangJob *)user, text, n, tag, tag_len);
+}
 
 /* A parse or compile refused for depth is a limit, not a format error. */
 static GDEFCORE_Result tang_refusal(GLTANG_Result result) {
@@ -913,7 +967,12 @@ static GDEFCORE_Result build_library(TangJob * job, GLTANG_Library ** out_lib,
       goto fail;
     }
     if (f.name_len == 3 && memcmp(f.name, "url", 3) == 0) {
-      if (gltang_library_add_native(lib, "url", native_url, NULL) != GLTANG_OK) {
+      if (gltang_library_add_native(lib, "url", native_url, job) != GLTANG_OK) {
+        goto fail;
+      }
+    } else if (f.name_len == 6 && memcmp(f.name, "url_in", 6) == 0) {
+      if (gltang_library_add_native(lib, "url_in", native_url_in, job) !=
+          GLTANG_OK) {
         goto fail;
       }
     } else if (f.name_len == 5 && memcmp(f.name, "asset", 5) == 0) {
@@ -3656,9 +3715,9 @@ static GDEFCORE_Result write_kit(GDEFCORE_Catalog * catalog) {
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];
   GDEFCORE_Result rc;
   /* The kinds first: a template is validated against its kind as it is saved. */
-  rc = ensure_kind(catalog, "core.page", "Page layout", kPageVars, 0, kPageFns, 3);
+  rc = ensure_kind(catalog, "core.page", "Page layout", kPageVars, 0, kPageFns, 4);
   if (rc == GDEFCORE_OK) {
-    rc = ensure_kind(catalog, "core.pane", "Pane", kPaneVars, 3, kPaneFns, 1);
+    rc = ensure_kind(catalog, "core.pane", "Pane", kPaneVars, 3, kPaneFns, 2);
   }
   if (rc == GDEFCORE_OK) {
     rc = ensure_template(catalog, "layout", kLayoutBody, "core.page");
@@ -3670,14 +3729,14 @@ static GDEFCORE_Result write_kit(GDEFCORE_Catalog * catalog) {
     rc = ensure_template(catalog, "recent", kRecentBody, "core.pane");
   }
   if (rc == GDEFCORE_OK) {
-    rc = ensure_kind(catalog, "core.menu", "Menu", kMenuVars, 2, kNavFns, 1);
+    rc = ensure_kind(catalog, "core.menu", "Menu", kMenuVars, 2, kNavFns, 2);
   }
   if (rc == GDEFCORE_OK) {
-    rc = ensure_kind(catalog, "core.tabs", "Tabs", kTabsVars, 1, kNavFns, 1);
+    rc = ensure_kind(catalog, "core.tabs", "Tabs", kTabsVars, 1, kNavFns, 2);
   }
   if (rc == GDEFCORE_OK) {
     rc = ensure_kind(catalog, "core.breadcrumbs", "Breadcrumbs", kCrumbsVars, 1,
-        kNavFns, 1);
+        kNavFns, 2);
   }
   if (rc == GDEFCORE_OK) {
     rc = ensure_template(catalog, "menu", kMenuBody, "core.menu");

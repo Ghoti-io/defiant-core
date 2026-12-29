@@ -115,6 +115,9 @@ void gdefcore_request_destroy(GDEFCORE_Request * request) {
     gcu_allocator_free(allocator, request->notes);
   }
   gcu_allocator_free(allocator, request->resolution);
+  if (request->links != NULL) {
+    request->links_release(request->links);
+  }
   memo_clear(request);
   gcu_allocator_free(allocator, request->memo);
   gcu_allocator_free(allocator, request->declared);
@@ -789,6 +792,19 @@ void * gdefcore_request_attached(const GDEFCORE_Request * request,
     }
   }
   return NULL;
+}
+
+void gdefcore_request_keep_links(GDEFCORE_Request * request, void * links,
+    void (*release)(void * links)) {
+  if (request->links != NULL) {
+    request->links_release(request->links);
+  }
+  request->links = links;
+  request->links_release = release;
+}
+
+const void * gdefcore_request_links(const GDEFCORE_Request * request) {
+  return request == NULL ? NULL : request->links;
 }
 
 void gdefcore_request_mark_uncacheable(GDEFCORE_Request * request) {

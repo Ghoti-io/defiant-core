@@ -626,6 +626,320 @@ TEST_F(Negotiate, EveryFailedAllocationIsOutOfMemoryAndNeverAWrongLanguage) {
   EXPECT_GT(failures, 0);
 }
 
+/* ---- links ---------------------------------------------------------------------- */
+
+class NegotiateLinks : public Negotiate {
+ protected:
+  /* A request negotiated from @p a. */
+  GDEFCORE_Request * Visit(Ask a) {
+    GDEFCORE_Request * r = Req();
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_language_negotiate(catalog_, r, a.Input(), NULL));
+    return r;
+  }
+
+  std::string Link(GDEFCORE_Request * r, const std::string & ref,
+      const char * tag = NULL, const GDEFCORE_Language_Input * in = NULL) {
+    char * out = NULL;
+    size_t n = 0;
+    GDEFCORE_Result rc = gdefcore_language_link(catalog_, r, in, ref.data(),
+        ref.size(), tag, tag == NULL ? 0 : strlen(tag), &out, &n);
+    if (rc != GDEFCORE_OK) {
+      return "<error " + std::to_string(rc) + ">";
+    }
+    std::string got(out, n);
+    gdefcore_text_free(catalog_, out);
+    return got;
+  }
+};
+
+TEST_F(NegotiateLinks, APrefixedVisitKeepsThePrefixOnEveryLink) {
+  GDEFCORE_Request * r = Visit(Ask("/fr/about", Accept("en")));
+  EXPECT_EQ("/fr/", Link(r, "/"));
+  EXPECT_EQ("/fr/about", Link(r, "/about"));
+  EXPECT_EQ("/fr/v/list?page=2#top", Link(r, "/v/list?page=2#top"));
+  /* One that names a language already is left alone. */
+  EXPECT_EQ("/en/about", Link(r, "/en/about"));
+  EXPECT_EQ("/fr", Link(r, "/fr"));
+}
+
+TEST_F(NegotiateLinks, AReferenceThatIsNoPageIsGivenBackAsItWas) {
+  GDEFCORE_Request * r = Visit(Ask("/fr/about"));
+  for (const char * ref : {"", "about", "?page=2", "#x", "//e.x/a", "/\\e.x",
+           "/a b", "https://e.x/", "/a\r\nX: y", "/admin", "/admin/x?y=1",
+           "/assets/a", "/files/1", "/defiant.css", "/language", "/logout"}) {
+    EXPECT_EQ(ref, Link(r, ref)) << ref;
+    EXPECT_EQ(ref, Link(r, ref, "pt-BR")) << ref;
+  }
+}
+
+TEST_F(NegotiateLinks, AVisitThatNamedNothingInTheUrlWritesPlainLinks) {
+  EXPECT_EQ("/about", Link(Visit(Ask("/about", Accept("fr"))), "/about"));
+  /* A request never negotiated changes nothing. */
+  EXPECT_EQ("/about", Link(Req(), "/about"));
+}
+
+TEST_F(NegotiateLinks, AnotherLanguageTakesEveryMarkOffAndPutsOneOn) {
+  Methods("core.url_prefix core.query core.browser");
+  GDEFCORE_Request * r = Visit(Ask("/fr/about"));
+  EXPECT_EQ("/en/about", Link(r, "/about", "en"));
+  EXPECT_EQ("/pt-br/about?x=1#y", Link(r, "/fr/about?x=1&language=fr#y",
+                                      "pt-BR"));
+  EXPECT_EQ("/en/", Link(r, "/fr", "en"));
+  /* A tag is matched as a request's would be; an undeclared one changes
+   * nothing. */
+  EXPECT_EQ("/fr/about", Link(r, "/about", "FR-ca"));
+  EXPECT_EQ("/fr/about", Link(r, "/fr/about", "de"));
+  /* Without its prefix the rest is no page of the site's. */
+  EXPECT_EQ("/fr/admin", Link(r, "/fr/admin", "en"));
+  EXPECT_EQ("/fr//e.x", Link(r, "/fr//e.x", "en"));
+}
+
+TEST_F(NegotiateLinks, TheQueryParameterIsWrittenWhenItWasUsed) {
+  Methods("core.url_prefix core.query core.browser");
+  GDEFCORE_Request * r = Visit(Ask("/about", Headers(), "language=FR-ca"));
+  EXPECT_EQ("/about?language=fr", Link(r, "/about"));
+  EXPECT_EQ("/v/list?page=2&language=fr#t", Link(r, "/v/list?page=2#t"));
+  EXPECT_EQ("/about?language=en", Link(r, "/about?language=en"));
+  size_t n = 0;
+  const char * q = gdefcore_request_language_query(r, &n);
+  EXPECT_EQ("language=FR-ca", std::string(q, n));
+}
+
+TEST_F(NegotiateLinks, TheFirstMethodInTheUrlWritesAnotherLanguage) {
+  Methods("core.query core.url_prefix");
+  GDEFCORE_Request * r = Visit(Ask("/about"));
+  EXPECT_EQ("/about?language=fr", Link(r, "/about", "fr"));
+  EXPECT_EQ("/about?language=en", Link(r, "/fr/about?language=fr", "en"));
+}
+
+TEST_F(NegotiateLinks, TheBrowserAboveThePrefixStillWritesAPrefix) {
+  Methods("core.browser core.url_prefix");
+  GDEFCORE_Request * r = Visit(Ask("/fr/about", Accept("en")));
+  EXPECT_EQ("/en/about", Link(r, "/about"));
+  size_t n = 0;
+  const char * path = gdefcore_request_language_path(r, &n);
+  EXPECT_EQ("/about", std::string(path, n));
+}
+
+TEST_F(NegotiateLinks, WithNoMethodInTheUrlAnotherLanguageCannotBeWritten) {
+  Methods("core.cookie core.browser");
+  GDEFCORE_Request * r = Visit(Ask("/about"));
+  EXPECT_EQ("/about", Link(r, "/about", "fr"));
+  EXPECT_EQ("/fr/about", Link(r, "/fr/about", "en"));
+}
+
+TEST_F(NegotiateLinks, ATagWorksOnARequestNeverNegotiatedGivenTheSite) {
+  GDEFCORE_Request * r = Req();
+  Ask a("/");
+  EXPECT_EQ("/fr/about", Link(r, "/about", "fr", a.Input()));
+  EXPECT_EQ("<error " + std::to_string(GDEFCORE_ERR_INVALID) + ">",
+      Link(r, "/about", "fr"));
+  /* Nothing was kept. */
+  EXPECT_EQ("/about", Link(r, "/about"));
+}
+
+TEST_F(NegotiateLinks, ARenamedPrefixIsWrittenAndRead) {
+  ASSERT_EQ("", Set(GDEFCORE_SETTING_LANGUAGE_PREFIXES, "fr=francais"));
+  GDEFCORE_Request * r = Visit(Ask("/francais/about"));
+  EXPECT_EQ("/francais/x", Link(r, "/x"));
+  EXPECT_EQ("/en/x", Link(r, "/francais/x", "en"));
+}
+
+TEST_F(NegotiateLinks, EveryFailedAllocationIsOutOfMemoryAndNeverAWrongLink) {
+  FailNth & fail = fail_;
+  Close();
+  catalog_alloc_ = &fail.alloc;
+  Open();
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr"));
+  Methods("core.url_prefix core.query");
+  GDEFCORE_Request * r = Visit(Ask("/fr/about", Headers(), "language=fr"));
+  long failures = 0;
+  for (long n = 1; n < 5000; n++) {
+    char * out = NULL;
+    size_t len = 0;
+    fail.seen = 0;
+    fail.target = n;
+    fail.armed = true;
+    GDEFCORE_Result rc = gdefcore_language_link(
+        catalog_, r, NULL, "/x?a=1", 6, "en", 2, &out, &len);
+    fail.armed = false;
+    if (rc == GDEFCORE_OK) {
+      EXPECT_EQ("/en/x?a=1", std::string(out, len)) << n;
+      gdefcore_text_free(catalog_, out);
+    } else {
+      EXPECT_EQ(GDEFCORE_ERR_OOM, rc) << n;
+      EXPECT_EQ(nullptr, out) << n;
+      failures += 1;
+    }
+    if (fail.seen < n) {
+      break;
+    }
+  }
+  EXPECT_GT(failures, 0);
+}
+
+/* ---- templates and the render key ---------------------------------------------- */
+
+class NegotiateRender : public NegotiateLinks {
+ protected:
+  void SetUp() override {
+    NegotiateLinks::SetUp();
+    uint8_t * bytes = NULL;
+    size_t n = 0;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_render_kit(catalog_, &bytes, &n));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_render_install(catalog_, bytes, n));
+    gdefcore_text_free(catalog_, reinterpret_cast<char *>(bytes));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_menu_declare(catalog_));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_fragment_cache_create(NULL, 0, &cache_));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_routes_create(NULL, &routes_));
+    GDEFCORE_Route_Spec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.size = sizeof spec;
+    spec.machine = "core.start";
+    spec.machine_len = 10;
+    spec.path = "/start";
+    spec.path_len = 6;
+    spec.call_fn = ModDef::NoRoute;
+    spec.title = "Start";
+    spec.title_len = 5;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_route_add_spec(routes_, &spec, NULL, NULL));
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_menu_stage_entry(cs, "site.begin", 10, "main", 4, "Begin", 5,
+            "core.start", 10, "", 0, 0));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_apply(cs, "core.menu-entry", 15));
+    gdefcore_changeset_destroy(cs);
+  }
+
+  void TearDown() override {
+    gdefcore_routes_destroy(routes_);
+    gdefcore_fragment_cache_destroy(cache_);
+    NegotiateLinks::TearDown();
+  }
+
+  /* The menu "main" as the request @p r is shown it, from the cache when it
+   * holds it. */
+  std::string Menu(GDEFCORE_Request * r) {
+    char * out = NULL;
+    size_t n = 0;
+    GDEFCORE_Result rc = gdefcore_render_widget(catalog_, routes_, r, cache_,
+        GDEFCORE_WIDGET_MENU, strlen(GDEFCORE_WIDGET_MENU), "main", 4,
+        "/about", 6, GDEFCORE_RENDER_PAGE_FUEL, &out, &n);
+    if (rc != GDEFCORE_OK) {
+      return "<error " + std::to_string(rc) + ">";
+    }
+    std::string got(out, n);
+    gdefcore_text_free(catalog_, out);
+    return got;
+  }
+
+  /* Replace the body of the stored menu template. */
+  void Restyle(const std::string & body) {
+    char ** ids = NULL;
+    size_t n = 0;
+    std::string found;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_ids(catalog_, "core.template", 13, &ids, &n));
+    for (size_t i = 0; i < n && found.empty(); i++) {
+      char ** t = NULL;
+      size_t * l = NULL;
+      size_t c = 0;
+      if (gdefcore_entity_values(catalog_, NULL, GDEFCORE_VIEW_PUBLISHED,
+              ids[i], strlen(ids[i]), "en", 2, "name", 4, &t, &l, &c) ==
+          GDEFCORE_OK) {
+        if (c > 0 && std::string(t[0], l[0]) == "menu") {
+          found = ids[i];
+        }
+        gdefcore_values_free(catalog_, t, l, c);
+      }
+    }
+    gdefcore_ids_free(catalog_, ids, n);
+    ASSERT_FALSE(found.empty());
+    const char * fields[3] = {"name", "body", "kind"};
+    const char * slots[3] = {"menu", body.c_str(), "core.menu"};
+    size_t lens[3] = {4, body.size(), 9};
+    GDEFCORE_Value values[3];
+    memset(values, 0, sizeof values);
+    for (int i = 0; i < 3; i++) {
+      values[i].size = sizeof values[i];
+      values[i].field = fields[i];
+      values[i].field_len = strlen(fields[i]);
+      values[i].texts = &slots[i];
+      values[i].text_lens = &lens[i];
+      values[i].count = 1;
+    }
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_save(
+            cs, found.data(), found.size(), "en", 2, values, 3));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_apply(cs, "core.template", 13));
+    gdefcore_changeset_destroy(cs);
+  }
+
+  std::string Key(GDEFCORE_Request * r) {
+    char * key = NULL;
+    size_t n = 0;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_access_render_key(catalog_, r, NULL, 0, NULL, 0, &key, &n));
+    std::string out(key == NULL ? "" : key, n);
+    gdefcore_text_free(catalog_, key);
+    return out;
+  }
+
+  GDEFCORE_FragmentCache * cache_ = NULL;
+  GDEFCORE_Routes * routes_ = NULL;
+};
+
+TEST_F(NegotiateRender, UrlWritesTheRequestsLanguageAndUrlInAnother) {
+  Restyle(
+      "<% use url; use url_in; %>"
+      "[<%= url(\"about\") %>][<%= url(\"?a\") %>]"
+      "[<a href=\"<%= url(\"/about\") %>\">]"
+      "[<a href=\"<%= url_in(\"/about\", \"en\") %>\">]"
+      "[<a href=\"<%= url_in(\"/about\", \"de\") %>\">]"
+      "[<%= url_in(\"javascript:x\", \"en\") %>]");
+  EXPECT_EQ("[about][?a][<a href=\"/fr/about\">][<a href=\"/en/about\">]"
+            "[<a href=\"/about\">][#]",
+      Menu(Visit(Ask("/fr/page"))));
+  /* A request never negotiated changes nothing. */
+  EXPECT_EQ("[about][?a][<a href=\"/about\">][<a href=\"/about\">]"
+            "[<a href=\"/about\">][#]",
+      Menu(Req()));
+}
+
+TEST_F(NegotiateRender, AMenuFragmentIsKeptWithItsOwnLinks) {
+  const std::string plain = Menu(Visit(Ask("/about", Accept("fr"))));
+  EXPECT_NE(std::string::npos, plain.find("href=\"/start\"")) << plain;
+  const std::string prefixed = Menu(Visit(Ask("/fr/about")));
+  EXPECT_NE(std::string::npos, prefixed.find("href=\"/fr/start\""))
+      << prefixed;
+  /* From the cache, each its own again. */
+  EXPECT_EQ(plain, Menu(Visit(Ask("/about", Accept("fr")))));
+  EXPECT_EQ(prefixed, Menu(Visit(Ask("/fr/about"))));
+}
+
+TEST_F(NegotiateRender, TheRenderKeyHoldsWhatTheLinksAreWrittenFrom) {
+  /* The same language, reached two ways: the links differ. */
+  GDEFCORE_Request * prefixed = Visit(Ask("/fr/about"));
+  GDEFCORE_Request * browser = Visit(Ask("/about", Accept("fr")));
+  size_t n = 0;
+  EXPECT_STREQ("fr", gdefcore_request_language(prefixed, &n));
+  EXPECT_STREQ("fr", gdefcore_request_language(browser, &n));
+  EXPECT_NE(Key(prefixed), Key(browser));
+  /* Another page of the same visit writes the same links. */
+  EXPECT_EQ(Key(prefixed), Key(Visit(Ask("/fr/other", Accept("en")))));
+  /* Another host is another key. */
+  Ask elsewhere("/fr/about");
+  elsewhere.host = "example.org";
+  EXPECT_NE(Key(prefixed), Key(Visit(elsewhere)));
+}
+
 /* ---- the structs --------------------------------------------------------------- */
 
 TEST_F(Negotiate, EveryStructTheNegotiationApiTakesIsCheckedAtItsOwnSize) {
@@ -666,7 +980,7 @@ TEST(NegotiateMethods, EveryBuiltInIsFoundByItsNameAndSaysWhetherItIsInTheUrl) {
     ASSERT_EQ(GDEFCORE_OK, gdefcore_language_method_builtin(one.first,
                                strlen(one.first), &m));
     EXPECT_EQ(one.first, std::string(m.name, m.name_len));
-    EXPECT_EQ(one.second, m.in_url) << one.first;
+    EXPECT_EQ(one.second, m.link != nullptr ? 1 : 0) << one.first;
     EXPECT_NE(nullptr, m.label);
     EXPECT_NE(nullptr, m.description);
   }

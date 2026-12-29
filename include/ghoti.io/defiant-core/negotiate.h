@@ -194,6 +194,12 @@ typedef struct GDEFCORE_Language_Choice {
 typedef struct GDEFCORE_Language_Call GDEFCORE_Language_Call;
 
 /**
+ * @brief The reference a method's @ref GDEFCORE_Language_Method.link edits: a
+ * site-relative path, then maybe a query and a fragment.
+ */
+typedef struct GDEFCORE_Language_Reference GDEFCORE_Language_Reference;
+
+/**
  * @brief One method. Built-ins and code's methods are the same struct.
  *
  * @ref detect reads the request through the `gdefcore_language_call_*`
@@ -212,9 +218,19 @@ typedef struct GDEFCORE_Language_Method {
   const char * description; ///< One sentence about it. NUL-terminated.
   /** Read the request. */
   GDEFCORE_Result (*detect)(GDEFCORE_Language_Call * call, void * user);
-  /** Non-zero when the method puts the language in the URL. */
-  int in_url;
-  void * user; ///< Passed to @ref detect.
+  /**
+   * Non-NULL when the method puts the language in the URL: mark @p reference
+   * as being in the declared language @p tag, or with @p tag_len 0 take the
+   * method's mark off it. A reference never carries the mark when a mark is
+   * asked for. ::GDEFCORE_ERR_INVALID says the method cannot express the tag.
+   * It edits through the `gdefcore_language_reference_*` calls, and must be a
+   * function of the reference, the tag, the site's lists and the host, scheme
+   * and port of @p call alone, because what is made with it is cached under
+   * those.
+   */
+  GDEFCORE_Result (*link)(const GDEFCORE_Language_Call * call, const char * tag,
+      size_t tag_len, GDEFCORE_Language_Reference * reference, void * user);
+  void * user; ///< Passed to @ref detect and @ref link.
 } GDEFCORE_Language_Method;
 
 /**
@@ -230,6 +246,12 @@ GDEFCORE_API GDEFCORE_Result gdefcore_language_method_builtin(
 /** @brief The host the request came to. */
 GDEFCORE_API const char * gdefcore_language_call_host(
     const GDEFCORE_Language_Call * call, size_t * out_len);
+/** @brief The scheme, `https` when the input gave none. */
+GDEFCORE_API const char * gdefcore_language_call_scheme(
+    const GDEFCORE_Language_Call * call, size_t * out_len);
+/** @brief The configured port, 0 for the scheme's own. */
+GDEFCORE_API uint32_t gdefcore_language_call_port(
+    const GDEFCORE_Language_Call * call);
 /** @brief The path, not percent-decoded. */
 GDEFCORE_API const char * gdefcore_language_call_path(
     const GDEFCORE_Language_Call * call, size_t * out_len);
@@ -363,6 +385,62 @@ GDEFCORE_API int gdefcore_language_path_excluded(const char * path, size_t len);
  */
 GDEFCORE_API int gdefcore_language_segment_reserved(const char * segment,
     size_t len);
+
+/** @brief The path of @p reference, without its query and fragment. */
+GDEFCORE_API const char * gdefcore_language_reference_path(
+    const GDEFCORE_Language_Reference * reference, size_t * out_len);
+/** @brief Put the segment @p segment, `[a-z0-9-]`, in front of the path. */
+GDEFCORE_API GDEFCORE_Result gdefcore_language_reference_add_prefix(
+    GDEFCORE_Language_Reference * reference, const char * segment, size_t len);
+/**
+ * @brief Take @p len bytes, ending on a segment boundary, off the front of the
+ * path; `/` is left when nothing is.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_language_reference_remove_prefix(
+    GDEFCORE_Language_Reference * reference, size_t len);
+/**
+ * @brief Set the query parameter @p name to @p value, both percent-encoded
+ * here, in place of any it has; NULL @p value removes it.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_language_reference_set_parameter(
+    GDEFCORE_Language_Reference * reference, const char * name,
+    size_t name_len, const char * value, size_t value_len);
+
+/**
+ * @brief Write the reference @p reference as a link of this request.
+ *
+ * With @p tag NULL, the reference is marked as the request's own links are:
+ * by the method that chose the language when it is in the URL, and by every
+ * method in the URL that the request itself was marked by. One that names a
+ * language already is not changed, and a request never negotiated changes
+ * nothing.
+ *
+ * With a declared @p tag, every mark is taken off, the first enabled method in
+ * the URL that can express @p tag writes it, and any method above that one
+ * which would read another language from the result writes it too. A request
+ * never negotiated needs @p input, for its scheme, site host and port.
+ *
+ * A negotiated request writes its links from the lists as they were when it
+ * was negotiated.
+ *
+ * The query and fragment are kept. A reference that is not site-relative
+ * (gdefcore_language_path_relative()) or starts with an excluded segment is
+ * given back unchanged, as is one no method can write.
+ *
+ * Keeps nothing on the request. Free @p out with gdefcore_text_free().
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_language_link(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const GDEFCORE_Language_Input * input,
+    const char * reference, size_t reference_len, const char * tag,
+    size_t tag_len, char ** out, size_t * out_len);
+
+/** @brief The path of a negotiated request without its language prefix; empty
+ * for one that was not. */
+GDEFCORE_API const char * gdefcore_request_language_path(
+    const GDEFCORE_Request * request, size_t * out_len);
+/** @brief The query of a negotiated request, without the `?`. */
+GDEFCORE_API const char * gdefcore_request_language_query(
+    const GDEFCORE_Request * request, size_t * out_len);
 
 #ifdef __cplusplus
 }
