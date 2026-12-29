@@ -239,6 +239,14 @@ GDEFCORE_Result gdefcore_lang_declared(GDEFCORE_Catalog * catalog,
   return GDEFCORE_OK;
 }
 
+GDEFCORE_Result gdefcore_language_declared(GDEFCORE_Catalog * catalog,
+    char out[GDEFCORE_LANGUAGE_LIST_SIZE], size_t * out_len) {
+  if (catalog == NULL || out == NULL || out_len == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  return gdefcore_lang_declared(catalog, NULL, out, out_len);
+}
+
 GDEFCORE_Result gdefcore_language_default(GDEFCORE_Catalog * catalog,
     char out[GDEFCORE_LANGUAGE_TAG_SIZE], size_t * out_len) {
   char list[GDEFCORE_LANGUAGE_LIST_SIZE];

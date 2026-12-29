@@ -270,7 +270,9 @@ GDEFCORE_API size_t gdefcore_fragment_count(GDEFCORE_FragmentCache * cache);
  * the request's bound session was left (message.h), claimed by this call and
  * drawn by the template of kind `core.messages` named by @p target (`messages`
  * unless named). That one is never cached, and a request with no bound session
- * draws it with none. For the others @p target is `<menu>` or `<menu>/<template>`
+ * draws it with none. The language switcher (negotiate.h) takes a template's
+ * name of kind `core.language` as its @p target, `language` unless named. For
+ * the others @p target is `<menu>` or `<menu>/<template>`
  * for a menu (the template is `menu` unless named), and the template's name,
  * or empty for the template of that kind's own name, for tabs and breadcrumbs. This is
  * also what a display's pane of that kind names as its target. @p path is the

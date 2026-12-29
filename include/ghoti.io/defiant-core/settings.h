@@ -85,13 +85,14 @@ extern "C" {
 #define GDEFCORE_SETTINGS_EDIT_LABEL "Edit settings"
 
 /** The kernel's settings: the site title and the tagline, and in the group
- * ::GDEFCORE_SETTINGS_LANGUAGE_GROUP the languages, how a visitor's is chosen
- * and their path prefixes. */
+ * ::GDEFCORE_SETTINGS_LANGUAGE_GROUP the languages, how a visitor's is chosen,
+ * their path prefixes and their hosts. */
 #define GDEFCORE_SETTING_SITE_TITLE "core.site_title"
 #define GDEFCORE_SETTING_TAGLINE "core.tagline"
 /* ::GDEFCORE_SETTING_LANGUAGES (language.h),
- * ::GDEFCORE_SETTING_LANGUAGE_METHODS and
- * ::GDEFCORE_SETTING_LANGUAGE_PREFIXES (negotiate.h) are the others. */
+ * ::GDEFCORE_SETTING_LANGUAGE_METHODS,
+ * ::GDEFCORE_SETTING_LANGUAGE_PREFIXES and
+ * ::GDEFCORE_SETTING_LANGUAGE_HOSTS (negotiate.h) are the others. */
 /** The group of the site's own settings, `<module>.<group>`. */
 #define GDEFCORE_SETTINGS_CORE_GROUP "core.site"
 

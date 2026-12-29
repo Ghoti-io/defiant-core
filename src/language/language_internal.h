@@ -42,8 +42,6 @@ extern "C" {
 #endif
 
 /* The longest stored declaration: every tag at its longest, and spaces. */
-#define GDEFCORE_LANGUAGE_LIST_SIZE                                            \
-  (GDEFCORE_LANGUAGES_MAX * GDEFCORE_LANGUAGE_TAG_SIZE)
 
 /* A resolved fallback order. @ref tags point into @ref text, so a chain is
  * filled where it lives and never copied. */
@@ -116,6 +114,10 @@ typedef void (*GDEFCORE_Module_Language_Visit_Fn)(void * user,
 GDEFCORE_Result gdefcore_module_language_visit(GDEFCORE_Host * host,
     const uint8_t * tenant, size_t tenant_len,
     GDEFCORE_Module_Language_Visit_Fn fn, void * user);
+
+/* Whether @p n bytes of @p s are the shape of a `<module>.<name>` or
+ * `host.<name>` method. */
+int gdefcore_lang_method_name_shape(const char * s, size_t n);
 
 int gdefcore_lang_host_list(const char * in, size_t len,
     char out[GDEFCORE_LANGUAGE_HOSTS_SIZE], size_t * out_len, char * why,

@@ -1786,11 +1786,17 @@ static GDEFCORE_Result hosts_check(GDEFCORE_Catalog * catalog,
     if (value == NULL) {
       rc = gdefcore_settings_get(catalog, kRead[i].name,
           strlen(kRead[i].name), &now, &now_len, NULL);
-      if (rc != GDEFCORE_OK) {
+      /* A damaged stored value reads as the default, and can be replaced. */
+      if (rc == GDEFCORE_ERR_INVALID) {
+        rc = GDEFCORE_OK;
+        value = kRead[i].fallback;
+        value_len = strlen(value);
+      } else if (rc != GDEFCORE_OK) {
         break;
+      } else {
+        value = now;
+        value_len = now_len;
       }
-      value = now;
-      value_len = now_len;
     }
     ok = kRead[i].kind == kCanonLanguages
              ? gdefcore_lang_list(value, value_len, canon[i], &n[i], bad,
@@ -1827,11 +1833,17 @@ static GDEFCORE_Result relang_check(GDEFCORE_Changeset * cs, const Relang * r) {
   size_t len[2] = {0, 0};
   char why[400];
   size_t i;
+  int prefixes_moved;
   GDEFCORE_Result rc = GDEFCORE_OK;
   if (!r->touched) {
     return GDEFCORE_OK;
   }
-  for (i = 0; rc == GDEFCORE_OK && i < 2; i++) {
+  why[0] = '\0';
+  /* A change to the methods alone moves no prefix. */
+  prefixes_moved = r->cleared[kCanonLanguages] || r->cleared[kCanonPrefixes] ||
+                   r->text[kCanonLanguages] != NULL ||
+                   r->text[kCanonPrefixes] != NULL;
+  for (i = 0; prefixes_moved && rc == GDEFCORE_OK && i < 2; i++) {
     int kind = kBoth[i].kind;
     char * now = NULL;
     size_t now_len = 0;
@@ -1842,11 +1854,16 @@ static GDEFCORE_Result relang_check(GDEFCORE_Changeset * cs, const Relang * r) {
     if (text == NULL && !r->cleared[kind]) {
       rc = gdefcore_settings_get(catalog, kBoth[i].name,
           strlen(kBoth[i].name), &now, &now_len, NULL);
-      if (rc != GDEFCORE_OK) {
+      if (rc == GDEFCORE_ERR_INVALID) {
+        rc = GDEFCORE_OK;
+        text = kBoth[i].fallback;
+        text_len = strlen(text);
+      } else if (rc != GDEFCORE_OK) {
         break;
+      } else {
+        text = now;
+        text_len = now_len;
       }
-      text = now;
-      text_len = now_len;
     } else if (text == NULL) {
       text = kBoth[i].fallback;
       text_len = strlen(text);
@@ -1863,7 +1880,7 @@ static GDEFCORE_Result relang_check(GDEFCORE_Changeset * cs, const Relang * r) {
     }
     gdefcore_text_free(catalog, now);
   }
-  if (rc == GDEFCORE_OK) {
+  if (rc == GDEFCORE_OK && prefixes_moved) {
     rc = gdefcore_lang_prefix_collision(catalog, cs, canon[0], len[0],
         canon[1], len[1], why, sizeof why);
   }
@@ -2197,7 +2214,9 @@ static void methods_html(Buf * b, GDEFCORE_Catalog * catalog,
   if (rows.p != NULL) {
     buf_esc(b, rows.p, rows.n);
   }
-  buf_str(b, "\"><p class=\"hint\">");
+  buf_str(b, "\"");
+  buf_str(b, dis);
+  buf_str(b, "><p class=\"hint\">");
   buf_esc(b, s->description, s->description_len);
   buf_str(b, "</p><p class=\"hint\">Methods are asked from the lowest order "
              "number up. One a visitor cannot change (the browser setting, or "

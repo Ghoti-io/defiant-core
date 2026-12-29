@@ -2027,6 +2027,10 @@ static GDEFCORE_Result render_messages(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * tmpl, size_t tmpl_len, uint64_t fuel,
     char ** html, size_t * html_len);
 
+static GDEFCORE_Result render_language(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const NavCtx * nav, const char * tmpl,
+    size_t tmpl_len, uint64_t fuel, char ** html, size_t * html_len);
+
 GDEFCORE_Result gdefcore_render_widget(GDEFCORE_Catalog * catalog,
     GDEFCORE_Routes * routes, GDEFCORE_Request * request,
     GDEFCORE_FragmentCache * cache, const char * kind, size_t kind_len,
@@ -2056,8 +2060,15 @@ GDEFCORE_Result gdefcore_render_widget(GDEFCORE_Catalog * catalog,
   nav.path = path;
   nav.path_len = path_len;
   nav.cache = cache;
-  rc = render_nav(catalog, request, &nav, kind, kind_len, target, target_len,
-      scope_fuel, &html, &html_len);
+  if (span_eq(kind, kind_len, GDEFCORE_WIDGET_LANGUAGE,
+          sizeof GDEFCORE_WIDGET_LANGUAGE - 1)) {
+    rc = render_language(catalog, request, &nav,
+        target_len > 0 ? target : "language", target_len > 0 ? target_len : 8,
+        scope_fuel, &html, &html_len);
+  } else {
+    rc = render_nav(catalog, request, &nav, kind, kind_len, target, target_len,
+        scope_fuel, &html, &html_len);
+  }
   if (rc == GDEFCORE_OK) {
     *out_bytes = html;
     *out_len = html_len;
@@ -2509,7 +2520,6 @@ static GDEFCORE_Result render_view_widget(GDEFCORE_Catalog * catalog,
   return rc;
 }
 
-/* Draw one placement: the widget type by name, with what its source gives. */
 /* The offers of the language switcher as a value: a list of maps. */
 static GDEFCORE_Result describe_switch(const GDEFCORE_Switch * sw,
     GLTANG_ValueDescription ** out) {
@@ -2666,6 +2676,7 @@ done:
   return rc;
 }
 
+/* Draw one placement: the widget type by name, with what its source gives. */
 static GDEFCORE_Result render_widget_at(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const NavCtx * nav, const char * widget,
     size_t widget_len, const char * target, size_t target_len, uint64_t fuel,

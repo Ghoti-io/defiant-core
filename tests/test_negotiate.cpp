@@ -677,6 +677,57 @@ TEST_F(Negotiate, AModuleWhoseRouteIsAPrefixIsNotEnabledAndAShadowedOneStillDisa
   EXPECT_EQ("", Set(GDEFCORE_SETTING_LANGUAGES, "en de"));
 }
 
+/* A local value the store cannot hand back. */
+GDEFSTOR_Result (*g_local_get)(void *, void *, const char *, size_t,
+    const char *, size_t, const char *, size_t,
+    const GDEFSTOR_ModelVisitor *) = NULL;
+bool g_damaged = false;
+
+GDEFSTOR_Result DamagedGet(void * ctx, void * txn, const char * tenant,
+    size_t tenant_len, const char * ns, size_t ns_len, const char * key,
+    size_t key_len, const GDEFSTOR_ModelVisitor * visitor) {
+  if (g_damaged &&
+      std::string(key, key_len).find(GDEFCORE_SETTING_LANGUAGE_HOSTS) !=
+          std::string::npos) {
+    return GDEFSTOR_ERR_INVALID;
+  }
+  return g_local_get(ctx, txn, tenant, tenant_len, ns, ns_len, key, key_len,
+      visitor);
+}
+
+void WrapDamaged(GDEFSTOR_ModelBackend * mb) {
+  g_local_get = mb->record_get;
+  mb->record_get = DamagedGet;
+}
+
+TEST_F(Negotiate, ADamagedStoredValueDoesNotBlockSavingTheLanguages) {
+  Close();
+  use_sqlite_ = true;
+  wrap_ = WrapDamaged;
+  Open();
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr"));
+  g_damaged = true;
+  EXPECT_EQ("", Set(GDEFCORE_SETTING_LANGUAGE_METHODS, "core.browser"));
+  EXPECT_EQ("", Set(GDEFCORE_SETTING_LANGUAGES, "en fr es"));
+  g_damaged = false;
+}
+
+TEST_F(Negotiate, ACollisionAlreadyThereDoesNotBlockSavingTheMethods) {
+  /* Written past the forms, so nothing refused it. */
+  Alias("fr/page", true);
+  EXPECT_EQ("", Set(GDEFCORE_SETTING_LANGUAGE_METHODS, "core.browser"));
+  EXPECT_NE("", Set(GDEFCORE_SETTING_LANGUAGES, "en fr es"));
+}
+
+TEST_F(Negotiate, TheDeclaredLanguagesAreReadAsTheCoreReadsThem) {
+  char list[GDEFCORE_LANGUAGE_LIST_SIZE];
+  size_t n = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_language_declared(catalog_, list, &n));
+  EXPECT_EQ("en fr pt-BR", std::string(list, n));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_language_declared(catalog_, NULL, &n));
+}
+
 /* ---- allocation failure -------------------------------------------------------- */
 
 TEST_F(Negotiate, EveryFailedAllocationIsOutOfMemoryAndNeverAWrongLanguage) {
@@ -1245,7 +1296,42 @@ GDEFCORE_Language_Method HostMethod(const char * name,
   return m;
 }
 
+/* Twelve headers, and French. */
+GDEFCORE_Result DetectMany(GDEFCORE_Language_Call * call, void * user) {
+  (void)user;
+  for (int i = 0; i < 12; i++) {
+    const std::string name = "X-" + std::string(1, static_cast<char>('a' + i));
+    gdefcore_language_report_vary(call, name.data(), name.size());
+  }
+  gdefcore_language_report_tag(call, "fr", 2);
+  return GDEFCORE_OK;
+}
+
 } /* namespace */
+
+TEST_F(Negotiate, AMethodMayConsultAsManyHeadersAsAChoiceHolds) {
+  GDEFCORE_Language_Method m =
+      HostMethod("host.many", DetectMany, NULL, NULL);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_host_add_language_method(host_, &m));
+  Methods("host.many");
+  Got g = Choose(Ask("/about"));
+  EXPECT_EQ("fr", g.tag);
+  EXPECT_FALSE(g.uncacheable);
+  EXPECT_NE(std::string::npos, g.vary.find("X-l")) << g.vary;
+}
+
+TEST_F(NegotiateLinks, ADetectionThatFailsWhileALinkIsWrittenKeepsNothing) {
+  Says says;
+  GDEFCORE_Language_Method m =
+      HostMethod("host.says", DetectSays, LinkSays, &says);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_host_add_language_method(host_, &m));
+  Methods("core.url_prefix host.says");
+  GDEFCORE_Request * r = Visit(Ask("/about"));
+  ASSERT_NE(0, gdefcore_request_cacheable(r));
+  says.detect = GDEFCORE_ERR_IO;
+  EXPECT_EQ("/x", Link(r, "/x"));
+  EXPECT_EQ(0, gdefcore_request_cacheable(r));
+}
 
 TEST_F(NegotiateLinks, AHostProgramsMethodTakesItsPlaceInTheList) {
   Says says;
@@ -1261,6 +1347,13 @@ TEST_F(NegotiateLinks, AHostProgramsMethodTakesItsPlaceInTheList) {
   bad = HostMethod("host.other", NULL, NULL, &says);
   EXPECT_EQ(GDEFCORE_ERR_INVALID,
       gdefcore_host_add_language_method(host_, &bad));
+  /* A name the settings could not list is not taken. */
+  for (const char * name : {"host..x", "host.x.", "host.", "host.X"}) {
+    bad = HostMethod(name, DetectSays, NULL, &says);
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_host_add_language_method(host_, &bad))
+        << name;
+  }
 
   /* It may be listed, and is not until somebody does. */
   says.tag = "FR";
@@ -1413,4 +1506,145 @@ TEST_F(Negotiate, AModuleWhoseMethodHasNoHandlerIsRefused) {
   ASSERT_EQ(GDEFCORE_OK, Install(def));
   EXPECT_NE(GDEFCORE_OK, Enable("geo", {}));
   EXPECT_NE(std::string::npos, last_error_.find("geo.region")) << last_error_;
+}
+
+/* Consults a header only for a French path, which only a switcher's trial of
+ * an English page asks about. */
+GDEFCORE_Result DetectFrenchPath(GDEFCORE_Language_Call * call, void * user) {
+  size_t n = 0;
+  const char * path = gdefcore_language_call_path(call, &n);
+  (void)user;
+  if (std::string(path, n).rfind("/fr/", 0) == 0) {
+    gdefcore_language_report_vary(call, "X-Trial", 7);
+  }
+  return GDEFCORE_OK;
+}
+
+/* The switcher as the request @p a makes it is drawn. */
+class NegotiateSwitcher : public NegotiateRender {
+ protected:
+  GDEFCORE_Result Draw(Ask & a, std::string * out,
+      GDEFCORE_Request ** request = NULL) {
+    GDEFCORE_Request * r = Req();
+    char * html = NULL;
+    size_t n = 0;
+    GDEFCORE_Result rc =
+        gdefcore_language_negotiate(catalog_, r, a.Input(), NULL);
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_language_switcher_bind(r, a.Input(), NULL, NULL);
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_render_widget(catalog_, routes_, r, cache_,
+          GDEFCORE_WIDGET_LANGUAGE, strlen(GDEFCORE_WIDGET_LANGUAGE), "", 0,
+          a.path.data(), a.path.size(), GDEFCORE_RENDER_PAGE_FUEL, &html, &n);
+    }
+    out->assign(html == NULL ? "" : html, n);
+    gdefcore_text_free(catalog_, html);
+    if (request != NULL) {
+      *request = r;
+    }
+    return rc;
+  }
+
+  static bool Has(const std::string & hay, const char * needle) {
+    return hay.find(needle) != std::string::npos;
+  }
+};
+
+TEST_F(NegotiateSwitcher, ACachedSwitcherIsEachPagesAndEachVisitorsOwn) {
+  Ask about("/about");
+  Ask other("/other");
+  Ask french("/about", Accept("fr"));
+  std::string first, second, third;
+  for (int round = 0; round < 2; round++) {
+    ASSERT_EQ(GDEFCORE_OK, Draw(about, &first));
+    ASSERT_EQ(GDEFCORE_OK, Draw(other, &second));
+    ASSERT_EQ(GDEFCORE_OK, Draw(french, &third));
+    EXPECT_TRUE(Has(first, "href=\"/fr/about\"")) << first;
+    EXPECT_FALSE(Has(first, "href=\"/en/about\"")) << first;
+    EXPECT_TRUE(Has(second, "href=\"/fr/other\"")) << second;
+    EXPECT_FALSE(Has(second, "/about")) << second;
+    EXPECT_TRUE(Has(third, "href=\"/en/about\"")) << third;
+    EXPECT_FALSE(Has(third, "href=\"/fr/about\"")) << third;
+  }
+}
+
+TEST_F(NegotiateSwitcher, ATrialsHeadersReachVary) {
+  GDEFCORE_Language_Method m =
+      HostMethod("host.trial", DetectFrenchPath, NULL, NULL);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_host_add_language_method(host_, &m));
+  Methods("host.trial core.url_prefix");
+  EXPECT_EQ("", Choose(Ask("/en/about")).vary);
+  Ask a("/en/about");
+  std::string out;
+  GDEFCORE_Request * r = NULL;
+  ASSERT_EQ(GDEFCORE_OK, Draw(a, &out, &r));
+  char names[GDEFCORE_LANGUAGE_VARY_MAX]
+            [GDEFCORE_LANGUAGE_VARY_NAME_MAX + 1];
+  size_t n = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_language_switcher_vary(r, names, &n));
+  ASSERT_EQ(1u, n) << out;
+  EXPECT_STREQ("X-Trial", names[0]);
+}
+
+TEST_F(NegotiateSwitcher, ALongPageIsOfferedNoForm) {
+  Methods("core.url_prefix core.cookie");
+  Ask fits("/about", Headers(), "q=" + std::string(1900, 'a'));
+  Ask long_("/about", Headers(), "q=" + std::string(2100, 'a'));
+  std::string out;
+  ASSERT_EQ(GDEFCORE_OK, Draw(fits, &out));
+  EXPECT_TRUE(Has(out, "<form"));
+  ASSERT_EQ(GDEFCORE_OK, Draw(long_, &out));
+  EXPECT_EQ("", out);
+}
+
+TEST_F(NegotiateLinks, EveryFailedAllocationOfASwitcherIsOutOfMemory) {
+  FailNth & fail = fail_;
+  Close();
+  catalog_alloc_ = &fail.alloc;
+  Open();
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr"));
+  Methods("core.cookie core.url_prefix");
+  uint8_t * kit = NULL;
+  size_t kit_n = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_render_kit(catalog_, &kit, &kit_n));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_render_install(catalog_, kit, kit_n));
+  gdefcore_text_free(catalog_, reinterpret_cast<char *>(kit));
+  GDEFCORE_Routes * routes = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_routes_create(NULL, &routes));
+  Ask a("/about", Headers{{"cookie", "__Host-lang=en"}});
+  GDEFCORE_Request * r = Visit(a);
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_language_switcher_bind(r, a.Input(), NULL, NULL));
+  std::string whole;
+  long failures = 0;
+  for (long n = 0; n < 5000; n++) {
+    char * html = NULL;
+    size_t len = 0;
+    fail.seen = 0;
+    fail.target = n;
+    fail.armed = n > 0;
+    GDEFCORE_Result rc = gdefcore_render_widget(catalog_, routes, r, NULL,
+        GDEFCORE_WIDGET_LANGUAGE, strlen(GDEFCORE_WIDGET_LANGUAGE), "", 0,
+        "/about", 6, GDEFCORE_RENDER_PAGE_FUEL, &html, &len);
+    fail.armed = false;
+    const std::string got(html == NULL ? "" : html, len);
+    gdefcore_text_free(catalog_, html);
+    if (n == 0) {
+      ASSERT_EQ(GDEFCORE_OK, rc);
+      ASSERT_NE(std::string::npos, got.find("value=\"fr\"")) << got;
+      whole = got;
+      continue;
+    }
+    if (rc == GDEFCORE_OK) {
+      EXPECT_EQ(whole, got) << n;
+    } else {
+      failures += 1;
+    }
+    if (fail.seen < n) {
+      break;
+    }
+  }
+  EXPECT_GT(failures, 0);
+  gdefcore_routes_destroy(routes);
 }

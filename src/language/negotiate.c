@@ -275,7 +275,7 @@ int gdefcore_lang_prefix_list(const char * in, size_t len,
 }
 
 /* A module's or the host program's method: `<module>.<name>`. */
-static int method_name_shape(const char * s, size_t n) {
+int gdefcore_lang_method_name_shape(const char * s, size_t n) {
   size_t i;
   size_t dot = 0;
   if (n == 0 || n > GDEFCORE_LANGUAGE_METHOD_NAME_MAX) {
@@ -313,7 +313,7 @@ int gdefcore_lang_method_list(const char * in, size_t len,
     const char * other;
     size_t other_len;
     shown(word, word_len, safe);
-    if (!method_name_shape(word, word_len) ||
+    if (!gdefcore_lang_method_name_shape(word, word_len) ||
         (word_len > 5 && memcmp(word, "core.", 5) == 0 &&
             find_builtin(word, word_len) == NULL)) {
       snprintf(why, why_cap, "there is no method called \"%s\"", safe);
@@ -988,6 +988,8 @@ struct GDEFCORE_Language_Reference {
   char host[GDEFCORE_LANGUAGE_HOST_SIZE];
   /* A module's or the host program's link() failed. */
   int failed;
+  /* A detection run on it failed, so what it is written from is not cached. */
+  int unsure;
 };
 
 /* Where the path ends and where the query does. */
@@ -1682,7 +1684,7 @@ static int report_ok(const GDEFCORE_Language_Call * call) {
   const char * path = call->input->path;
   size_t n = call->input->path_len;
   size_t at = call->prefix_len;
-  if (call->bad || call->nvary > 8) {
+  if (call->bad) {
     return 0;
   }
   if (at == 0 || !call->in_url) {
@@ -2383,7 +2385,7 @@ static void input_for(const Links * links,
 /* The declared language the method @p m reads from @p reference, if any. */
 static GDEFCORE_Result reads(const Links * links,
     const GDEFCORE_Language_Method * m,
-    const GDEFCORE_Language_Reference * reference,
+    GDEFCORE_Language_Reference * reference,
     char tag[GDEFCORE_LANGUAGE_TAG_SIZE], size_t * tag_len) {
   GDEFCORE_Language_Input input;
   GDEFCORE_Language_Call call;
@@ -2392,6 +2394,9 @@ static GDEFCORE_Result reads(const Links * links,
   input_for(links, reference, &input);
   call_for(links, m, &input, &call);
   rc = m->detect(&call, m->user);
+  /* What was rendered around a failed detection is not cached. */
+  reference->unsure =
+      reference->unsure || rc != GDEFCORE_OK || call.bad || call.uncacheable;
   if (rc != GDEFCORE_OK) {
     return rc == GDEFCORE_ERR_OOM ? rc : GDEFCORE_OK;
   }
@@ -2608,6 +2613,9 @@ GDEFCORE_Result gdefcore_language_link(GDEFCORE_Catalog * catalog,
       rc = GDEFCORE_ERR_OOM;
     } else {
       rc = rewrite(kept, tag, tag_len, &r);
+      if (r.unsure) {
+        gdefcore_request_mark_uncacheable(request);
+      }
       if (r.failed) {
         gdefcore_request_mark_uncacheable(request);
         rc = rc == GDEFCORE_ERR_OOM ? rc : GDEFCORE_ERR_INVALID;
@@ -2752,7 +2760,11 @@ typedef struct Trial {
   const GDEFCORE_Language_Input * input;
   const char * cookie;
   char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
+  const GDEFCORE_Allocator * alloc;
   char * line;
+  /* Set for another language's host, which no cookie of this one reaches. */
+  int away;
+  int oom;
 } Trial;
 
 static int trial_header(void * data, const char * name, size_t name_len,
@@ -2767,9 +2779,13 @@ static int trial_header(void * data, const char * name, size_t name_len,
   if (name_len == 6 && ieq(name, name_len, "cookie", 6)) {
     size_t cap = strlen(trial->cookie) + strlen(trial->tag) + sent_len + 4;
     int n;
-    gcu_allocator_free(NULL, trial->line);
-    trial->line = (char *)gcu_allocator_malloc(NULL, cap);
+    if (trial->away) {
+      return 0;
+    }
+    gcu_allocator_free(trial->alloc, trial->line);
+    trial->line = (char *)gcu_allocator_malloc(trial->alloc, cap);
     if (trial->line == NULL) {
+      trial->oom = 1;
       return 0;
     }
     n = snprintf(trial->line, cap, "%s=%s; %.*s", trial->cookie, trial->tag,
@@ -2814,8 +2830,8 @@ static void trial_destination(GDEFCORE_Language_Input * sim, const char * dest,
 }
 
 /* Whether a visitor who took @p item would be shown its language. */
-static GDEFCORE_Result trial_takes(GDEFCORE_Catalog * catalog, Links * links,
-    const char * who, int post, int cookie,
+static GDEFCORE_Result trial_takes(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, Links * links, const char * who, int post, int cookie,
     const GDEFCORE_Switch_Item * item, int * out) {
   GDEFCORE_Language_Input sim = links->input;
   GDEFCORE_Language_Choice choice;
@@ -2824,15 +2840,21 @@ static GDEFCORE_Result trial_takes(GDEFCORE_Catalog * catalog, Links * links,
   size_t i;
   *out = 0;
   memset(&trial, 0, sizeof trial);
+  trial.input = &links->input;
+  trial.alloc = catalog->alloc;
+  trial.away = item->href[0] != '/';
   trial_destination(&sim, item->href, strlen(item->href));
+  /* Neither session nor cookie crosses to another host. */
+  if (trial.away) {
+    who = NULL;
+  }
   sim.principal = who;
   sim.principal_len = who == NULL ? 0 : strlen(who);
   if (who != NULL) {
     sim.account_language = item->tag;
     sim.account_language_len = strlen(item->tag);
   }
-  if (post && cookie) {
-    trial.input = &links->input;
+  if (trial.away || (post && cookie)) {
     trial.cookie = cookie_name(&sim);
     memcpy(trial.tag, item->tag, sizeof trial.tag);
     sim.header = trial_header;
@@ -2841,12 +2863,18 @@ static GDEFCORE_Result trial_takes(GDEFCORE_Catalog * catalog, Links * links,
   memset(&choice, 0, sizeof choice);
   choice.size = sizeof choice;
   rc = gdefcore_language_choose(catalog, &sim, &choice);
-  gcu_allocator_free(NULL, trial.line);
+  gcu_allocator_free(trial.alloc, trial.line);
+  if (trial.oom) {
+    return GDEFCORE_ERR_OOM;
+  }
   if (rc == GDEFCORE_ERR_INVALID) {
     return GDEFCORE_OK;
   }
   if (rc != GDEFCORE_OK) {
     return rc;
+  }
+  if (choice.uncacheable) {
+    gdefcore_request_mark_uncacheable(request);
   }
   for (i = 0; i < choice.nvary; i++) {
     if (!vary_add(links->vary, &links->nvary, choice.vary[i],
@@ -2908,6 +2936,10 @@ GDEFCORE_Result gdefcore_lang_switch(GDEFCORE_Catalog * catalog,
     return rc;
   }
   out->post = out->signed_in || cookie;
+  /* A form posts the page back, and a longer one would be refused. */
+  if (out->post && strlen(out->to) > GDEFCORE_LANGUAGE_PATH_MAX) {
+    return GDEFCORE_OK;
+  }
   while (rc == GDEFCORE_OK && out->count < GDEFCORE_LANGUAGE_SWITCH_MAX &&
          next_word(links->lists.declared, links->lists.declared_len, &at, &tag,
              &tag_len)) {
@@ -2923,8 +2955,8 @@ GDEFCORE_Result gdefcore_lang_switch(GDEFCORE_Catalog * catalog,
     rc = gdefcore_language_link(catalog, request, NULL, out->to,
         strlen(out->to), tag, tag_len, &item->href, &href_len);
     if (rc == GDEFCORE_OK) {
-      rc = trial_takes(catalog, links, out->signed_in ? who : NULL, out->post,
-          cookie, item, &takes);
+      rc = trial_takes(catalog, request, links, out->signed_in ? who : NULL,
+          out->post, cookie, item, &takes);
     }
     if (rc == GDEFCORE_OK && takes) {
       out->count += 1;

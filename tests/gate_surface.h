@@ -214,6 +214,7 @@ static const Surface kSurface[] = {
     {"gdefcore_request_language", "P"},
     {"gdefcore_language_tag", "P"},
     {"gdefcore_language_default", "RA"},
+    {"gdefcore_language_declared", "RA"},
     {"gdefcore_language_method_builtin", "P"},
     {"gdefcore_language_call_host", "P"},
     {"gdefcore_language_call_scheme", "P"},

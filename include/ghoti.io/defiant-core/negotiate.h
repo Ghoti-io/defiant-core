@@ -133,6 +133,9 @@ extern "C" {
 #define GDEFCORE_LANGUAGE_VARY_MAX 16
 /** @brief The longest `Vary` name, in bytes. */
 #define GDEFCORE_LANGUAGE_VARY_NAME_MAX 64
+/** Longest page, with its query, the language switcher's forms post back. A
+ * longer one is offered no form. */
+#define GDEFCORE_LANGUAGE_PATH_MAX 2047
 
 /**
  * @brief A header of the request, by name and without regard to case.
@@ -363,7 +366,8 @@ GDEFCORE_API void gdefcore_language_report_prefix(GDEFCORE_Language_Call * call,
 /**
  * @brief The method consulted the request header @p name, so the response
  * varies with it. A name that is not an HTTP token of at most
- * ::GDEFCORE_LANGUAGE_VARY_NAME_MAX bytes makes the response uncacheable.
+ * ::GDEFCORE_LANGUAGE_VARY_NAME_MAX bytes, or more than
+ * ::GDEFCORE_LANGUAGE_VARY_MAX names, makes the response uncacheable.
  */
 GDEFCORE_API void gdefcore_language_report_vary(GDEFCORE_Language_Call * call,
     const char * name, size_t len);

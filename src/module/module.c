@@ -3918,12 +3918,8 @@ GDEFCORE_Result gdefcore_host_add_language_method(GDEFCORE_Host * host,
       memcmp(method->name, "host.", 5) != 0) {
     return GDEFCORE_ERR_INVALID;
   }
-  for (i = 0; i < method->name_len; i++) {
-    char c = method->name[i];
-    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' ||
-            c == '_' || c == '-')) {
-      return GDEFCORE_ERR_INVALID;
-    }
+  if (!gdefcore_lang_method_name_shape(method->name, method->name_len)) {
+    return GDEFCORE_ERR_INVALID;
   }
   label = strlen(method->label);
   description =

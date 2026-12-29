@@ -896,6 +896,7 @@
 #define GDEFCORE_View_Result GHOTIIO_DEFCORE(GDEFCORE_View_Result)
 #define gdefcore_language_tag GHOTIIO_DEFCORE(gdefcore_language_tag)
 #define gdefcore_language_default GHOTIIO_DEFCORE(gdefcore_language_default)
+#define gdefcore_language_declared GHOTIIO_DEFCORE(gdefcore_language_declared)
 #define gdefcore_language_method_builtin \
   GHOTIIO_DEFCORE(gdefcore_language_method_builtin)
 #define gdefcore_language_call_host GHOTIIO_DEFCORE(gdefcore_language_call_host)
@@ -983,6 +984,7 @@
 #define GDEFCORE_Accept_Range GHOTIIO_DEFCORE(GDEFCORE_Accept_Range)
 #define gdefcore_lang_canon GHOTIIO_DEFCORE(gdefcore_lang_canon)
 #define gdefcore_lang_list GHOTIIO_DEFCORE(gdefcore_lang_list)
+#define gdefcore_lang_method_name_shape GHOTIIO_DEFCORE(gdefcore_lang_method_name_shape)
 #define gdefcore_lang_chain GHOTIIO_DEFCORE(gdefcore_lang_chain)
 #define gdefcore_lang_read_chain GHOTIIO_DEFCORE(gdefcore_lang_read_chain)
 #define gdefcore_request_declared GHOTIIO_DEFCORE(gdefcore_request_declared)

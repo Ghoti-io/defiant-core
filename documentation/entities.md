@@ -190,7 +190,9 @@ The `core.language_switcher` widget offers a declared language only when
 choosing it would show it to this visitor: it writes the destination (and for a
 form the cookie and the preference the choice would save) and asks
 `gdefcore_language_choose()` about it, so a method above the one that would
-record the choice hides it. A signed-in person, and anyone where `core.cookie`
+record the choice hides it. A destination on another language's host is asked
+about without any cookie or signed-in person, since none reaches it. A form is
+offered only for a page of at most `GDEFCORE_LANGUAGE_PATH_MAX` bytes. A signed-in person, and anyone where `core.cookie`
 is enabled, is given forms that post `language` and `to` to `/language`;
 otherwise links. A signed-in person's forms carry their token and are never
 cached. With nothing to offer it draws nothing. A host lets it draw with

@@ -682,6 +682,8 @@ class GrantsFixture : public ::testing::Test {
   bool use_sqlite_ = false;
   std::string sqlite_dir_;
   const GDEFCORE_Allocator * catalog_alloc_ = NULL;
+  /* With SQLite, a test may wrap the backend before the store opens. */
+  void (*wrap_)(GDEFSTOR_ModelBackend *) = NULL;
 
   void SetUp() override {
     Defs().clear();
@@ -711,9 +713,17 @@ class GrantsFixture : public ::testing::Test {
       GDEFSSQLITE_ModelOptions o;
       gdefssqlite_model_options_default(&o);
       o.synchronous = GDEFSSQLITE_SYNC_OFF;
-      ASSERT_EQ(GDEFSSQLITE_OK,
-          gdefssqlite_model_store_create(sqlite_dir_.c_str(), &o, NULL, NULL,
-              &store_));
+      if (wrap_ == NULL) {
+        ASSERT_EQ(GDEFSSQLITE_OK,
+            gdefssqlite_model_store_create(sqlite_dir_.c_str(), &o, NULL, NULL,
+                &store_));
+      } else {
+        GDEFSTOR_ModelBackend mb;
+        ASSERT_EQ(GDEFSSQLITE_OK, gdefssqlite_model_backend(sqlite_dir_.c_str(),
+                                      &o, NULL, &mb));
+        wrap_(&mb);
+        ASSERT_EQ(GDEFSTOR_OK, gdefstor_store_open(&mb, NULL, NULL, &store_));
+      }
     } else {
       ASSERT_EQ(GDEFSMEMORY_OK, gdefsmemory_store_create(NULL, NULL, &store_));
     }

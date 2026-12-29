@@ -70,6 +70,9 @@ extern "C" {
 #define GDEFCORE_LANGUAGES_MAX 64
 /** Most subtags of a declared tag. */
 #define GDEFCORE_LANGUAGE_SUBTAGS_MAX 8
+/** Room for the declared languages as text, with its NUL. */
+#define GDEFCORE_LANGUAGE_LIST_SIZE                                            \
+  (GDEFCORE_LANGUAGES_MAX * GDEFCORE_LANGUAGE_TAG_SIZE)
 /** The kernel setting that declares the site's languages. */
 #define GDEFCORE_SETTING_LANGUAGES "core.languages"
 
@@ -80,6 +83,14 @@ extern "C" {
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_language_tag(const char * tag,
     size_t len, char out[GDEFCORE_LANGUAGE_TAG_SIZE], size_t * out_len);
+
+/**
+ * @brief The languages the site declares, in its spelling, separated by single
+ * spaces, the default first. A stored list that cannot be read is `en`.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_language_declared(
+    GDEFCORE_Catalog * catalog, char out[GDEFCORE_LANGUAGE_LIST_SIZE],
+    size_t * out_len);
 
 /**
  * @brief The site's default language: the first it declares.
