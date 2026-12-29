@@ -30,6 +30,8 @@
 
 #include <gtest/gtest.h>
 
+#include "declare_languages.h"
+
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -275,6 +277,89 @@ void CountRun(GDEFCORE_Request * request, const char * machine,
   *hits += 1;
   ASSERT_EQ(GDEFCORE_OK,
       gdefcore_request_set_resolution(request, machine, machine_len));
+}
+
+/* A path alias may not begin where the site serves something of its own, or
+ * where a language's prefix does. */
+TEST_F(Form, AnAliasThatIsAReservedPathOrALanguagePrefixIsRefusedAtSigning) {
+  Login();
+  GDEFCORE_Field title = Field("title", 0, 0, 200, 0, 0, 0, NULL);
+  Define(&title, 1);
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  Create(id);
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr"));
+  GDEFCORE_Value value;
+  const char * text;
+  size_t len;
+  OneValue(&value, "title", "About", &text, &len);
+  for (const char * alias : {"fr/about", "admin/x", "/en", "v", "defiant.css"}) {
+    char * token = NULL;
+    size_t n = 0;
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_form_sign(catalog_, request_, keyring_, root_, sizeof root_,
+            session_.data(), session_.size(), "edit", 4, id, strlen(id), "en",
+            2, &value, 1, alias, strlen(alias), &token, &n))
+        << alias;
+    EXPECT_EQ(nullptr, token);
+    char * why = NULL;
+    size_t why_len = 0;
+    EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_form_alias_check(catalog_, alias,
+                                        strlen(alias), &why, &why_len));
+    ASSERT_NE(nullptr, why) << alias;
+    EXPECT_NE(std::string::npos,
+        std::string(why, why_len).find("cannot begin with"));
+    gdefcore_text_free(catalog_, why);
+  }
+  for (const char * alias : {"about", "de/about", "french", ""}) {
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_form_alias_check(catalog_, alias,
+                               strlen(alias), NULL, NULL))
+        << alias;
+  }
+}
+
+TEST_F(Form, ASlugThatIsSuchAPathTakesANumber) {
+  Login();
+  GDEFCORE_Field title = Field("title", 0, 0, 200, 0, 0, 0, NULL);
+  Define(&title, 1);
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr"));
+  for (const auto & one : {std::pair<const char *, const char *>{"Fr", "fr-2"},
+           {"Admin", "admin-2"}, {"Friday", "friday"}}) {
+    char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+    Create(id);
+    GDEFCORE_Value value;
+    const char * text;
+    size_t len;
+    OneValue(&value, "title", one.first, &text, &len);
+    int conflict = 0;
+    ASSERT_EQ(GDEFCORE_OK,
+        Submit(Sign(id, &value, 1, NULL, 0), &conflict));
+    char * path = NULL;
+    size_t n = 0;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_form_alias(catalog_, id, strlen(id), &path, &n));
+    EXPECT_EQ(one.second, std::string(path, n));
+    gdefcore_text_free(catalog_, path);
+  }
+}
+
+TEST_F(Form, ASubmitWhoseAliasBecameAPrefixStagesNothing) {
+  Login();
+  GDEFCORE_Field title = Field("title", 0, 0, 200, 0, 0, 0, NULL);
+  Define(&title, 1);
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  Create(id);
+  GDEFCORE_Value value;
+  const char * text;
+  size_t len;
+  OneValue(&value, "title", "About", &text, &len);
+  std::string token = Sign(id, &value, 1, "de/about", 8);
+  ASSERT_FALSE(token.empty());
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en de"));
+  uint64_t before = Version(id);
+  int conflict = 0;
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, Submit(token, &conflict));
+  EXPECT_EQ(0, conflict);
+  EXPECT_EQ(before, Version(id));
 }
 
 }  // namespace

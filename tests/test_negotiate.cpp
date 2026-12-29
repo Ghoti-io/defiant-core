@@ -1,0 +1,685 @@
+/*
+ * SPDX-License-Identifier: LGPL-3.0-only
+ *
+ * Copyright (C) 2026 Corey Pennycuff
+ *
+ * This file is part of Ghoti.io Defiant Core.
+ *
+ * Ghoti.io Defiant Core is free software: you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public License version
+ * 3 as published by the Free Software Foundation.
+ *
+ * Ghoti.io Defiant Core is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/**
+ * @file
+ *
+ * Choosing a request's language: the methods and their order, what each reads,
+ * `Vary`, the paths that have no prefixed form, the settings and what a
+ * language's prefix may not collide with.
+ */
+
+#include <ghoti.io/defiant-core/defiant-core.h>
+
+#include <gtest/gtest.h>
+
+#include "declare_languages.h"
+#include "fail_nth.h"
+#include "grants_fixture.h"
+#include "size_structs.h"
+
+#include <stdint.h>
+#include <string.h>
+
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+using gfx::GrantsFixture;
+using gfx::kTenant;
+using gfx::ModDef;
+
+namespace {
+
+typedef std::vector<std::string> Strings;
+typedef std::map<std::string, std::string> Headers;
+
+const char kSettingType[] = "core.setting";
+const char kSession[] = "sid";
+
+/* One request, and the input that points into it. */
+struct Ask {
+  std::string path;
+  std::string query;
+  std::string host = "example.com";
+  Headers headers; /* keys in lower case */
+  GDEFCORE_Language_Input in;
+
+  Ask(const std::string & p, const Headers & h = Headers(),
+      const std::string & q = std::string())
+      : path(p), query(q), headers(h) {}
+
+  static int Header(void * data, const char * name, size_t n,
+      const char ** value, size_t * len) {
+    const Ask * a = static_cast<const Ask *>(data);
+    std::string key(name, n);
+    for (char & c : key) {
+      c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    }
+    auto at = a->headers.find(key);
+    if (at == a->headers.end()) {
+      return 0;
+    }
+    *value = at->second.data();
+    *len = at->second.size();
+    return 1;
+  }
+
+  const GDEFCORE_Language_Input * Input() {
+    memset(&in, 0, sizeof in);
+    in.size = sizeof in;
+    in.scheme = "https";
+    in.scheme_len = 5;
+    in.host = host.data();
+    in.host_len = host.size();
+    in.site_host = host.data();
+    in.site_host_len = host.size();
+    in.path = path.data();
+    in.path_len = path.size();
+    in.query = query.data();
+    in.query_len = query.size();
+    in.header = Header;
+    in.header_data = this;
+    in.session_cookie = kSession;
+    in.session_cookie_len = sizeof kSession - 1;
+    return &in;
+  }
+};
+
+struct Got {
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  std::string tag, method, path, vary;
+  size_t prefix = 0;
+  bool uncacheable = false;
+};
+
+Got Decode(GDEFCORE_Result rc, const GDEFCORE_Language_Choice & c) {
+  Got g;
+  g.rc = rc;
+  if (rc != GDEFCORE_OK) {
+    return g;
+  }
+  g.tag.assign(c.tag, c.tag_len);
+  g.method.assign(c.method, c.method_len);
+  g.path.assign(c.path, c.path_len);
+  for (size_t i = 0; i < c.nvary; i++) {
+    g.vary += (i == 0 ? "" : ", ") + std::string(c.vary[i]);
+  }
+  g.prefix = c.prefix_len;
+  g.uncacheable = c.uncacheable != 0;
+  return g;
+}
+
+Headers Accept(const std::string & value) {
+  return Headers{{"accept-language", value}};
+}
+
+class Negotiate : public GrantsFixture {
+ protected:
+  void SetUp() override {
+    GrantsFixture::SetUp();
+    ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr pt-BR"));
+  }
+
+  /* A member, so that it outlives the catalog that allocates through it. */
+  FailNth fail_;
+
+  Got Choose(Ask a) {
+    GDEFCORE_Language_Choice c;
+    memset(&c, 0, sizeof c);
+    c.size = sizeof c;
+    GDEFCORE_Result rc = gdefcore_language_choose(catalog_, a.Input(), &c);
+    return Decode(rc, c);
+  }
+
+  /* Stage one setting and apply. "" when it was saved, else the refusal. */
+  std::string Set(const std::string & name, const std::string & value) {
+    GDEFCORE_Changeset * cs = NULL;
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_settings_declare(catalog_));
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    GDEFCORE_Result rc = gdefcore_settings_stage(cs, name.data(), name.size(),
+        value.data(), value.size(), NULL);
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_changeset_apply(cs, kSettingType, strlen(kSettingType));
+    }
+    std::string why;
+    if (rc != GDEFCORE_OK) {
+      size_t n = 0;
+      const char * r = gdefcore_changeset_refusal(cs, &n);
+      why = r == NULL ? "refused" : std::string(r, n);
+    }
+    gdefcore_changeset_destroy(cs);
+    return why;
+  }
+
+  void Methods(const std::string & list) {
+    ASSERT_EQ("", Set(GDEFCORE_SETTING_LANGUAGE_METHODS, list));
+  }
+
+  std::string Get(const std::string & name) {
+    char * v = NULL;
+    size_t n = 0;
+    if (gdefcore_settings_get(catalog_, name.data(), name.size(), &v, &n,
+            NULL) != GDEFCORE_OK) {
+      return "<invalid>";
+    }
+    std::string out(v, n);
+    gdefcore_text_free(catalog_, v);
+    return out;
+  }
+
+  /* An alias entity as a form leaves it: a draft, or published. */
+  std::string Alias(const std::string & path, bool published) {
+    static const char kAlias[] = "core.alias";
+    int kind = 0;
+    if (gdefcore_type_kind(catalog_, kAlias, strlen(kAlias), &kind) !=
+        GDEFCORE_OK) {
+      GDEFCORE_Field f[3];
+      const char * names[3] = {"path", "target", "lang"};
+      memset(f, 0, sizeof f);
+      for (int i = 0; i < 3; i++) {
+        f[i].size = sizeof f[i];
+        f[i].name = names[i];
+        f[i].name_len = strlen(names[i]);
+        f[i].required = 1;
+      }
+      EXPECT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog_, kAlias,
+          strlen(kAlias), GDEFCORE_TYPE_CONTENT, f, 3));
+    }
+    char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_create(catalog_, kAlias, strlen(kAlias), id, NULL));
+    const char * names[3] = {"path", "target", "lang"};
+    const char * texts[3] = {path.c_str(), id, "en"};
+    size_t lens[3] = {path.size(), strlen(id), 2};
+    GDEFCORE_Value v[3];
+    memset(v, 0, sizeof v);
+    for (int i = 0; i < 3; i++) {
+      v[i].size = sizeof v[i];
+      v[i].field = names[i];
+      v[i].field_len = strlen(names[i]);
+      v[i].texts = &texts[i];
+      v[i].text_lens = &lens[i];
+      v[i].count = 1;
+    }
+    GDEFCORE_Changeset * cs = NULL;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    GDEFCORE_Result rc = published
+        ? gdefcore_entity_save(cs, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, v, 3)
+        : gdefcore_entity_save_draft(cs, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2,
+              v, 3);
+    EXPECT_EQ(GDEFCORE_OK, rc);
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+    return id;
+  }
+};
+
+/* ---- the paths ---------------------------------------------------------------- */
+
+TEST(NegotiatePaths, ASiteRelativePathStartsWithOneSlashAndHoldsNoControlSpaceOrBackslash) {
+  for (const char * ok : {"/", "/a", "/a/b.c?d=e#f", "/fr/", "/%09/x", "/a//b"}) {
+    EXPECT_TRUE(gdefcore_language_path_relative(ok, strlen(ok))) << ok;
+  }
+  for (const char * bad : {"", "a", "//e.x", "/\\e.x", "/a\\b", "/\t/e.x",
+           "/a b", "/a\r\nX:", "https://e.x", "/\x7f"}) {
+    EXPECT_FALSE(gdefcore_language_path_relative(bad, strlen(bad))) << bad;
+  }
+  EXPECT_FALSE(gdefcore_language_path_relative("/a\0b", 4));
+  EXPECT_FALSE(gdefcore_language_path_relative(NULL, 0));
+}
+
+TEST(NegotiatePaths, TheExcludedSegmentsAreOneTableAndViewsMayNotBeAPrefix) {
+  Strings all;
+  for (size_t i = 0; i < gdefcore_language_excluded_count(); i++) {
+    all.push_back(gdefcore_language_excluded_at(i));
+  }
+  EXPECT_EQ((Strings{"admin", "login", "logout", "language", "account",
+                "assets", "files", "alive", "ready", "defiant.js",
+                "defiant.css"}),
+      all);
+  EXPECT_EQ(nullptr, gdefcore_language_excluded_at(all.size()));
+  for (const char * p : {"/admin", "/admin/", "/admin/x", "admin/x",
+           "/defiant.css", "/assets/a"}) {
+    EXPECT_TRUE(gdefcore_language_path_excluded(p, strlen(p))) << p;
+  }
+  for (const char * p : {"/", "/administrator", "/a/admin", "/v/x", "/Admin"}) {
+    EXPECT_FALSE(gdefcore_language_path_excluded(p, strlen(p))) << p;
+  }
+  EXPECT_TRUE(gdefcore_language_segment_reserved("v", 1));
+  EXPECT_TRUE(gdefcore_language_segment_reserved("files", 5));
+  EXPECT_FALSE(gdefcore_language_segment_reserved("fr", 2));
+}
+
+/* ---- the default list: the prefix, then the browser --------------------------- */
+
+TEST_F(Negotiate, APrefixWinsOverTheBrowserAndSaysNothingAboutVary) {
+  Got g = Choose(Ask("/fr/about", Accept("en")));
+  ASSERT_EQ(GDEFCORE_OK, g.rc);
+  EXPECT_EQ("fr", g.tag);
+  EXPECT_EQ(GDEFCORE_LANGUAGE_METHOD_URL_PREFIX, g.method);
+  EXPECT_EQ("/about", g.path);
+  EXPECT_EQ(3u, g.prefix);
+  EXPECT_EQ("", g.vary);
+  /* The default has a prefix too. */
+  g = Choose(Ask("/en/about", Accept("fr")));
+  EXPECT_EQ("en", g.tag);
+  EXPECT_EQ("/about", g.path);
+  /* A prefix is the tag in lower case, and matches exact bytes. */
+  EXPECT_EQ("pt-BR", Choose(Ask("/pt-br/x")).tag);
+  g = Choose(Ask("/pt-BR/x"));
+  EXPECT_EQ("en", g.tag);
+  EXPECT_EQ("/pt-BR/x", g.path);
+}
+
+TEST_F(Negotiate, TheFrontPageHasAPrefixedForm) {
+  for (const char * p : {"/fr", "/fr/"}) {
+    Got g = Choose(Ask(p));
+    ASSERT_EQ(GDEFCORE_OK, g.rc) << p;
+    EXPECT_EQ("fr", g.tag) << p;
+    EXPECT_EQ("/", g.path) << p;
+  }
+}
+
+TEST_F(Negotiate, TheBrowserIsAskedByWeightAndItsAnswerVaries) {
+  Got g = Choose(Ask("/about", Accept("de, fr-CA;q=0.9, en;q=0.5")));
+  ASSERT_EQ(GDEFCORE_OK, g.rc);
+  EXPECT_EQ("fr", g.tag);
+  EXPECT_EQ(GDEFCORE_LANGUAGE_METHOD_BROWSER, g.method);
+  EXPECT_EQ("/about", g.path);
+  EXPECT_EQ(0u, g.prefix);
+  EXPECT_EQ("Accept-Language", g.vary);
+  /* Weight before position, position between equals, any casing. */
+  EXPECT_EQ("fr", Choose(Ask("/", Accept("en;q=0.1, FR;q=0.2"))).tag);
+  EXPECT_EQ("fr", Choose(Ask("/", Accept("fr, en"))).tag);
+  EXPECT_EQ("pt-BR", Choose(Ask("/", Accept("PT-br;Q=1.000"))).tag);
+}
+
+TEST_F(Negotiate, WhenNothingNamesALanguageItIsTheDefaultAndStillVaries) {
+  for (const Headers & h : {Headers(), Accept("de"), Accept("*"), Accept("pt"),
+           Accept("de, *, pt"), Accept("")}) {
+    Got g = Choose(Ask("/about", h));
+    ASSERT_EQ(GDEFCORE_OK, g.rc);
+    EXPECT_EQ("en", g.tag);
+    EXPECT_EQ("", g.method);
+    EXPECT_EQ("Accept-Language", g.vary);
+  }
+}
+
+TEST_F(Negotiate, ARefusedLanguageIsNeverChosen) {
+  EXPECT_EQ("en", Choose(Ask("/", Accept("fr;q=0, en"))).tag);
+  EXPECT_EQ("en", Choose(Ask("/", Accept("fr-CA, fr;q=0, en;q=0.1"))).tag);
+  EXPECT_EQ("en", Choose(Ask("/", Accept("fr, fr;q=0.000"))).tag);
+  /* Refusing a narrower range does not refuse its parent. */
+  EXPECT_EQ("fr", Choose(Ask("/", Accept("fr-CA;q=0, fr"))).tag);
+  /* A range that covers a declared language refuses it, and a more specific
+   * one takes it back. */
+  EXPECT_EQ("pt-BR", Choose(Ask("/", Accept("pt;q=0, pt-BR"))).tag);
+  EXPECT_EQ("fr", Choose(Ask("/", Accept("pt;q=0, pt-BR-x-a, fr"))).tag);
+}
+
+TEST_F(Negotiate, AMalformedHeaderKeepsItsGoodItemsAndALongOneIsIgnored) {
+  for (const char * h : {";;q=x, fr, <junk>", "en;q=2, fr", "en;q=1.001, fr",
+           "en;level=1, fr", "en;q=, fr", ",,,fr,", "en;q=0.5555, fr",
+           "  fr  ;  q=0.3 "}) {
+    Got g = Choose(Ask("/", Accept(h)));
+    ASSERT_EQ(GDEFCORE_OK, g.rc) << h;
+    EXPECT_EQ("fr", g.tag) << h;
+  }
+  /* 64 ranges are read; the 65th is not. */
+  std::string many;
+  for (int i = 0; i < 63; i++) {
+    many += "de,";
+  }
+  EXPECT_EQ("fr", Choose(Ask("/", Accept(many + "fr"))).tag);
+  EXPECT_EQ("en", Choose(Ask("/", Accept(many + "de,fr"))).tag);
+  std::string longest = "fr," + std::string(4096 - 3, ' ');
+  EXPECT_EQ("fr", Choose(Ask("/", Accept(longest))).tag);
+  Got g = Choose(Ask("/", Accept(longest + " ")));
+  EXPECT_EQ("en", g.tag);
+  EXPECT_EQ("Accept-Language", g.vary);
+}
+
+TEST_F(Negotiate, AnUndeclaredPrefixIsPartOfThePath) {
+  Got g = Choose(Ask("/de/about"));
+  ASSERT_EQ(GDEFCORE_OK, g.rc);
+  EXPECT_EQ("en", g.tag);
+  EXPECT_EQ("/de/about", g.path);
+}
+
+TEST_F(Negotiate, APrefixOnAnExcludedPathAndAPathThatLeavesTheSiteAreNotPages) {
+  for (const char * p : {"/fr/admin", "/fr/assets/x/y", "/fr/defiant.css",
+           "/en/login", "/fr//evil.example", "/fr/\\evil.example",
+           "//evil.example", "/\\evil.example", "/a b", ""}) {
+    EXPECT_EQ(GDEFCORE_ERR_INVALID, Choose(Ask(p)).rc) << p;
+  }
+}
+
+TEST_F(Negotiate, AnExcludedPathIsNotNegotiated) {
+  for (const char * p : {"/admin", "/defiant.css", "/files/x"}) {
+    Got g = Choose(Ask(p, Accept("fr")));
+    ASSERT_EQ(GDEFCORE_OK, g.rc) << p;
+    EXPECT_EQ("en", g.tag);
+    EXPECT_EQ("", g.method);
+    EXPECT_EQ("", g.vary);
+    EXPECT_EQ(p, g.path);
+  }
+}
+
+/* ---- the other methods and the order ------------------------------------------ */
+
+TEST_F(Negotiate, TheQueryParameterNamesALanguageAndJunkAsksTheNextMethod) {
+  Methods("core.url_prefix core.query core.browser");
+  Got g = Choose(Ask("/about", Accept("en"), "x=1&language=FR-ca"));
+  EXPECT_EQ("fr", g.tag);
+  EXPECT_EQ(GDEFCORE_LANGUAGE_METHOD_QUERY, g.method);
+  EXPECT_EQ("", g.vary);
+  EXPECT_EQ("fr", Choose(Ask("/", Headers(), "lang%75age=fr")).tag);
+  for (const char * junk : {"language=%00", "language=", "language",
+           "language=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+           "languages=fr", "language=de"}) {
+    g = Choose(Ask("/about", Accept("pt-BR"), junk));
+    EXPECT_EQ("pt-BR", g.tag) << junk;
+    EXPECT_EQ("Accept-Language", g.vary) << junk;
+  }
+}
+
+TEST_F(Negotiate, ACookieAboveTheBrowserWinsAndIsAlwaysNamedInVary) {
+  Methods("core.url_prefix core.cookie core.browser");
+  Headers h = Accept("en");
+  h["cookie"] = "a=1; lang=fr; lang=en";
+  Got g = Choose(Ask("/about", h));
+  EXPECT_EQ("fr", g.tag);
+  EXPECT_EQ("Cookie", g.vary);
+  h["cookie"] = "lang=\"fr\"";
+  EXPECT_EQ("fr", Choose(Ask("/", h)).tag);
+  for (const char * bad : {"lang=de", "lang=", "xlang=fr", "lang", ""}) {
+    h["cookie"] = bad;
+    g = Choose(Ask("/", h));
+    EXPECT_EQ("en", g.tag) << bad;
+    EXPECT_EQ("Cookie, Accept-Language", g.vary) << bad;
+  }
+}
+
+TEST_F(Negotiate, TheSessionCookieIsNoLanguageCookie) {
+  Methods("core.cookie");
+  Headers h;
+  h["cookie"] = "lang=fr";
+  Ask a("/", h);
+  GDEFCORE_Language_Choice c;
+  memset(&c, 0, sizeof c);
+  c.size = sizeof c;
+  a.Input();
+  a.in.session_cookie = "lang";
+  a.in.session_cookie_len = 4;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_language_choose(catalog_, &a.in, &c));
+  EXPECT_EQ(0u, c.method_len);
+}
+
+TEST_F(Negotiate, TheBrowserAboveThePrefixWinsAndThePrefixIsStillTakenOff) {
+  Methods("core.browser core.url_prefix");
+  Got g = Choose(Ask("/fr/about", Accept("en")));
+  EXPECT_EQ("en", g.tag);
+  EXPECT_EQ(GDEFCORE_LANGUAGE_METHOD_BROWSER, g.method);
+  EXPECT_EQ("/about", g.path);
+  EXPECT_EQ(3u, g.prefix);
+  EXPECT_EQ("Accept-Language", g.vary);
+  g = Choose(Ask("/fr/about", Accept("de")));
+  EXPECT_EQ("fr", g.tag);
+}
+
+TEST_F(Negotiate, AnEmptyListShowsTheDefaultAndAMethodThatIsGoneIsSkipped) {
+  Methods("");
+  EXPECT_EQ("", Get(GDEFCORE_SETTING_LANGUAGE_METHODS));
+  Got g = Choose(Ask("/fr/about", Accept("fr")));
+  EXPECT_EQ("en", g.tag);
+  EXPECT_EQ("/fr/about", g.path);
+  EXPECT_EQ("", g.vary);
+  Methods("shop.geo core.browser");
+  EXPECT_EQ("fr", Choose(Ask("/", Accept("fr"))).tag);
+}
+
+TEST_F(Negotiate, ASiteWithOneLanguageSendsNoVary) {
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en"));
+  Methods("core.url_prefix core.cookie core.browser");
+  Got g = Choose(Ask("/about", Accept("fr")));
+  EXPECT_EQ("en", g.tag);
+  EXPECT_EQ("", g.vary);
+}
+
+TEST_F(Negotiate, ARenamedPrefixReplacesTheTag) {
+  ASSERT_EQ("", Set(GDEFCORE_SETTING_LANGUAGE_PREFIXES,
+                    " FR=francais  pt-br=br "));
+  EXPECT_EQ("fr=francais pt-BR=br", Get(GDEFCORE_SETTING_LANGUAGE_PREFIXES));
+  EXPECT_EQ("fr", Choose(Ask("/francais/x")).tag);
+  EXPECT_EQ("pt-BR", Choose(Ask("/br")).tag);
+  Got g = Choose(Ask("/fr/x"));
+  EXPECT_EQ("en", g.tag);
+  EXPECT_EQ("/fr/x", g.path);
+}
+
+/* ---- the request -------------------------------------------------------------- */
+
+TEST_F(Negotiate, TheRequestIsGivenTheDeclaredTagThatMatched) {
+  GDEFCORE_Request * r = Req();
+  Ask a("/about", Accept("FR-ca"));
+  GDEFCORE_Language_Choice c;
+  memset(&c, 0, sizeof c);
+  c.size = sizeof c;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_language_negotiate(catalog_, r, a.Input(), &c));
+  size_t n = 0;
+  const char * lang = gdefcore_request_language(r, &n);
+  ASSERT_NE(nullptr, lang);
+  EXPECT_EQ("fr", std::string(lang, n));
+  EXPECT_EQ("fr", std::string(c.tag, c.tag_len));
+  /* Nothing named: the request is left without one. */
+  GDEFCORE_Request * other = Req();
+  Ask b("/about");
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_language_negotiate(catalog_, other, b.Input(), NULL));
+  EXPECT_EQ(nullptr, gdefcore_request_language(other, &n));
+  /* A path that is no page leaves it as it was. */
+  Ask bad("/fr/admin", Accept("fr"));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_language_negotiate(catalog_, other, bad.Input(), NULL));
+  EXPECT_EQ(nullptr, gdefcore_request_language(other, &n));
+}
+
+/* ---- what the settings refuse -------------------------------------------------- */
+
+TEST_F(Negotiate, AListOfMethodsOrPrefixesThatIsNotOneIsNotSaved) {
+  for (const char * bad : {"core.nothing", "core.browser core.browser",
+           "browser", "a..b", ".b", "a.", "A.b"}) {
+    EXPECT_NE("", Set(GDEFCORE_SETTING_LANGUAGE_METHODS, bad)) << bad;
+  }
+  std::string many;
+  for (int i = 0; i < 17; i++) {
+    many += "m.n" + std::to_string(i) + " ";
+  }
+  EXPECT_NE("", Set(GDEFCORE_SETTING_LANGUAGE_METHODS, many));
+  for (const char * bad : {"fr", "fr=", "=x", "fr=A", "fr=a/b",
+           "fr=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "f_r=x", "fr=x en=x",
+           "fr=x FR=y"}) {
+    EXPECT_NE("", Set(GDEFCORE_SETTING_LANGUAGE_PREFIXES, bad)) << bad;
+  }
+  EXPECT_EQ(GDEFCORE_LANGUAGE_METHODS_DEFAULT,
+      Get(GDEFCORE_SETTING_LANGUAGE_METHODS));
+  EXPECT_EQ("", Get(GDEFCORE_SETTING_LANGUAGE_PREFIXES));
+}
+
+TEST_F(Negotiate, APrefixThatIsAReservedPathOrAnotherLanguagesIsRefused) {
+  for (const char * word : {"admin", "v", "files", "language"}) {
+    std::string why =
+        Set(GDEFCORE_SETTING_LANGUAGE_PREFIXES, std::string("fr=") + word);
+    EXPECT_NE(std::string::npos, why.find(word)) << why;
+  }
+  /* A pair for a language not declared yet is held to them too. */
+  EXPECT_NE("", Set(GDEFCORE_SETTING_LANGUAGE_PREFIXES, "de=admin"));
+  /* The default's own prefix, taken by another language. */
+  std::string why = Set(GDEFCORE_SETTING_LANGUAGE_PREFIXES, "fr=en");
+  EXPECT_NE(std::string::npos, why.find("both")) << why;
+  /* Or by declaring a language whose tag another was renamed to. */
+  ASSERT_EQ("", Set(GDEFCORE_SETTING_LANGUAGE_PREFIXES, "fr=de"));
+  why = Set(GDEFCORE_SETTING_LANGUAGES, "en fr de");
+  EXPECT_NE(std::string::npos, why.find("both")) << why;
+  EXPECT_EQ("en fr pt-BR", Get(GDEFCORE_SETTING_LANGUAGES));
+  /* And a language tag that is a reserved word. */
+  why = Set(GDEFCORE_SETTING_LANGUAGES, "en admin");
+  EXPECT_NE(std::string::npos, why.find("admin")) << why;
+}
+
+TEST_F(Negotiate, APrefixThatAnAliasBeginsWithIsRefusedADraftsIncluded) {
+  Alias("de/uber", true);
+  Alias("it/draft", false);
+  std::string why = Set(GDEFCORE_SETTING_LANGUAGES, "en de");
+  EXPECT_NE(std::string::npos, why.find("de/uber")) << why;
+  why = Set(GDEFCORE_SETTING_LANGUAGES, "en it");
+  EXPECT_NE(std::string::npos, why.find("it/draft")) << why;
+  why = Set(GDEFCORE_SETTING_LANGUAGE_PREFIXES, "fr=it");
+  EXPECT_NE(std::string::npos, why.find("it/draft")) << why;
+  EXPECT_EQ("", Set(GDEFCORE_SETTING_LANGUAGES, "en fr es"));
+}
+
+TEST_F(Negotiate, ReturningThePrefixesToTheDefaultIsCheckedToo) {
+  ASSERT_EQ("", Set(GDEFCORE_SETTING_LANGUAGE_PREFIXES, "fr=francais"));
+  Alias("fr/page", true);
+  std::string why = Set(GDEFCORE_SETTING_LANGUAGE_PREFIXES, "");
+  EXPECT_NE(std::string::npos, why.find("fr/page")) << why;
+  EXPECT_EQ("fr=francais", Get(GDEFCORE_SETTING_LANGUAGE_PREFIXES));
+}
+
+TEST_F(Negotiate, AModuleWhoseRouteIsAPrefixIsNotEnabledAndAShadowedOneStillDisables) {
+  ModDef * shop = NewMod("shop");
+  shop->Route("shop.deals", "/de/deals", "Deals");
+  ASSERT_EQ(GDEFCORE_OK, Install(shop));
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en de"));
+  EXPECT_NE(GDEFCORE_OK, Enable("shop", {}));
+  EXPECT_NE(std::string::npos, last_error_.find("shop")) << last_error_;
+  EXPECT_NE(std::string::npos, last_error_.find("\"de\"")) << last_error_;
+  /* With no such language it enables; then the language is refused. */
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en"));
+  ASSERT_EQ(GDEFCORE_OK, Enable("shop", {})) << last_error_;
+  std::string why = Set(GDEFCORE_SETTING_LANGUAGES, "en de");
+  EXPECT_NE(std::string::npos, why.find("shop")) << why;
+  EXPECT_EQ(GDEFCORE_OK, Disable("shop"));
+  EXPECT_EQ("", Set(GDEFCORE_SETTING_LANGUAGES, "en de"));
+}
+
+/* ---- allocation failure -------------------------------------------------------- */
+
+TEST_F(Negotiate, EveryFailedAllocationIsOutOfMemoryAndNeverAWrongLanguage) {
+  FailNth & fail = fail_;
+  Close();
+  catalog_alloc_ = &fail.alloc;
+  Open();
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr"));
+  ASSERT_EQ("", Set(GDEFCORE_SETTING_LANGUAGE_PREFIXES, "fr=francais"));
+  Methods("core.url_prefix core.cookie core.browser");
+  long failures = 0;
+  for (long n = 1; n < 5000; n++) {
+    GDEFCORE_Request * r = Req();
+    Ask a("/francais/about", Accept("en"));
+    fail.seen = 0;
+    fail.target = n;
+    fail.armed = true;
+    GDEFCORE_Result rc =
+        gdefcore_language_negotiate(catalog_, r, a.Input(), NULL);
+    fail.armed = false;
+    size_t len = 0;
+    const char * lang = gdefcore_request_language(r, &len);
+    if (fail.seen < n) {
+      ASSERT_EQ(GDEFCORE_OK, rc) << n;
+      EXPECT_EQ("fr", std::string(lang == NULL ? "" : lang, len));
+      break;
+    }
+    failures += 1;
+    /* A read that survives its failed allocation may still succeed; then it
+     * must be right. */
+    if (rc == GDEFCORE_OK) {
+      EXPECT_EQ("fr", std::string(lang == NULL ? "" : lang, len)) << n;
+    } else {
+      EXPECT_EQ(GDEFCORE_ERR_OOM, rc) << n;
+      EXPECT_EQ(nullptr, lang) << n;
+    }
+  }
+  EXPECT_GT(failures, 0);
+}
+
+/* ---- the structs --------------------------------------------------------------- */
+
+TEST_F(Negotiate, EveryStructTheNegotiationApiTakesIsCheckedAtItsOwnSize) {
+  std::map<std::string, size_structs::Probe> probes;
+  probes["GDEFCORE_Language_Input"] = [&, this](size_t size) {
+    Ask a("/fr");
+    GDEFCORE_Language_Choice c;
+    memset(&c, 0, sizeof c);
+    c.size = sizeof c;
+    a.Input();
+    a.in.size = size;
+    return gdefcore_language_choose(catalog_, &a.in, &c) == GDEFCORE_OK;
+  };
+  probes["GDEFCORE_Language_Choice"] = [&, this](size_t size) {
+    Ask a("/fr");
+    GDEFCORE_Language_Choice c;
+    memset(&c, 0, sizeof c);
+    c.size = size;
+    return gdefcore_language_choose(catalog_, a.Input(), &c) == GDEFCORE_OK;
+  };
+  probes["GDEFCORE_Language_Method"] = [](size_t size) {
+    GDEFCORE_Language_Method m;
+    memset(&m, 0, sizeof m);
+    m.size = size;
+    return gdefcore_language_method_builtin(GDEFCORE_LANGUAGE_METHOD_BROWSER,
+               strlen(GDEFCORE_LANGUAGE_METHOD_BROWSER), &m) == GDEFCORE_OK;
+  };
+  size_structs::Run("tests/test_negotiate.cpp", probes);
+}
+
+TEST(NegotiateMethods, EveryBuiltInIsFoundByItsNameAndSaysWhetherItIsInTheUrl) {
+  const std::pair<const char *, int> all[] = {{"core.url_prefix", 1},
+      {"core.browser", 0}, {"core.query", 1}, {"core.cookie", 0}};
+  for (const auto & one : all) {
+    GDEFCORE_Language_Method m;
+    memset(&m, 0, sizeof m);
+    m.size = sizeof m;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_language_method_builtin(one.first,
+                               strlen(one.first), &m));
+    EXPECT_EQ(one.first, std::string(m.name, m.name_len));
+    EXPECT_EQ(one.second, m.in_url) << one.first;
+    EXPECT_NE(nullptr, m.label);
+    EXPECT_NE(nullptr, m.description);
+  }
+  GDEFCORE_Language_Method m;
+  memset(&m, 0, sizeof m);
+  m.size = sizeof m;
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_language_method_builtin("core.account", 12, &m));
+}
+
+}  // namespace
+
+int main(int argc, char ** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}

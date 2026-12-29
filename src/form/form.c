@@ -638,6 +638,76 @@ static GDEFCORE_Result choose_alias(const FormField * fields, size_t nfields,
   return cat_dup(catalog, buf, n, out);
 }
 
+GDEFCORE_Result gdefcore_form_alias_check(GDEFCORE_Catalog * catalog,
+    const char * alias, size_t alias_len, char ** out_reason,
+    size_t * out_len) {
+  char why[256];
+  GDEFCORE_Result rc;
+  if (out_reason != NULL) {
+    *out_reason = NULL;
+  }
+  if (out_len != NULL) {
+    *out_len = 0;
+  }
+  if (catalog == NULL || (alias == NULL && alias_len != 0)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  if (alias_len == 0) {
+    return GDEFCORE_OK;
+  }
+  rc = gdefcore_lang_alias_collision(catalog, alias, alias_len, why,
+      sizeof why);
+  if (rc != GDEFCORE_OK || why[0] == '\0') {
+    return rc;
+  }
+  if (out_reason != NULL) {
+    rc = cat_dup(catalog, why, strlen(why), out_reason);
+    if (rc != GDEFCORE_OK) {
+      return rc;
+    }
+    if (out_len != NULL) {
+      *out_len = strlen(why);
+    }
+  }
+  return GDEFCORE_ERR_INVALID;
+}
+
+/* A slug of the title that a path may not begin with takes a number after it. A
+ * slug holds no slash, so it is its own first segment. */
+static GDEFCORE_Result usable_slug(GDEFCORE_Catalog * catalog, char ** io,
+    size_t * io_len) {
+  char why[256];
+  char next[kMaxAlias];
+  size_t n = 0;
+  unsigned i;
+  char * slug = *io;
+  GDEFCORE_Result rc = gdefcore_lang_alias_collision(catalog, slug, *io_len,
+      why, sizeof why);
+  /* One past the number of languages finds a free one, whatever the site's
+   * prefixes are. */
+  for (i = 2; rc == GDEFCORE_OK && why[0] != '\0' &&
+              i < GDEFCORE_LANGUAGES_MAX + 3;
+      i++) {
+    int k = snprintf(next, sizeof next, "%.*s-%u", (int)*io_len, slug, i);
+    if (k <= 0 || (size_t)k >= sizeof next) {
+      return GDEFCORE_ERR_LIMIT;
+    }
+    n = (size_t)k;
+    rc = gdefcore_lang_alias_collision(catalog, next, n, why, sizeof why);
+  }
+  if (rc != GDEFCORE_OK || n == 0) {
+    return rc;
+  }
+  rc = cat_dup(catalog, next, n, io);
+  if (rc != GDEFCORE_OK) {
+    *io = slug;
+    return rc;
+  }
+  gdefcore_text_free(catalog, slug);
+  *io_len = n;
+  return GDEFCORE_OK;
+}
+
 static GDEFCORE_Result principal_of(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, GDEFCORE_Keyring * keyring, const uint8_t * root,
     size_t root_len, const char * session, size_t session_len,
@@ -1750,6 +1820,14 @@ static GDEFCORE_Result sign_opened(GDEFCORE_Catalog * catalog,
   } else {
     rc = choose_alias(opened.fields, opened.nfields, alias, alias_len,
         &opened.alias, &opened.alias_len, catalog);
+    /* A given alias the site cannot serve is refused; one made from the title
+     * is given another. */
+    if (rc == GDEFCORE_OK && alias_len > 0) {
+      rc = gdefcore_form_alias_check(catalog, opened.alias, opened.alias_len,
+          NULL, NULL);
+    } else if (rc == GDEFCORE_OK && opened.alias_len > 0) {
+      rc = usable_slug(catalog, &opened.alias, &opened.alias_len);
+    }
   }
   if (rc != GDEFCORE_OK) {
     opened_free(catalog, &opened);
@@ -2203,6 +2281,11 @@ static GDEFCORE_Result submit_impl(GDEFCORE_Catalog * catalog,
     /* The plain route does not seal, and a personal value is never stored
      * as text (AD-19): refuse before anything is written. */
     rc = GDEFCORE_ERR_INVALID;
+  }
+  /* The languages may have moved since the form was signed. */
+  if (rc == GDEFCORE_OK && opened.alias_len > 0) {
+    rc = gdefcore_form_alias_check(catalog, opened.alias, opened.alias_len,
+        NULL, NULL);
   }
   if (rc != GDEFCORE_OK) {
     opened_free(catalog, &opened);

@@ -52,6 +52,9 @@
 
 #define GDEFCORE_SIZE_STRUCTS(X) \
   X(GDEFCORE_Permission, "tests/test_condition.cpp") \
+  X(GDEFCORE_Language_Input, "tests/test_negotiate.cpp") \
+  X(GDEFCORE_Language_Choice, "tests/test_negotiate.cpp") \
+  X(GDEFCORE_Language_Method, "tests/test_negotiate.cpp") \
   X(GDEFCORE_Access_Permission, "tests/test_grants.cpp") \
   X(GDEFCORE_Access_Matrix_Row, "tests/test_grants.cpp") \
   X(GDEFCORE_Access_List, "tests/test_grants.cpp") \

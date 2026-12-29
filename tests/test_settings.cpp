@@ -280,7 +280,7 @@ TEST_F(Settings, TheKernelDeclaresTheTitleAndATaglineAndAModuleAddsItsOwn) {
   GDEFCORE_Setting s;
   memset(&s, 0, sizeof s);
   s.size = sizeof s;
-  EXPECT_EQ(8u, gdefcore_settings_count(catalog_));
+  EXPECT_EQ(10u, gdefcore_settings_count(catalog_));
   ASSERT_EQ(GDEFCORE_OK, gdefcore_settings_at(catalog_, 0, &s));
   EXPECT_EQ("core.site_title", std::string(s.name, s.name_len));
   EXPECT_EQ("core.site", std::string(s.group, s.group_len));
@@ -298,17 +298,21 @@ TEST_F(Settings, TheKernelDeclaresTheTitleAndATaglineAndAModuleAddsItsOwn) {
   GDEFCORE_Settings_Group g;
   memset(&g, 0, sizeof g);
   g.size = sizeof g;
-  ASSERT_EQ(3u, gdefcore_settings_group_count(catalog_));
+  ASSERT_EQ(4u, gdefcore_settings_group_count(catalog_));
   ASSERT_EQ(GDEFCORE_OK, gdefcore_settings_group_at(catalog_, 0, &g));
-  EXPECT_EQ("core.site", std::string(g.key, g.key_len));
+  EXPECT_EQ("core.language", std::string(g.key, g.key_len));
+  EXPECT_EQ(3u, g.count);
   ASSERT_EQ(GDEFCORE_OK, gdefcore_settings_group_at(catalog_, 1, &g));
-  EXPECT_EQ("shop.keys", std::string(g.key, g.key_len));
+  EXPECT_EQ("core.site", std::string(g.key, g.key_len));
+  EXPECT_EQ(2u, g.count);
   ASSERT_EQ(GDEFCORE_OK, gdefcore_settings_group_at(catalog_, 2, &g));
+  EXPECT_EQ("shop.keys", std::string(g.key, g.key_len));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_settings_group_at(catalog_, 3, &g));
   EXPECT_EQ("shop.limits", std::string(g.key, g.key_len));
   EXPECT_EQ(3u, g.count);
   /* A module that is disabled declares nothing: its setting is none. */
   ASSERT_EQ(GDEFCORE_OK, Disable("shop"));
-  EXPECT_EQ(3u, gdefcore_settings_count(catalog_));
+  EXPECT_EQ(5u, gdefcore_settings_count(catalog_));
   EXPECT_EQ("<invalid>", Get("shop.limit"));
 }
 
@@ -570,14 +574,14 @@ TEST_F(Settings, AFormDeclaresLanguagesInTheirOneSpellingAndRefusesAListThatIsNo
   uint64_t before = Epoch();
   for (const std::string & bad : {std::string("en bad_tag"), std::string("fr en FR"),
                                   std::string("  ")}) {
-    EXPECT_EQ(GDEFCORE_ERR_INVALID, Save(editor_, "core.site", {{"core.languages", bad}}))
+    EXPECT_EQ(GDEFCORE_ERR_INVALID, Save(editor_, "core.language", {{"core.languages", bad}}))
         << bad;
     EXPECT_NE(std::string::npos, message_.find("Nothing was saved.")) << message_;
   }
-  Save(editor_, "core.site", {{"core.languages", "en bad_tag"}});
+  Save(editor_, "core.language", {{"core.languages", "en bad_tag"}});
   EXPECT_NE(std::string::npos, message_.find("bad_tag")) << message_;
   EXPECT_EQ(before, Epoch());
-  ASSERT_EQ(GDEFCORE_OK, Save(editor_, "core.site", {{"core.languages", " EN  fr-ca "}}))
+  ASSERT_EQ(GDEFCORE_OK, Save(editor_, "core.language", {{"core.languages", " EN  fr-ca "}}))
       << message_;
   EXPECT_EQ("en fr-CA", Get("core.languages"));
   /* Staged past the form: the same spelling and the same refusal. */
@@ -965,10 +969,10 @@ TEST_F(Settings, ApplyRefusesASettingNobodyDeclaresALocalValueAsAnEntityAndABadV
   struct Case { const char * name; const char * group; const char * value; const char * serial; bool ok; };
   const Case cases[] = {
       {"core.tagline", "core.site", "fine", NULL, true},
-      {"core.languages", "core.site", "en fr-CA", NULL, true},
-      {"core.languages", "core.site", "en EN", NULL, false},
+      {"core.languages", "core.language", "en fr-CA", NULL, true},
+      {"core.languages", "core.language", "en EN", NULL, false},
       /* Not the spelling it is stored in. */
-      {"core.languages", "core.site", "fr-ca", NULL, false},
+      {"core.languages", "core.language", "fr-ca", NULL, false},
       {"nobody.declared", "core.site", "x", NULL, false},
       {"core.tagline", "core.elsewhere", "x", NULL, false},
       {"shop.api_key", "shop.keys", kSecret, NULL, false},

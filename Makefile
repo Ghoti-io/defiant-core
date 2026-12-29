@@ -1266,9 +1266,10 @@ fuzz-run-$2: $$(FUZZ_APP_DIR)/$1
 endef
 
 $(eval $(call fuzz-rule,fuzz_changeset,changeset))
+$(eval $(call fuzz-rule,fuzz_language,language))
 
 fuzz: ## Build and run every fuzzer for $(FUZZ_TIME) seconds each
-fuzz: fuzz-run-changeset
+fuzz: fuzz-run-changeset fuzz-run-language
 
 fuzz-clean: ## Remove the fuzz build (keeps the corpus)
 	-@rm -rf $(FUZZ_DIR)

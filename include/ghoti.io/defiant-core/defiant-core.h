@@ -50,6 +50,7 @@
 #include <ghoti.io/defiant-core/menu.h>
 #include <ghoti.io/defiant-core/message.h>
 #include <ghoti.io/defiant-core/module.h>
+#include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/plan.h>
 #include <ghoti.io/defiant-core/relation.h>
 #include <ghoti.io/defiant-core/render.h>

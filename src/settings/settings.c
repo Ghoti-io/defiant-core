@@ -36,6 +36,7 @@
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/module.h>
 #include <ghoti.io/defiant-core/request.h>
+#include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/settings.h>
 
 #include <ghoti.io/defiant-storage/model.h>
@@ -68,15 +69,26 @@ static const struct {
   const char * label;
   const char * description;
   size_t max_length;
+  const char * group;
 } kBuiltin[GDEFCORE_SETTINGS_BUILTIN] = {
     {GDEFCORE_SETTING_SITE_TITLE, "text", "My site", "Site title",
         "The name of the site, drawn by the site name widget on every page.",
-        120},
+        120, "site"},
     {GDEFCORE_SETTING_TAGLINE, "text", "", "Tagline",
-        "A short line under the name of the site. Empty shows none.", 200},
+        "A short line under the name of the site. Empty shows none.", 200,
+        "site"},
     {GDEFCORE_SETTING_LANGUAGES, "text", "en", "Languages",
         "The languages of the site, the default first, separated by spaces.",
-        0},
+        0, "language"},
+    {GDEFCORE_SETTING_LANGUAGE_METHODS, "text",
+        GDEFCORE_LANGUAGE_METHODS_DEFAULT, "Language methods",
+        "How a visitor's language is chosen: method names separated by spaces, "
+        "the first asked first. Empty shows every visitor the default.",
+        0, "language"},
+    {GDEFCORE_SETTING_LANGUAGE_PREFIXES, "text", "", "Language path prefixes",
+        "Path prefixes to use instead of the tags, as tag=prefix separated by "
+        "spaces.",
+        0, "language"},
 };
 
 /* ---- the value rules ---------------------------------------------------------- */
@@ -306,20 +318,45 @@ static int value_same(const GDEFCORE_Setting * s, const char * a, size_t an,
 /* The longest reason a value is refused with. */
 enum { kWhy = 160 };
 
-static int is_languages(const GDEFCORE_Setting * s) {
-  return s->builtin && span_eq(s->name, s->name_len, GDEFCORE_SETTING_LANGUAGES,
-                           sizeof GDEFCORE_SETTING_LANGUAGES - 1);
+/* The built-in settings whose stored text has one spelling, and the room the
+ * longest of them needs. */
+enum {
+  kNotCanon = -1,
+  kCanonLanguages = 0,
+  kCanonMethods,
+  kCanonPrefixes,
+  kCanonKinds,
+  kCanon = GDEFCORE_LANGUAGE_PREFIXES_SIZE
+};
+
+_Static_assert(GDEFCORE_LANGUAGE_PREFIXES_SIZE >= GDEFCORE_LANGUAGE_LIST_SIZE &&
+                   GDEFCORE_LANGUAGE_PREFIXES_SIZE >=
+                       GDEFCORE_LANGUAGE_METHODS_SIZE,
+    "the canonical text buffer holds every canonical setting");
+
+static int canon_kind(const GDEFCORE_Setting * s) {
+  static const char * const kNames[kCanonKinds] = {GDEFCORE_SETTING_LANGUAGES,
+      GDEFCORE_SETTING_LANGUAGE_METHODS, GDEFCORE_SETTING_LANGUAGE_PREFIXES};
+  int i;
+  for (i = 0; s->builtin && i < kCanonKinds; i++) {
+    if (span_eq(s->name, s->name_len, kNames[i], strlen(kNames[i]))) {
+      return i;
+    }
+  }
+  return kNotCanon;
 }
 
 /*
  * Whether @p v may be saved as @p s. @p why, of kWhy bytes, says why not.
  * @p out, when not NULL, takes the text to store, of @p out_len bytes: @p v
- * itself, or for the list of languages its one spelling, in @p list.
+ * itself, or for a setting with one spelling that spelling, in @p canon.
  */
 static int value_ok(const GDEFCORE_Setting * s, const char * v, size_t n,
-    char * why, char list[GDEFCORE_LANGUAGE_LIST_SIZE], const char ** out,
-    size_t * out_len) {
+    char * why, char canon[kCanon], const char ** out, size_t * out_len) {
   const char * fixed = "";
+  int kind = canon_kind(s);
+  size_t len = 0;
+  int ok = 1;
   if (!gdefcore_settings_check(s->type, s->type_len, s->minimum,
           s->minimum_len, s->maximum, s->maximum_len, s->max_length, v, n,
           &fixed)) {
@@ -330,17 +367,21 @@ static int value_ok(const GDEFCORE_Setting * s, const char * v, size_t n,
     *out = v;
     *out_len = n;
   }
-  if (is_languages(s)) {
-    size_t len = 0;
-    if (!gdefcore_lang_list(v, n, list, &len, why, kWhy)) {
-      return 0;
-    }
-    if (out != NULL) {
-      *out = list;
-      *out_len = len;
-    }
+  if (kind == kNotCanon) {
+    return 1;
   }
-  return 1;
+  if (kind == kCanonLanguages) {
+    ok = gdefcore_lang_list(v, n, canon, &len, why, kWhy);
+  } else if (kind == kCanonMethods) {
+    ok = gdefcore_lang_method_list(v, n, canon, &len, why, kWhy);
+  } else {
+    ok = gdefcore_lang_prefix_list(v, n, canon, &len, why, kWhy);
+  }
+  if (ok && out != NULL) {
+    *out = canon;
+    *out_len = len;
+  }
+  return ok;
 }
 
 /* ---- the catalog of settings ---------------------------------------------------- */
@@ -411,7 +452,7 @@ static GDEFCORE_Result defs_load(GDEFCORE_Catalog * catalog,
     s->maximum = "";
     s->max_length = kBuiltin[i].max_length;
     s->builtin = 1;
-    set_group(s, "core", 4, "site", 4);
+    set_group(s, "core", 4, kBuiltin[i].group, strlen(kBuiltin[i].group));
   }
   for (i = 0; i < nmod; i++) {
     const GDEFCORE_Module_Declared_Setting * m = d->items[i];
@@ -1074,10 +1115,10 @@ GDEFCORE_Result gdefcore_settings_stage(GDEFCORE_Changeset * changeset,
     rc = GDEFCORE_ERR_INVALID;
   } else {
     char why[kWhy];
-    char list[GDEFCORE_LANGUAGE_LIST_SIZE];
+    char canon[kCanon];
     const char * stored = "";
     size_t stored_len = 0;
-    if (!value_ok(s, value == NULL ? "" : value, value_len, why, list, &stored,
+    if (!value_ok(s, value == NULL ? "" : value, value_len, why, canon, &stored,
             &stored_len)) {
       char text[kWhy + 160];
       int k = snprintf(text, sizeof text, "%.*s: %s.", (int)s->label_len,
@@ -1288,9 +1329,9 @@ GDEFCORE_Result gdefcore_settings_save(GDEFCORE_Catalog * catalog,
   Pending * pending = NULL;
   size_t npending = 0;
   GDEFCORE_Changeset * cs = NULL;
-  /* The list of languages in the spelling it is stored in: one change at most,
-   * since a setting is changed once. */
-  char list[GDEFCORE_LANGUAGE_LIST_SIZE];
+  /* The text of each setting that has one spelling: a setting is changed once,
+   * so one buffer each. */
+  char canon[kCanonKinds][kCanon];
   const char * values[GDEFCORE_SETTINGS_SAVE_MAX];
   size_t lens[GDEFCORE_SETTINGS_SAVE_MAX];
   size_t written = 0;
@@ -1343,7 +1384,9 @@ GDEFCORE_Result gdefcore_settings_save(GDEFCORE_Catalog * catalog,
       }
     }
     if (!value_ok(s, changes[i].value == NULL ? "" : changes[i].value,
-            changes[i].value_len, why, list, &values[i], &lens[i])) {
+            changes[i].value_len, why,
+            canon[canon_kind(s) == kNotCanon ? 0 : canon_kind(s)], &values[i],
+            &lens[i])) {
       char tail[kWhy + 32];
       snprintf(tail, sizeof tail, " %s. Nothing was saved.", why);
       (void)say(catalog, out_message, out_message_len, "", s->label, s->label_len,
@@ -1595,6 +1638,130 @@ static GDEFCORE_Result refuse(GDEFCORE_Changeset * cs, const char * a,
   return GDEFCORE_ERR_INVALID;
 }
 
+/* What a changeset does to the two settings that say which prefixes there are:
+ * the declared languages and the renamed prefixes. */
+typedef struct Relang {
+  int touched;
+  /* For each, the text the changeset leaves (NULL: as it is stored now), or
+   * that it returns to the default. */
+  char * text[kCanonKinds];
+  size_t len[kCanonKinds];
+  int cleared[kCanonKinds];
+} Relang;
+
+static void relang_free(Relang * r) {
+  int i;
+  for (i = 0; i < kCanonKinds; i++) {
+    free(r->text[i]);
+  }
+}
+
+static GDEFCORE_Result relang_written(Relang * r, int kind, const char * value,
+    size_t len) {
+  if (kind != kCanonLanguages && kind != kCanonPrefixes) {
+    return GDEFCORE_OK;
+  }
+  free(r->text[kind]);
+  r->text[kind] = (char *)malloc(len + 1);
+  if (r->text[kind] == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  if (len > 0) {
+    memcpy(r->text[kind], value, len);
+  }
+  r->text[kind][len] = '\0';
+  r->len[kind] = len;
+  r->touched = 1;
+  return GDEFCORE_OK;
+}
+
+static GDEFCORE_Result relang_cleared(GDEFCORE_Catalog * catalog,
+    const char * id, size_t id_len, Relang * r) {
+  char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char * name = NULL;
+  size_t n = 0;
+  int present = 0;
+  GDEFCORE_Result rc;
+  if (gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
+    return GDEFCORE_OK;
+  }
+  rc = read_field(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, canon, "name", &name,
+      &n, &present);
+  if (rc == GDEFCORE_OK && present) {
+    if (span_eq(name, n, GDEFCORE_SETTING_LANGUAGES,
+            sizeof GDEFCORE_SETTING_LANGUAGES - 1)) {
+      r->cleared[kCanonLanguages] = 1;
+      r->touched = 1;
+    } else if (span_eq(name, n, GDEFCORE_SETTING_LANGUAGE_PREFIXES,
+                   sizeof GDEFCORE_SETTING_LANGUAGE_PREFIXES - 1)) {
+      r->cleared[kCanonPrefixes] = 1;
+      r->touched = 1;
+    }
+  }
+  gdefcore_text_free(catalog, name);
+  return rc;
+}
+
+/* No prefix the changeset would leave may collide with another path. */
+static GDEFCORE_Result relang_check(GDEFCORE_Changeset * cs, const Relang * r) {
+  static const struct {
+    int kind;
+    const char * name;
+    const char * fallback;
+  } kBoth[2] = {{kCanonLanguages, GDEFCORE_SETTING_LANGUAGES, "en"},
+      {kCanonPrefixes, GDEFCORE_SETTING_LANGUAGE_PREFIXES, ""}};
+  GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(cs);
+  char canon[2][kCanon];
+  size_t len[2] = {0, 0};
+  char why[400];
+  size_t i;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  if (!r->touched) {
+    return GDEFCORE_OK;
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < 2; i++) {
+    int kind = kBoth[i].kind;
+    char * now = NULL;
+    size_t now_len = 0;
+    const char * text = r->text[kind];
+    size_t text_len = r->len[kind];
+    char bad[kWhy];
+    int ok;
+    if (text == NULL && !r->cleared[kind]) {
+      rc = gdefcore_settings_get(catalog, kBoth[i].name,
+          strlen(kBoth[i].name), &now, &now_len, NULL);
+      if (rc != GDEFCORE_OK) {
+        break;
+      }
+      text = now;
+      text_len = now_len;
+    } else if (text == NULL) {
+      text = kBoth[i].fallback;
+      text_len = strlen(text);
+    }
+    ok = kind == kCanonLanguages
+             ? gdefcore_lang_list(text, text_len, canon[i], &len[i], bad,
+                   sizeof bad)
+             : gdefcore_lang_prefix_list(text, text_len, canon[i], &len[i],
+                   bad, sizeof bad);
+    if (!ok) {
+      /* A stored value that cannot be read reads as the default. */
+      len[i] = strlen(kBoth[i].fallback);
+      memcpy(canon[i], kBoth[i].fallback, len[i] + 1);
+    }
+    gdefcore_text_free(catalog, now);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_lang_prefix_collision(catalog, cs, canon[0], len[0],
+        canon[1], len[1], why, sizeof why);
+  }
+  if (rc == GDEFCORE_OK && why[0] != '\0') {
+    (void)gdefcore_changeset_set_refusal(cs, why, strlen(why));
+    rc = GDEFCORE_ERR_INVALID;
+  }
+  return rc;
+}
+
 GDEFCORE_Result gdefcore_settings_vet(GDEFCORE_Changeset * changeset) {
   GDEFCORE_Catalog * catalog;
   size_t touched;
@@ -1602,12 +1769,14 @@ GDEFCORE_Result gdefcore_settings_vet(GDEFCORE_Changeset * changeset) {
   Defs d;
   int loaded = 0;
   GDEFCORE_Result rc = GDEFCORE_OK;
+  Relang relang;
   if (changeset == NULL) {
     return GDEFCORE_ERR_INVALID;
   }
   catalog = gdefcore_changeset_catalog(changeset);
   touched = gdefcore_changeset_touched_count(changeset);
   memset(&d, 0, sizeof d);
+  memset(&relang, 0, sizeof relang);
   for (i = 0; rc == GDEFCORE_OK && i < touched; i++) {
     const char * id = NULL;
     size_t id_len = 0;
@@ -1631,8 +1800,12 @@ GDEFCORE_Result gdefcore_settings_vet(GDEFCORE_Changeset * changeset) {
     char why[kWhy];
     if (gdefcore_changeset_touched_at(changeset, i, &id, &id_len, &type,
             &type_len, &op) != GDEFCORE_OK ||
-        type == NULL || !span_eq(type, type_len, kType, sizeof kType - 1) ||
-        op == GDEFCORE_TOUCH_CLEAR || op == GDEFCORE_TOUCH_UNPUBLISH) {
+        type == NULL || !span_eq(type, type_len, kType, sizeof kType - 1)) {
+      continue;
+    }
+    if (op == GDEFCORE_TOUCH_CLEAR || op == GDEFCORE_TOUCH_UNPUBLISH) {
+      /* The setting returns to its default, which may move a prefix too. */
+      rc = relang_cleared(catalog, id, id_len, &relang);
       continue;
     }
     if (gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
@@ -1679,10 +1852,10 @@ GDEFCORE_Result gdefcore_settings_vet(GDEFCORE_Changeset * changeset) {
       } else if (!s->local && !pv) {
         rc = refuse(changeset, "The setting ", name, nn, " has no value.");
       } else if (!s->local) {
-        char list[GDEFCORE_LANGUAGE_LIST_SIZE];
+        char canon[kCanon];
         const char * stored = "";
         size_t stored_len = 0;
-        if (!value_ok(s, value, vn, why, list, &stored, &stored_len)) {
+        if (!value_ok(s, value, vn, why, canon, &stored, &stored_len)) {
           char tail[kWhy + 8];
           snprintf(tail, sizeof tail, " %s.", why);
           rc = refuse(changeset, "", s->label, s->label_len, tail);
@@ -1692,6 +1865,8 @@ GDEFCORE_Result gdefcore_settings_vet(GDEFCORE_Changeset * changeset) {
           snprintf(tail, sizeof tail, " must be written \"%.*s\".",
               (int)(stored_len > 300 ? 300 : stored_len), stored);
           rc = refuse(changeset, "", s->label, s->label_len, tail);
+        } else {
+          rc = relang_written(&relang, canon_kind(s), value, vn);
         }
       }
     }
@@ -1703,6 +1878,10 @@ GDEFCORE_Result gdefcore_settings_vet(GDEFCORE_Changeset * changeset) {
   if (loaded) {
     defs_free(catalog, &d);
   }
+  if (rc == GDEFCORE_OK) {
+    rc = relang_check(changeset, &relang);
+  }
+  relang_free(&relang);
   return rc;
 }
 

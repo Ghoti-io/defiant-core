@@ -84,15 +84,19 @@ extern "C" {
 /** The label of that permission. */
 #define GDEFCORE_SETTINGS_EDIT_LABEL "Edit settings"
 
-/** The kernel's settings: the site title, the tagline and the languages. */
+/** The kernel's settings: the site title and the tagline, and in the group
+ * ::GDEFCORE_SETTINGS_LANGUAGE_GROUP the languages, how a visitor's is chosen
+ * and their path prefixes. */
 #define GDEFCORE_SETTING_SITE_TITLE "core.site_title"
 #define GDEFCORE_SETTING_TAGLINE "core.tagline"
-/* ::GDEFCORE_SETTING_LANGUAGES (language.h) is the third. */
-/** The group of the kernel's settings, `<module>.<group>`. */
+/* ::GDEFCORE_SETTING_LANGUAGES (language.h),
+ * ::GDEFCORE_SETTING_LANGUAGE_METHODS and
+ * ::GDEFCORE_SETTING_LANGUAGE_PREFIXES (negotiate.h) are the others. */
+/** The group of the site's own settings, `<module>.<group>`. */
 #define GDEFCORE_SETTINGS_CORE_GROUP "core.site"
 
 /** How many settings the kernel declares. */
-#define GDEFCORE_SETTINGS_BUILTIN 3
+#define GDEFCORE_SETTINGS_BUILTIN 5
 /** Longest `<module>.<group>` key, in bytes. */
 #define GDEFCORE_SETTING_GROUP_MAX 160
 /** Longest text value of a setting that declares no length, in bytes. */

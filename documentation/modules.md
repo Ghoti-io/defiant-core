@@ -83,6 +83,11 @@ module's own: a service of another module under the name is not it. A missing
 service, another version, or a table without the function is an error naming
 the route or the variable.
 
+**Language prefixes.** Apply refuses to enable a module whose route begins with
+a declared language's path prefix (settings.md, `core.language_prefixes`), and
+the refusal names both: `/fr/...` could not mean the two. Disabling or updating
+a module is never refused for it; after an update the prefix shadows the route.
+
 **Validation.** `gdefcore_module_enable()` checks the module's own tables by
 themselves, and stages nothing when they are wrong (a name outside the prefix,
 a malformed field, a handler that is not the module's own, a title that is not

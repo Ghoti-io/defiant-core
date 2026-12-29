@@ -30,6 +30,7 @@
 #include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/language.h>
+#include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/request.h>
 #include <ghoti.io/defiant-storage/query.h>
 
@@ -66,6 +67,72 @@ int gdefcore_lang_canon(const char * tag, size_t len,
 int gdefcore_lang_list(const char * in, size_t len,
     char out[GDEFCORE_LANGUAGE_LIST_SIZE], size_t * out_len, char * why,
     size_t why_cap);
+
+/*
+ * The declaration in force, into @p out: tags one space apart, the default
+ * first. @p request, which may be NULL, remembers it for the epoch.
+ */
+GDEFCORE_Result gdefcore_lang_declared(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, char out[GDEFCORE_LANGUAGE_LIST_SIZE],
+    size_t * out_len);
+
+/*
+ * The tags of the declared @p list among @p out's asked tag and its
+ * truncations, the longest first, appended to @p out.
+ */
+void gdefcore_lang_chain_in(const char * list, size_t len,
+    GDEFCORE_Chain * out);
+
+/* The two stored lists of negotiate.h at their longest. */
+#define GDEFCORE_LANGUAGE_PREFIXES_SIZE                                        \
+  (GDEFCORE_LANGUAGES_MAX *                                                    \
+          (GDEFCORE_LANGUAGE_TAG_SIZE + GDEFCORE_LANGUAGE_PREFIX_MAX + 1) +    \
+      1)
+#define GDEFCORE_LANGUAGE_METHODS_SIZE                                         \
+  (GDEFCORE_LANGUAGE_METHODS_MAX * (GDEFCORE_LANGUAGE_METHOD_NAME_MAX + 1) + 1)
+
+/*
+ * core.language_methods and core.language_prefixes as they are stored, from
+ * @p in. 0, with a sentence naming what is wrong in @p why, for one that may
+ * not be saved. An empty list is one.
+ */
+int gdefcore_lang_method_list(const char * in, size_t len,
+    char out[GDEFCORE_LANGUAGE_METHODS_SIZE], size_t * out_len, char * why,
+    size_t why_cap);
+int gdefcore_lang_prefix_list(const char * in, size_t len,
+    char out[GDEFCORE_LANGUAGE_PREFIXES_SIZE], size_t * out_len, char * why,
+    size_t why_cap);
+
+/* One range of an Accept-Language: it points into the header. */
+typedef struct GDEFCORE_Accept_Range {
+  const char * tag; /* a tag, or "*" */
+  size_t len;
+  int q; /* in thousandths */
+} GDEFCORE_Accept_Range;
+
+/* The ranges of @p in, at most the first 64 that are ones; none of a header
+ * that is too long. */
+size_t gdefcore_lang_accept_parse(const char * in, size_t len,
+    GDEFCORE_Accept_Range out[GDEFCORE_ACCEPT_LANGUAGE_RANGES_MAX]);
+
+/*
+ * The collisions of a language's prefix. Each leaves @p why, a buffer of
+ * @p why_cap bytes, empty when there is none, and otherwise holding a sentence
+ * that names it.
+ */
+/* The declaration @p declared with the pairs @p pairs, both as stored, against
+ * the reserved paths, each other, the enabled modules' routes as @p projection
+ * would leave them, and every alias. */
+GDEFCORE_Result gdefcore_lang_prefix_collision(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_Changeset * projection, const char * declared,
+    size_t declared_len, const char * pairs, size_t pairs_len, char * why,
+    size_t why_cap);
+/* The routes of the modules @p changeset enables, against the prefixes. */
+GDEFCORE_Result gdefcore_lang_module_collision(GDEFCORE_Changeset * changeset,
+    char * why, size_t why_cap);
+/* A path alias against the reserved paths and the prefixes. */
+GDEFCORE_Result gdefcore_lang_alias_collision(GDEFCORE_Catalog * catalog,
+    const char * alias, size_t alias_len, char * why, size_t why_cap);
 
 /*
  * The order a read in @p lang falls back through. NULL @p lang is the

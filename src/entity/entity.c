@@ -6432,6 +6432,16 @@ GDEFCORE_Result gdefcore_changeset_apply(GDEFCORE_Changeset * changeset,
     }
     rc = gdefcore_module_vet(changeset->catalog->host,
         changeset->catalog->tenant, changeset->catalog->tenant_len, changeset);
+    /* A module is not enabled over a language's path prefix; disabling and
+     * updating one are never refused for it (negotiate.h). */
+    if (rc == GDEFCORE_OK) {
+      char why[400];
+      rc = gdefcore_lang_module_collision(changeset, why, sizeof why);
+      if (rc == GDEFCORE_OK && why[0] != '\0') {
+        (void)gdefcore_changeset_set_refusal(changeset, why, strlen(why));
+        rc = GDEFCORE_ERR_INVALID;
+      }
+    }
     if (rc != GDEFCORE_OK) {
       gdefcore_module_clear_pending(changeset->catalog->host);
       return rc;

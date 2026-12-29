@@ -884,6 +884,60 @@
 #define GDEFCORE_View_Result GHOTIIO_DEFCORE(GDEFCORE_View_Result)
 #define gdefcore_language_tag GHOTIIO_DEFCORE(gdefcore_language_tag)
 #define gdefcore_language_default GHOTIIO_DEFCORE(gdefcore_language_default)
+#define gdefcore_language_method_builtin \
+  GHOTIIO_DEFCORE(gdefcore_language_method_builtin)
+#define gdefcore_language_call_host GHOTIIO_DEFCORE(gdefcore_language_call_host)
+#define gdefcore_language_call_path GHOTIIO_DEFCORE(gdefcore_language_call_path)
+#define gdefcore_language_call_query \
+  GHOTIIO_DEFCORE(gdefcore_language_call_query)
+#define gdefcore_language_call_parameter \
+  GHOTIIO_DEFCORE(gdefcore_language_call_parameter)
+#define gdefcore_language_call_cookie \
+  GHOTIIO_DEFCORE(gdefcore_language_call_cookie)
+#define gdefcore_language_call_header \
+  GHOTIIO_DEFCORE(gdefcore_language_call_header)
+#define gdefcore_language_call_principal \
+  GHOTIIO_DEFCORE(gdefcore_language_call_principal)
+#define gdefcore_language_call_match \
+  GHOTIIO_DEFCORE(gdefcore_language_call_match)
+#define gdefcore_language_report_tag \
+  GHOTIIO_DEFCORE(gdefcore_language_report_tag)
+#define gdefcore_language_report_prefix \
+  GHOTIIO_DEFCORE(gdefcore_language_report_prefix)
+#define gdefcore_language_report_vary \
+  GHOTIIO_DEFCORE(gdefcore_language_report_vary)
+#define gdefcore_language_report_uncacheable \
+  GHOTIIO_DEFCORE(gdefcore_language_report_uncacheable)
+#define gdefcore_language_choose GHOTIIO_DEFCORE(gdefcore_language_choose)
+#define gdefcore_language_negotiate GHOTIIO_DEFCORE(gdefcore_language_negotiate)
+#define gdefcore_language_path_relative \
+  GHOTIIO_DEFCORE(gdefcore_language_path_relative)
+#define gdefcore_language_excluded_count \
+  GHOTIIO_DEFCORE(gdefcore_language_excluded_count)
+#define gdefcore_language_excluded_at \
+  GHOTIIO_DEFCORE(gdefcore_language_excluded_at)
+#define gdefcore_language_path_excluded \
+  GHOTIIO_DEFCORE(gdefcore_language_path_excluded)
+#define gdefcore_language_segment_reserved \
+  GHOTIIO_DEFCORE(gdefcore_language_segment_reserved)
+#define gdefcore_lang_declared GHOTIIO_DEFCORE(gdefcore_lang_declared)
+#define gdefcore_lang_chain_in GHOTIIO_DEFCORE(gdefcore_lang_chain_in)
+#define gdefcore_lang_method_list GHOTIIO_DEFCORE(gdefcore_lang_method_list)
+#define gdefcore_lang_prefix_list GHOTIIO_DEFCORE(gdefcore_lang_prefix_list)
+#define gdefcore_lang_accept_parse GHOTIIO_DEFCORE(gdefcore_lang_accept_parse)
+#define gdefcore_lang_prefix_collision \
+  GHOTIIO_DEFCORE(gdefcore_lang_prefix_collision)
+#define gdefcore_lang_module_collision \
+  GHOTIIO_DEFCORE(gdefcore_lang_module_collision)
+#define gdefcore_lang_alias_collision \
+  GHOTIIO_DEFCORE(gdefcore_lang_alias_collision)
+#define gdefcore_form_alias_check GHOTIIO_DEFCORE(gdefcore_form_alias_check)
+#define GDEFCORE_Language_Header_Fn GHOTIIO_DEFCORE(GDEFCORE_Language_Header_Fn)
+#define GDEFCORE_Language_Input GHOTIIO_DEFCORE(GDEFCORE_Language_Input)
+#define GDEFCORE_Language_Choice GHOTIIO_DEFCORE(GDEFCORE_Language_Choice)
+#define GDEFCORE_Language_Call GHOTIIO_DEFCORE(GDEFCORE_Language_Call)
+#define GDEFCORE_Language_Method GHOTIIO_DEFCORE(GDEFCORE_Language_Method)
+#define GDEFCORE_Accept_Range GHOTIIO_DEFCORE(GDEFCORE_Accept_Range)
 #define gdefcore_lang_canon GHOTIIO_DEFCORE(gdefcore_lang_canon)
 #define gdefcore_lang_list GHOTIIO_DEFCORE(gdefcore_lang_list)
 #define gdefcore_lang_chain GHOTIIO_DEFCORE(gdefcore_lang_chain)

@@ -139,6 +139,12 @@ GDEFCORE_API GDEFCORE_Result gdefcore_form_tree_for(GDEFCORE_Catalog * catalog,
  * A value that fails a constraint is an error and @p out_token is not written.
  * A value for a personal field is ::GDEFCORE_ERR_INVALID, because this token
  * has no subject to seal it for; see gdefcore_form_sign_subject().
+ *
+ * A given @p alias that the site cannot serve, one whose first segment is a
+ * language's prefix or a path the site serves itself
+ * (gdefcore_form_alias_check()), is ::GDEFCORE_ERR_INVALID, and so is submitting
+ * a token that carries one; nothing is staged. With no @p alias, one is made
+ * from the `title` value, and takes a number after it when it is such a path.
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_form_sign(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, GDEFCORE_Keyring * keyring,
@@ -147,6 +153,22 @@ GDEFCORE_API GDEFCORE_Result gdefcore_form_sign(GDEFCORE_Catalog * catalog,
     const char * target, size_t target_len, const char * lang, size_t lang_len,
     const GDEFCORE_Value * values, size_t value_count, const char * alias,
     size_t alias_len, char ** out_token, size_t * out_token_len);
+
+/**
+ * @brief Whether @p alias may be a path alias.
+ *
+ * It may not when its first segment is one the site serves itself
+ * (gdefcore_language_segment_reserved()) or a declared language's prefix. An
+ * empty @p alias is allowed.
+ *
+ * @param out_reason When not NULL and the alias is refused, receives a sentence
+ *   saying why, for gdefcore_text_free().
+ * @return ::GDEFCORE_OK when it may; ::GDEFCORE_ERR_INVALID when it may not;
+ *   ::GDEFCORE_ERR_OOM or a settings read's failure.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_form_alias_check(
+    GDEFCORE_Catalog * catalog, const char * alias, size_t alias_len,
+    char ** out_reason, size_t * out_len);
 
 /**
  * @brief Sign @p values for one @p subject.

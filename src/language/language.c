@@ -193,7 +193,7 @@ int gdefcore_lang_list(const char * in, size_t len,
 
 /* The declaration in force, into @p out. A stored value that cannot be read
  * as one reads as the default. */
-static GDEFCORE_Result declared(GDEFCORE_Catalog * catalog,
+GDEFCORE_Result gdefcore_lang_declared(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, char out[GDEFCORE_LANGUAGE_LIST_SIZE],
     size_t * out_len) {
   char why[128];
@@ -248,7 +248,7 @@ GDEFCORE_Result gdefcore_language_default(GDEFCORE_Catalog * catalog,
   if (catalog == NULL || out == NULL) {
     return GDEFCORE_ERR_INVALID;
   }
-  rc = declared(catalog, NULL, list, &len);
+  rc = gdefcore_lang_declared(catalog, NULL, list, &len);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
@@ -263,37 +263,9 @@ GDEFCORE_Result gdefcore_language_default(GDEFCORE_Catalog * catalog,
   return GDEFCORE_OK;
 }
 
-GDEFCORE_Result gdefcore_lang_chain(GDEFCORE_Catalog * catalog,
-    GDEFCORE_Request * request, const char * lang, size_t lang_len,
+void gdefcore_lang_chain_in(const char * list, size_t len,
     GDEFCORE_Chain * out) {
-  char list[GDEFCORE_LANGUAGE_LIST_SIZE];
-  size_t len = 0;
   size_t n;
-  GDEFCORE_Result rc;
-  out->asked_len = 0;
-  out->asked[0] = '\0';
-  out->n = 0;
-  if (lang != NULL &&
-      !gdefcore_lang_canon(lang, lang_len, out->asked, &out->asked_len)) {
-    return GDEFCORE_ERR_INVALID;
-  }
-  rc = declared(catalog, request, list, &len);
-  if (rc != GDEFCORE_OK) {
-    return rc;
-  }
-  if (lang == NULL) {
-    const char * own = gdefcore_request_language(request, &n);
-    if (own == NULL) {
-      own = list;
-      n = 0;
-      while (n < len && list[n] != ' ') {
-        n += 1;
-      }
-    }
-    memcpy(out->asked, own, n);
-    out->asked[n] = '\0';
-    out->asked_len = n;
-  }
   n = out->asked_len;
   while (n > 0) {
     if (out->n < GDEFSTOR_QUERY_MAX_LANGUAGES &&
@@ -312,6 +284,40 @@ GDEFCORE_Result gdefcore_lang_chain(GDEFCORE_Catalog * catalog,
       n = n > 0 ? n - 1 : 0;
     } while (n > 0 && (n == 1 || out->asked[n - 2] == '-'));
   }
+}
+
+GDEFCORE_Result gdefcore_lang_chain(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * lang, size_t lang_len,
+    GDEFCORE_Chain * out) {
+  char list[GDEFCORE_LANGUAGE_LIST_SIZE];
+  size_t len = 0;
+  size_t n;
+  GDEFCORE_Result rc;
+  out->asked_len = 0;
+  out->asked[0] = '\0';
+  out->n = 0;
+  if (lang != NULL &&
+      !gdefcore_lang_canon(lang, lang_len, out->asked, &out->asked_len)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  rc = gdefcore_lang_declared(catalog, request, list, &len);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  if (lang == NULL) {
+    const char * own = gdefcore_request_language(request, &n);
+    if (own == NULL) {
+      own = list;
+      n = 0;
+      while (n < len && list[n] != ' ') {
+        n += 1;
+      }
+    }
+    memcpy(out->asked, own, n);
+    out->asked[n] = '\0';
+    out->asked_len = n;
+  }
+  gdefcore_lang_chain_in(list, len, out);
   return GDEFCORE_OK;
 }
 

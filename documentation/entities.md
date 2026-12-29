@@ -119,6 +119,38 @@ The setting `core.languages` declares a site's languages, the default first,
 one spelling. A list that is not one is not saved, by any route, and the
 refusal names the tag. A language nobody declared can still be saved.
 
+#### Choosing a web request's language
+
+`gdefcore_language_negotiate()` (negotiate.h) sets a request's language from
+what the request says, before anything is read. The methods the site enables
+(`core.language_methods`) are asked in order, and the first that names a
+declared language, or a tag whose parent is declared, wins; when none does, the
+request is shown in the default. The request is given the declared tag, never
+the text it sent. The built-in methods are:
+
+| method | reads |
+|---|---|
+| `core.url_prefix` | the first segment of the path, `/fr/about` |
+| `core.browser` | `Accept-Language` |
+| `core.query` | `?language=fr` |
+| `core.cookie` | the cookie `lang` |
+
+By default a prefix wins and otherwise the browser's setting does. A method in
+the URL (the prefix, the query) always runs, so that a prefix is taken off the
+path even when a method above it wins. The choice reports what was consulted,
+for `Vary`: every header or cookie a method read, whether or not it won, and
+none on a site with one language.
+
+`Accept-Language` is read by weight, earlier first among equals; a range with
+`q=0` is refused, and so is a declared language whose most specific covering
+range is refused. A malformed range is passed over, only the first 64 ranges
+are read, and a header over 4096 bytes is ignored.
+
+Some first path segments are never negotiated and have no prefixed form
+(`gdefcore_language_excluded_at()`), so `/fr/admin` is not a page. A path that
+is not site-relative (`gdefcore_language_path_relative()`), before or after its
+prefix is taken off, is not one either.
+
 A **resolved** read answers in the first language of a chain that has the
 value. The chain is the declared languages among the tag asked for and its
 truncations (`fr-CA`, then `fr`), then the record's source, where it stops.

@@ -7,9 +7,24 @@ generated form. The header is `settings.h`.
 ## Declared
 
 The kernel declares `core.site_title` (default `My site`), `core.tagline`
-(default empty) and `core.languages` (default `en`: the site's language tags,
-the default first, separated by spaces; [entities.md](entities.md) says what
-they decide), all in the group `core.site`. A module declares its own in its
+(default empty) in the group `core.site`, and in the group `core.language`:
+
+- `core.languages` (default `en`): the site's language tags, the default first,
+  separated by spaces; [entities.md](entities.md) says what they decide.
+- `core.language_methods` (default `core.url_prefix core.browser`): the enabled
+  ways of choosing a visitor's language, in the order they are asked. Empty
+  shows every visitor the default. A name is one of the built-in methods or a
+  module's `<module>.<name>`; none may be listed twice.
+- `core.language_prefixes` (default empty): `tag=prefix` pairs for a language
+  whose path prefix is not its tag in lower case. A prefix is 1 to 35 of
+  `a`-`z`, `0`-`9` and `-`, and two languages may not share one.
+
+A change to the languages or the prefixes is refused, with a sentence naming
+the collision, when a prefix is a path the site serves itself (`admin`,
+`login`, ..., `v`), the first segment of an enabled module's route, or the
+first segment of a path alias, a draft's included. Enabling a module whose
+route begins with a prefix is refused too; disabling and updating a module
+never are. A module declares its own in its
 manifest (modules.md): name `<module>.<name>`, type `text`, `number` or
 `boolean`, default, label, description, group, and optionally
 
