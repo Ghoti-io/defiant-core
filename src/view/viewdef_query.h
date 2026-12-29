@@ -52,7 +52,7 @@ typedef struct VdRequest {
   const char * sort; /* a sort's name; NULL or empty: the first offered */
   size_t sort_len;
   uint64_t page;       /* from 1; 0 is 1 */
-  uint64_t cap;        /* a list's cap where the definition gives none */
+  uint64_t cap;        /* a list's cap where the definition gives none; 0: 100 */
   uint64_t row_budget; /* 0 is none */
   const GDEFSTOR_QueryLanguage * languages;
   size_t language_count;

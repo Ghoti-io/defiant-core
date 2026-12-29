@@ -260,7 +260,7 @@ class ViewQueries : public vdfx::ViewDefFixture {
     request.sort = sort;
     request.sort_len = strlen(sort);
     request.page = page;
-    request.cap = 100;
+    request.cap = cap_;
     request.row_budget = budget_;
     request.languages = &en;
     request.language_count = 1;
@@ -349,6 +349,7 @@ class ViewQueries : public vdfx::ViewDefFixture {
   GDEFSTOR_KeyStore * keys_ = NULL;
   ksrig::Counts counts_;
   uint64_t budget_ = 0;
+  uint64_t cap_ = 100;
   int64_t clock_ = 1000;
 };
 
@@ -456,8 +457,6 @@ class ViewBlog : public ViewQueries {
   }
 };
 
-/* Query() makes one call of the port for the whole page, and reads no record
- * beside it. */
 TEST_F(ViewBlog, APageIsOneQueryAndTheRecordsReadOneAtATime) {
   Blog b = Make(10);
   auto all = [](const std::vector<std::string> &) { return true; };
@@ -519,6 +518,177 @@ TEST_F(ViewBlog, AFilterAndATrimOnATagLabel) {
   got = Query(required);
   EXPECT_EQ(0, got.total);
   EXPECT_EQ(Rows{}, got.rows);
+}
+
+TEST_F(ViewQueries, AListStopsAtItsCapOrTheCallersOrAHundred) {
+  std::vector<W> tags;
+  for (int i = 0; i < 101; i++) {
+    Tag(Id("tagx", i), Id("label", i));
+    tags.push_back(R(Id("tagx", i)));
+  }
+  Put("site.post", "post0001", {{{"title", T("one")}}, {{"tags", tags}}, {}});
+  V v;
+  v.fields = {"tags.label"};
+  auto shown = [&](uint64_t list, uint64_t caller) {
+    v.lists = {{"tags", list, {{"label", 0}}, "", 0}};
+    cap_ = caller;
+    Ran got = Query(v);
+    EXPECT_EQ(GDEFSTOR_OK, got.rc);
+    return got.rows;
+  };
+  Rows got = shown(2, 100);
+  ASSERT_EQ(3u, got.size());
+  EXPECT_EQ("1 1.2/101: 0=label0001", got[2]);
+  EXPECT_EQ(4u, shown(0, 3).size());
+  /* Neither gives one: a hundred, not every item. */
+  got = shown(0, 0);
+  ASSERT_EQ(101u, got.size());
+  EXPECT_EQ("1 1.100/101: 0=label0099", got[100]);
+}
+
+TEST_F(ViewBlog, TheSecondPagePastTheEndAndPageZero) {
+  Make(10);
+  V v;
+  v.fields = {"title"};
+  v.sorts = {{"title", "Title", {{"title", 0}}}};
+  Rows all = Query(v).rows;
+  ASSERT_EQ(9u, all.size());
+  v.page = 4;
+  auto titles = [](const Rows & rows) {
+    Rows out;
+    for (const std::string & row : rows) {
+      out.push_back(row.substr(row.find("0=")));
+    }
+    return out;
+  };
+  Rows every = titles(all);
+  Ran second = Query(v, {}, "", 2);
+  EXPECT_EQ(9, second.total);
+  EXPECT_EQ(Rows(every.begin() + 4, every.begin() + 8), titles(second.rows));
+  EXPECT_EQ("1: " + every[4], second.rows.at(0));
+  EXPECT_EQ(Rows(every.begin() + 8, every.end()),
+      titles(Query(v, {}, "", 3).rows));
+  Ran past = Query(v, {}, "", 4);
+  EXPECT_EQ(GDEFSTOR_OK, past.rc);
+  EXPECT_EQ(9, past.total);
+  EXPECT_EQ(Rows{}, past.rows);
+  EXPECT_EQ(Query(v, {}, "", 1).rows, Query(v, {}, "", 0).rows);
+}
+
+TEST_F(ViewQueries, AHopsConditionANamedFilterAndTrimsWithoutTheirArgument) {
+  ModDef * m = NewMod("blog");
+  m->Path("bobs", gfx::kPost,
+      {ModDef::Field_("author", "(= (path \"username\") \"bob\")")});
+  m->Filter("by", gfx::kPost,
+      "(and (= (path \"author\") $who) (= (path \"title\") $title))",
+      {{"who", GDEFSTOR_FIELD_REFERENCE}, {"title", GDEFSTOR_FIELD_TEXT}});
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK, Enable("blog", {})) << last_error_;
+  Account("acct0001", "ann", "who0001");
+  Account("acct0002", "bob", "who0002");
+  Tag("tagx0001", "red");
+  Tag("tagx0002", "blue");
+  Put("site.post", "post0001",
+      {{{"title", T("one")}, {"author", R("acct0001")}},
+          {{"tags", {R("tagx0001"), R("tagx0002")}}}, {}});
+  Put("site.post", "post0002",
+      {{{"title", T("two")}, {"author", R("acct0002")}}, {}, {}});
+
+  V hop;
+  hop.fields = {"@id", "{blog.bobs}.username"};
+  EXPECT_EQ((Rows{"1: 0=post0001", "2: 0=post0002 1=bob"}), Query(hop).rows);
+
+  V named;
+  named.fields = {"@id"};
+  named.args = {{"u", GDEFCORE_VIEW_SOURCE_URL, ""}};
+  named.Named("blog.by", {{"who", "u", ""}, {"title", "", "two"}});
+  EXPECT_EQ((Rows{"1: 0=post0002"}),
+      Query(named, {{"u", "acct0002"}}).rows);
+  EXPECT_EQ(Rows{}, Query(named, {{"u", "acct0001"}}).rows);
+  EXPECT_EQ(Rows{}, Query(named).rows);
+  named.filters.back().optional = 1;
+  EXPECT_EQ(2u, Query(named).rows.size());
+
+  V trim;
+  trim.fields = {"@id", "tags.label"};
+  trim.args = {{"l", GDEFCORE_VIEW_SOURCE_URL, ""}};
+  trim.lists = {{"tags", 0, {}, "(= field.label $l)", 0}};
+  EXPECT_EQ((Rows{"1: 0=post0001", "1 1.1/1: 1=red", "2: 0=post0002"}),
+      Query(trim, {{"l", "red"}}).rows);
+  /* Required, no value: the parent stays and the list is empty. */
+  EXPECT_EQ((Rows{"1: 0=post0001", "2: 0=post0002"}), Query(trim).rows);
+  /* Optional, no value: every item. */
+  trim.lists[0].optional = 1;
+  EXPECT_EQ((Rows{"1: 0=post0001", "1 1.1/2: 1=red", "1 1.2/2: 1=blue",
+                "2: 0=post0002"}),
+      Query(trim).rows);
+}
+
+TEST_F(ViewQueries, ATrimReadsRecordFactsAndTypeAndRelationRowsArePublished) {
+  ModDef * m = NewMod("blog");
+  m->Relation("blog.link",
+      {{"post", GDEFCORE_RELATION_ENTITY, "site.post"},
+          {"other", GDEFCORE_RELATION_ENTITY, "site.post,site.page"},
+          {"weight", GDEFCORE_RELATION_INTEGER, ""}});
+  m->Path("links", gfx::kPost,
+      {ModDef::Across("blog.link", "post", "other")});
+  m->Path("heavy", gfx::kPost,
+      {ModDef::Across("blog.link", "post", "other", {{"weight", "2"}})});
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK, Enable("blog", {})) << last_error_;
+  Put("site.post", "post0001", {{{"title", T("one")}}, {}, {}});
+  Put("site.post", "post0002", {{{"title", T("two")}}, {}, {}}, "who0002");
+  Put("site.post", "post0003", {{{"title", T("three")}}, {}, {}}, "who0001",
+      false);
+  Put("site.page", "page0001", {{{"title", T("about")}}, {}, {}}, "who0001");
+  auto add = [&](const char * other, const char * weight) {
+    const std::string p = Real("post0001"), o = Real(other);
+    const char * values[3] = {p.c_str(), o.c_str(), weight};
+    size_t lens[3] = {p.size(), o.size(), strlen(weight)};
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_relation_add(catalog_, "blog", 4,
+                               "blog.link", 9, values, lens, 3, NULL, 0, NULL));
+  };
+  add("post0002", "1");
+  add("post0003", "2");
+  add("page0001", "2");
+
+  V v;
+  v.filters.clear();
+  v.Filter("(= field.title \"one\")");
+  v.fields = {"@id", "{blog.links}.title"};
+  auto linked = [&](const std::string & trim) {
+    v.lists = {{"{blog.links}", 0, {{"title", 0}}, trim, 0}};
+    Ran got = Query(v);
+    EXPECT_EQ(GDEFCORE_OK, got.lowered) << trim;
+    Rows out;
+    for (size_t i = 1; i < got.rows.size(); i++) {
+      out.push_back(got.rows[i].substr(got.rows[i].find("1=") + 2));
+    }
+    return out;
+  };
+  EXPECT_EQ((Rows{"about", "three", "two"}), linked(""));
+  EXPECT_EQ((Rows{"about"}), linked("(= type \"site.page\")"));
+  EXPECT_EQ((Rows{"three", "two"}), linked("(= type \"site.post\")"));
+  EXPECT_EQ((Rows{"about", "two"}), linked("(= state \"published\")"));
+  principal_ = "who0002";
+  EXPECT_EQ((Rows{"two"}), linked("(= creator principal)"));
+
+  v.fields = {"@id", "{blog.heavy}.title"};
+  v.lists = {{"{blog.heavy}", 0, {{"title", 0}}, "", 0}};
+  EXPECT_EQ((Rows{"1: 0=post0001", "1 1.1/2: 1=about", "1 1.2/2: 1=three"}),
+      Query(v).rows);
+  /* A row that is saved and not published links nothing. */
+  auto row = [&](const char * name, const char * to, bool published) {
+    Put("core.relation_row", name,
+        {{{"relation", T("blog.link")}, {"c0", T(Real("post0002"))},
+             {"c1", T(Real(to))}, {"n2", I(2)}}, {}, {}},
+        "u1", published);
+  };
+  row("row-hidden", "post0001", false);
+  row("row-shown", "page0001", true);
+  v.filters.clear();
+  v.Filter("(= field.title \"two\")");
+  EXPECT_EQ((Rows{"1: 0=post0002", "1 1.1/1: 1=about"}), Query(v).rows);
 }
 
 TEST_F(ViewQueries, ADeletedTargetsIdIsNowhere) {
@@ -700,6 +870,21 @@ TEST_F(ViewQueries, APersonalValueIsFoundByItsBlindValueAndNeverWithoutKeys) {
   EXPECT_EQ(GDEFSTOR_OK, got.rc);
   EXPECT_EQ((Rows{std::string("1: 0=") + post}), got.rows);
   EXPECT_EQ(Rows{}, Query(v, {{"s", "other"}}).rows);
+  char second[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_create(catalog_, gfx::kPost, strlen(gfx::kPost), second,
+          NULL));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_subject_save(subjects_, catalog_, subject, strlen(subject),
+          second, strlen(second), "secret", 6, "en", 2, "seen", 4));
+  const Rows other = {std::string("1: 0=") + second};
+  v.filters.clear();
+  v.Filter("(!= field.secret $s)");
+  EXPECT_EQ(other, Query(v, {{"s", "hidden"}}).rows);
+  v.filters.clear();
+  v.args.clear();
+  v.Filter("(in field.secret (\"seen\" \"none\"))");
+  EXPECT_EQ(other, Query(v).rows);
 }
 
 }  // namespace

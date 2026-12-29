@@ -39,6 +39,9 @@
 
 #include <string.h>
 
+/* A list's cap where neither the definition nor the caller gives one. */
+enum { kDefaultCap = 100 };
+
 typedef struct Lower {
   const GDEFCORE_ViewDef_Resolved * v;
   const VdRequest * q;
@@ -305,9 +308,14 @@ static void link_rows(Lower * l, GDEFCORE_Catalog * catalog, size_t at,
   size_t count = 0;
   size_t i;
   int kind = 0;
-  if (gdefcore_type_kind(catalog, GDEFCORE_RELATION_ROW_TYPE,
-          strlen(GDEFCORE_RELATION_ROW_TYPE), &kind) != GDEFCORE_OK) {
-    return; /* No relation has ever had a row. */
+  GDEFCORE_Result rc = gdefcore_type_kind(catalog, GDEFCORE_RELATION_ROW_TYPE,
+      strlen(GDEFCORE_RELATION_ROW_TYPE), &kind);
+  if (rc == GDEFCORE_ERR_INVALID) {
+    return; /* No such type: no relation has ever had a row. */
+  }
+  if (rc != GDEFCORE_OK) {
+    l->rc = rc;
+    return;
   }
   node->link_type = GDEFCORE_RELATION_ROW_TYPE;
   node->link_type_len = strlen(GDEFCORE_RELATION_ROW_TYPE);
@@ -465,10 +473,10 @@ static void lower_filters(Lower * l) {
 
 static void lower_lists(Lower * l) {
   size_t i;
-  /* Every listed list is capped, set or not. */
+  /* Every listed list is capped, set or not: the port reads 0 as no cap. */
   for (i = 1; i < l->node_count; i++) {
     if (l->nodes[i].listed) {
-      l->nodes[i].cap = l->q->cap;
+      l->nodes[i].cap = l->q->cap != 0 ? l->q->cap : kDefaultCap;
     }
   }
   for (i = 0; l->rc == GDEFCORE_OK && i < l->v->list_count; i++) {

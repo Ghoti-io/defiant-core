@@ -176,7 +176,7 @@ else.
   is left out. A list's trim works the same way on that list's items.
 - The sort is the one named, else the first offered; an unknown name is
   refused. Records that tie are in creation order.
-- Every list shown is capped, at its own cap or the caller's. A caller's row
-  budget refuses a result larger than it.
+- Every list shown is capped, at its own cap, else the caller's, else 100. A
+  caller's row budget refuses a result of more rows than it.
 - A condition on a personal value is compared by its blind value, and is
   refused where no subject keys are given.
