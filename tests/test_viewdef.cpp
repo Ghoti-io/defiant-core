@@ -1043,6 +1043,291 @@ TEST_F(ViewModules, AStructOfAnotherSizeIsRefused) {
   size_structs::Run("tests/test_viewdef.cpp", probes);
 }
 
+/* ---- stored definitions ------------------------------------------------- */
+
+const char kViewDef[] = "core.viewdef";
+
+class StoredViews : public ViewModules {
+ protected:
+  GDEFCORE_Changeset * Changeset() {
+    GDEFCORE_Changeset * cs = NULL;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    return cs;
+  }
+
+  static std::string Refusal(const GDEFCORE_Changeset * cs) {
+    size_t n = 0;
+    const char * text = gdefcore_changeset_refusal(cs, &n);
+    return text == NULL ? std::string() : std::string(text, n);
+  }
+
+  /* Apply, then destroy: "" when it applied, else the refusal (or "refused"
+   * when it gave none). */
+  static std::string Apply(GDEFCORE_Changeset * cs,
+      const std::string & confirmation = kViewDef) {
+    std::string out;
+    if (gdefcore_changeset_apply(cs, confirmation.data(),
+            confirmation.size()) != GDEFCORE_OK) {
+      out = Refusal(cs);
+      if (out.empty()) {
+        out = "refused";
+      }
+    }
+    gdefcore_changeset_destroy(cs);
+    return out;
+  }
+
+  /* "" when @p v was staged and applied. */
+  std::string Store(const V & v, GDEFCORE_Request * req = NULL) {
+    Built built(v);
+    GDEFCORE_Changeset * cs = Changeset();
+    if (req != NULL) {
+      gdefcore_changeset_set_request(cs, req);
+    }
+    if (gdefcore_viewdef_stage(cs, &built.def) != GDEFCORE_OK) {
+      std::string why = Refusal(cs);
+      gdefcore_changeset_destroy(cs);
+      return why.empty() ? "refused" : why;
+    }
+    return Apply(cs);
+  }
+
+  std::string ExplainStored(const std::string & name) {
+    GDEFCORE_ViewDef_Resolved * resolved = NULL;
+    char why[1024] = "";
+    char * text = NULL;
+    size_t len = 0;
+    if (gdefcore_viewdef_resolve(catalog_, name.data(), name.size(),
+            &resolved, why, sizeof why) != GDEFCORE_OK) {
+      return std::string("refused: ") + why;
+    }
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_viewdef_explain_of(resolved, &text, &len));
+    std::string out(text == NULL ? "" : text, len);
+    gdefcore_text_free(catalog_, text);
+    gdefcore_viewdef_resolved_destroy(resolved);
+    return out;
+  }
+
+  std::vector<std::string> Names() {
+    char ** names = NULL;
+    size_t count = 0;
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_viewdef_names(catalog_, &names, &count));
+    std::vector<std::string> out(names, names + count);
+    gdefcore_viewdef_names_free(catalog_, names, count);
+    return out;
+  }
+
+  std::string IdOf(const std::string & name) {
+    char ** ids = NULL;
+    size_t count = 0;
+    std::string out;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_ids(catalog_, kViewDef, 12, &ids, &count));
+    for (size_t i = 0; i < count; i++) {
+      char ** texts = NULL;
+      size_t * lens = NULL;
+      size_t n = 0;
+      if (gdefcore_entity_values(catalog_, NULL, GDEFCORE_VIEW_CURRENT, ids[i],
+              strlen(ids[i]), "en", 2, "name", 4, &texts, &lens,
+              &n) == GDEFCORE_OK &&
+          n == 1 && name == std::string(texts[0], lens[0])) {
+        out = ids[i];
+      }
+      gdefcore_values_free(catalog_, texts, lens, n);
+    }
+    gdefcore_ids_free(catalog_, ids, count);
+    return out;
+  }
+
+  /* The stored view @p name with one root value rewritten by a plain save of
+   * the entity, not by the view's own call; published or as a draft. */
+  std::string Rewrite(const std::string & name, const char * field,
+      const std::string & value, bool draft = false) {
+    const std::string id = IdOf(name);
+    GDEFCORE_Changeset * cs = Changeset();
+    GDEFCORE_Tree * tree = NULL;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_tree(catalog_, NULL, GDEFCORE_VIEW_CURRENT, id.data(),
+            id.size(), "en", 2, &tree));
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_tree_set(tree, 0, field, strlen(field), value.data(),
+            value.size()));
+    EXPECT_EQ(GDEFCORE_OK,
+        draft ? gdefcore_tree_save_draft(cs, id.data(), id.size(), "en", 2,
+                    tree)
+              : gdefcore_tree_save(cs, id.data(), id.size(), "en", 2, tree));
+    gdefcore_tree_free(tree);
+    return Apply(cs);
+  }
+
+  static V Named_(const std::string & name, const V & from = Example()) {
+    V v = from;
+    v.name = name;
+    return v;
+  }
+};
+
+TEST_F(StoredViews, AStoredViewReadsBackAsItWasAccepted) {
+  On(Blog());
+  V v = Coauthored();
+  v.fields.push_back("<site.post>.title");
+  v.lists.push_back({"<site.post>", 3, {{"title", 1}},
+      "(= (path \"title\") \"a\")", 1});
+  v.Filter("(= (path \"score\") \"5\")", 1);
+  v.permission = "";
+  const std::string explained = Explain(v);
+  ASSERT_EQ("", Why(v));
+  EXPECT_EQ("", Store(v));
+  EXPECT_EQ(explained, ExplainStored(v.name));
+  EXPECT_EQ(std::vector<std::string>{v.name}, Names());
+  GDEFCORE_ViewDef * got = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_viewdef_get(catalog_, v.name.data(), v.name.size(), &got));
+  EXPECT_EQ(explained, [&] {
+    char * text = NULL;
+    size_t len = 0;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_viewdef_explain(catalog_, got, &text, &len, NULL, 0));
+    std::string out(text == NULL ? "" : text, len);
+    gdefcore_text_free(catalog_, text);
+    return out;
+  }());
+  /* A reverse step is saved in full. */
+  EXPECT_NE(std::string::npos,
+      std::string(got->fields[got->field_count - 1].path).find(':'));
+  gdefcore_viewdef_def_free(got);
+  EXPECT_NE(GDEFCORE_OK,
+      gdefcore_viewdef_get(catalog_, "none", 4, &got));
+  /* Staging the name again replaces it. */
+  V again = v;
+  again.page = 7;
+  EXPECT_EQ("", Store(again));
+  EXPECT_EQ(Explain(again), ExplainStored(v.name));
+  EXPECT_EQ(1u, Names().size());
+}
+
+TEST_F(StoredViews, MoreShownPathsThanOneSaveHoldsUnderAGroupAreKept) {
+  V v;
+  v.base = "site.wide";
+  v.fields.clear();
+  for (int i = 0; i < GDEFCORE_VIEWDEF_MAX_LISTS; i++) {
+    v.fields.push_back("m" + std::to_string(i));
+  }
+  v.fields.push_back("@id");
+  v.filters.clear();
+  ASSERT_EQ("", Why(v));
+  EXPECT_EQ("", Store(v));
+  EXPECT_EQ(Explain(v), ExplainStored(v.name));
+}
+
+TEST_F(StoredViews, ARefusedDefinitionStoresNothingAndSaysWhy) {
+  V v = Named_("broken");
+  v.fields = {"nothing"};
+  const std::string why = Store(v);
+  EXPECT_NE(std::string::npos, why.find("View `broken`: ")) << why;
+  EXPECT_NE(std::string::npos, why.find("there is no field `nothing`")) << why;
+  EXPECT_TRUE(Names().empty());
+}
+
+TEST_F(StoredViews, OnlyARequestThatMayEditViewsWritesOne) {
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_view_declare_edit(catalog_));
+  Role("viewmaker");
+  Grant("viewmaker", "Edit views");
+  V v = Named_("bad");
+  v.fields = {"nothing"};
+  EXPECT_EQ("That edit is not allowed.", Store(v, Req(Principal())))
+      << "nothing is said about what was sent";
+  EXPECT_EQ("", Store(Named_("ok"), Req(Principal("viewmaker"))));
+  /* A plain save of the entity is asked at the apply. */
+  GDEFCORE_Changeset * cs = Changeset();
+  gdefcore_changeset_set_request(cs, Req(Principal()));
+  const std::string id = IdOf("ok");
+  GDEFCORE_Tree * tree = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_tree(catalog_, NULL, GDEFCORE_VIEW_CURRENT, id.data(),
+          id.size(), "en", 2, &tree));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_set(tree, 0, "page_size", 9, "9", 1));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_tree_save(cs, id.data(), id.size(), "en", 2, tree));
+  gdefcore_tree_free(tree);
+  EXPECT_EQ("That edit is not allowed.", Apply(cs));
+}
+
+TEST_F(StoredViews, AnApplyChecksAViewHoweverItWasWritten) {
+  ASSERT_EQ("", Store(Named_("a")));
+  EXPECT_NE(std::string::npos,
+      Rewrite("a", "base", "site.gone").find("View `a`: "));
+  EXPECT_NE(std::string::npos,
+      Rewrite("a", "page_size", "0").find("View `a`: "));
+  EXPECT_NE(std::string::npos,
+      Rewrite("a", "page_size", "07").find("not a view definition"));
+  EXPECT_NE(std::string::npos,
+      Rewrite("a", "base", "site.gone", true).find("View `a`: "));
+  EXPECT_EQ(Explain(Named_("a")), ExplainStored("a"));
+  EXPECT_EQ("", Rewrite("a", "page_size", "9"));
+}
+
+TEST_F(StoredViews, TwoViewsDoNotShareAName) {
+  ASSERT_EQ("", Store(Named_("a")));
+  ASSERT_EQ("", Store(Named_("b")));
+  EXPECT_NE(std::string::npos,
+      Rewrite("b", "name", "a").find("already a view of that name"));
+  EXPECT_EQ((std::vector<std::string>{"a", "b"}), Names());
+  /* One changeset that stages a name twice keeps the last. */
+  V first = Named_("c");
+  V second = first;
+  second.page = 3;
+  Built one(first);
+  Built two(second);
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &one.def));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &two.def));
+  EXPECT_EQ("", Apply(cs));
+  EXPECT_EQ(3u, Names().size());
+  EXPECT_EQ(Explain(second), ExplainStored("c"));
+}
+
+TEST_F(StoredViews, ATypeChangeThatWouldBreakAViewIsRefused) {
+  V v;
+  v.name = "reviews";
+  v.base = "site.review";
+  v.fields = {"note"};
+  v.filters.clear();
+  ASSERT_EQ("", Store(v));
+  static const char * const account[] = {"core.account"};
+  static const size_t account_len[] = {12};
+  /* The same type without `note`. */
+  const GDEFCORE_Field f[] = {Ref("by", account, account_len, 1),
+      Ref("about", account, account_len, 1)};
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_define(cs, "site.review", 11, GDEFCORE_TYPE_CONTENT,
+          f, 2));
+  const std::string why = Apply(cs, "site.review");
+  EXPECT_NE(std::string::npos,
+      why.find("The type change would break the view `reviews`: "))
+      << why;
+  EXPECT_NE(std::string::npos, why.find("note")) << why;
+}
+
+TEST_F(StoredViews, AViewThatIsAlreadyBrokenBlocksNothing) {
+  On(Blog());
+  ASSERT_EQ("", Store(Named_("a", Coauthored())));
+  /* A module's disable is never refused for a stored view. */
+  ASSERT_EQ(GDEFCORE_OK, Disable("blog"));
+  EXPECT_NE(std::string::npos, ExplainStored("a").find("there is no path"));
+  GDEFCORE_Field label = gfx::Field("label");
+  GDEFCORE_Field more = gfx::Field("more");
+  const GDEFCORE_Field f[] = {label, more};
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_define(cs, "site.tag", 8, GDEFCORE_TYPE_CONTENT, f,
+          2));
+  EXPECT_EQ("", Apply(cs, "site.tag"));
+}
+
 }  // namespace
 
 int main(int argc, char ** argv) {

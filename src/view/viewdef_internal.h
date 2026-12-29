@@ -259,13 +259,9 @@ GDEFCORE_Result gdefcore_viewdef_resolve_from(GDEFCORE_Catalog * catalog,
     const VdSource * source, const GDEFCORE_ViewDef * def,
     GDEFCORE_ViewDef_Resolved ** out, char * why, size_t why_cap);
 
-/* Free a resolved view. NULL is ignored. */
-void gdefcore_viewdef_resolved_destroy(GDEFCORE_ViewDef_Resolved * resolved);
-
-/* The explain text of a resolved view. */
-GDEFCORE_Result gdefcore_viewdef_explain_of(
-    const GDEFCORE_ViewDef_Resolved * resolved, char ** out_text,
-    size_t * out_len);
+/* What an apply refuses of the views a changeset writes or would break
+ * (viewdef.c). */
+GDEFCORE_Result gdefcore_viewdef_vet(GDEFCORE_Changeset * changeset);
 
 /* ---- values for the arguments ------------------------------------------- */
 

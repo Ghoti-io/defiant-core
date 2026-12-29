@@ -57,6 +57,7 @@
 #include <time.h>
 
 #include "entity_internal.h"
+#include "../view/viewdef_internal.h"
 #include "../language/language_internal.h"
 #include "layers.h"
 
@@ -6422,6 +6423,12 @@ GDEFCORE_Result gdefcore_changeset_apply(GDEFCORE_Changeset * changeset,
   }
   /* A structured template is what its structure makes, and so is its
    * stylesheet (structure.h). */
+  /* A stored view that does not resolve, or that a type change would break,
+   * is refused here (viewdef.h). */
+  rc = gdefcore_viewdef_vet(changeset);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
   rc = gdefcore_structure_vet(changeset);
   if (rc != GDEFCORE_OK) {
     return rc;

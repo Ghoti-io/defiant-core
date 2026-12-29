@@ -259,6 +259,67 @@ GDEFCORE_API GDEFCORE_Result gdefcore_viewdef_explain(
 GDEFCORE_API int gdefcore_viewdef_may_run(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const GDEFCORE_ViewDef * def);
 
+/** @brief Release a resolved view. NULL is ignored. */
+GDEFCORE_API void gdefcore_viewdef_resolved_destroy(
+    GDEFCORE_ViewDef_Resolved * resolved);
+
+/** @brief The explain text of @p resolved, as gdefcore_viewdef_explain()
+ * writes it. */
+GDEFCORE_API GDEFCORE_Result gdefcore_viewdef_explain_of(
+    const GDEFCORE_ViewDef_Resolved * resolved, char ** out_text,
+    size_t * out_len);
+
+/* ---- stored definitions ------------------------------------------------- */
+
+/** @brief Declare ::GDEFCORE_VIEWDEF_TYPE, when it is not declared. */
+GDEFCORE_API GDEFCORE_Result gdefcore_viewdef_declare(
+    GDEFCORE_Catalog * catalog);
+
+/**
+ * @brief Stage @p def as the stored view of its name, replacing one that has
+ * it. Reverse steps are saved in full and conditions canonically.
+ *
+ * A changeset made for a request (gdefcore_changeset_set_request()) whose
+ * principal may not edit views (gdefcore_view_may_edit()) is refused before
+ * anything is said about @p def. A definition that does not resolve against
+ * the schema and modules as the changeset would leave them is refused with
+ * the reason (gdefcore_changeset_refusal()).
+ *
+ * An apply checks every stored view a changeset writes the same way, however
+ * it was written, refuses two views of one name, and refuses a type change
+ * that would break a stored view which resolves now. A changeset that
+ * enables, disables or updates a module is not refused for a stored view.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_viewdef_stage(
+    GDEFCORE_Changeset * changeset, const GDEFCORE_ViewDef * def);
+
+/**
+ * @brief The stored view called @p name. ::GDEFCORE_ERR_INVALID when there is
+ * none, or what is stored is not a definition. Free with
+ * gdefcore_viewdef_def_free().
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_viewdef_get(GDEFCORE_Catalog * catalog,
+    const char * name, size_t name_len, GDEFCORE_ViewDef ** out_def);
+
+/** @brief Release a definition gdefcore_viewdef_get() made. NULL is
+ * ignored. */
+GDEFCORE_API void gdefcore_viewdef_def_free(GDEFCORE_ViewDef * def);
+
+/** @brief The names of the stored views, in byte order. Free with
+ * gdefcore_viewdef_names_free(). */
+GDEFCORE_API GDEFCORE_Result gdefcore_viewdef_names(
+    GDEFCORE_Catalog * catalog, char *** out_names, size_t * out_count);
+
+/** @brief Release what gdefcore_viewdef_names() made. */
+GDEFCORE_API void gdefcore_viewdef_names_free(GDEFCORE_Catalog * catalog,
+    char ** names, size_t count);
+
+/** @brief Read the stored view @p name and resolve it, as
+ * gdefcore_viewdef_validate() checks one. */
+GDEFCORE_API GDEFCORE_Result gdefcore_viewdef_resolve(
+    GDEFCORE_Catalog * catalog, const char * name, size_t name_len,
+    GDEFCORE_ViewDef_Resolved ** out, char * why, size_t why_cap);
+
 #ifdef __cplusplus
 }
 #endif

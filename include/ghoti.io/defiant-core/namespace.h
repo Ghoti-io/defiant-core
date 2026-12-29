@@ -1047,6 +1047,22 @@
   GHOTIIO_DEFCORE(gdefcore_viewdef_validate)
 #define gdefcore_viewdef_explain \
   GHOTIIO_DEFCORE(gdefcore_viewdef_explain)
+#define gdefcore_viewdef_declare \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_declare)
+#define gdefcore_viewdef_stage \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_stage)
+#define gdefcore_viewdef_get \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_get)
+#define gdefcore_viewdef_def_free \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_def_free)
+#define gdefcore_viewdef_names \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_names)
+#define gdefcore_viewdef_names_free \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_names_free)
+#define gdefcore_viewdef_resolve \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_resolve)
+#define gdefcore_viewdef_vet \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_vet)
 #define gdefcore_viewdef_may_run \
   GHOTIIO_DEFCORE(gdefcore_viewdef_may_run)
 #define gdefcore_viewdef_path_parse \

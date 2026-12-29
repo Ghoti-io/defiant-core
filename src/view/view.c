@@ -33,6 +33,7 @@
 #include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/request.h>
 #include <ghoti.io/defiant-core/view.h>
+#include <ghoti.io/defiant-core/viewdef.h>
 #include <ghoti.io/defiant-storage/value.h>
 
 #include <stdint.h>
@@ -782,8 +783,10 @@ GDEFCORE_Result gdefcore_view_authorize(GDEFCORE_Changeset * changeset,
     int op = 0;
     if (gdefcore_changeset_touched_at(changeset, i, &id, &id_len, &type, &type_len,
             &op) != GDEFCORE_OK ||
-        type_len != sizeof GDEFCORE_VIEW_TYPE - 1 ||
-        memcmp(type, GDEFCORE_VIEW_TYPE, type_len) != 0) {
+        !((type_len == sizeof GDEFCORE_VIEW_TYPE - 1 &&
+              memcmp(type, GDEFCORE_VIEW_TYPE, type_len) == 0) ||
+            (type_len == sizeof GDEFCORE_VIEWDEF_TYPE - 1 &&
+              memcmp(type, GDEFCORE_VIEWDEF_TYPE, type_len) == 0))) {
       continue;
     }
     if (!gdefcore_view_may_edit(gdefcore_changeset_catalog(changeset), request)) {

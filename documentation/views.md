@@ -105,3 +105,51 @@ characters written as `\u` escapes.
 and one sort) is unchanged; it is what the render layer draws as a widget. A
 stored view of this document is a different type, `core.query`, and a widget
 that places one is the web layer's story.
+
+## View definitions
+
+`viewdef.h` is a second, richer way to say what a view lists: values reached by
+**paths** through references, reverse references, lists and relations, with
+list settings, filters, offered sorts, arguments and a permission. A
+definition is checked and stored; nothing runs one yet. `core.query`, above,
+is unchanged.
+
+The header states the path syntax, the caps, what is closed to every
+definition and what "no value" means.
+
+### Building one
+
+`gdefcore_viewdef_init()` gives an empty definition with a page size of 50 and
+one required filter, `(= state "published")`, which a builder may keep, change
+or remove. Fill in the name, the base type and at least one field, then:
+
+- `gdefcore_viewdef_validate()` checks it, with a reason naming the path,
+  filter or argument it refuses;
+- `gdefcore_viewdef_explain()` writes everything it resolves to as text;
+- `gdefcore_viewdef_may_run()` says whether a request's principal may run it.
+
+A module may declare named paths and filters for definitions to use; see
+[modules](modules.md).
+
+### Storing one
+
+A stored definition is an entity of the configuration type `core.viewdef`.
+`gdefcore_viewdef_stage()` stages one into a changeset under its name,
+replacing a view of that name; `gdefcore_viewdef_get()`,
+`gdefcore_viewdef_names()` and `gdefcore_viewdef_resolve()` read them back.
+Reverse steps are saved in full and conditions canonically.
+
+Writing one takes the permission `core.view.edit`, decided before anything is
+said about what was sent. The apply checks every view a changeset writes,
+whether it was staged by that call, by a save of the entity, by publishing a
+draft, by an undo or by an import:
+
+- it must be a definition and resolve against the types and modules the
+  changeset leaves;
+- no two views may share a name;
+- a type change that would stop a stored view resolving is refused, naming the
+  view and the path. A view that does not resolve already blocks nothing, and
+  a changeset that enables, disables or updates a module is not refused for a
+  stored view. A type defined by `gdefcore_type_define()`, outside a
+  changeset, checks no view.
+

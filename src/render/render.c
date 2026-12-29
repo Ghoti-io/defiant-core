@@ -45,6 +45,7 @@
 #include <ghoti.io/defiant-core/settings.h>
 #include <ghoti.io/defiant-core/template.h>
 #include <ghoti.io/defiant-core/view.h>
+#include <ghoti.io/defiant-core/viewdef.h>
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/cutil/fiber.h>
 #include <ghoti.io/archive/reader.h>
@@ -3995,6 +3996,9 @@ static GDEFCORE_Result write_kit(GDEFCORE_Catalog * catalog) {
   if (rc == GDEFCORE_OK) {
     /* The type a stored view is kept as. */
     rc = gdefcore_view_declare(catalog);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_viewdef_declare(catalog);
   }
   if (rc == GDEFCORE_OK) {
     /* The shared region descriptors, the permission to write them, and the
