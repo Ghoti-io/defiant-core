@@ -175,6 +175,35 @@ class Negotiate : public GrantsFixture {
     ASSERT_EQ("", Set(GDEFCORE_SETTING_LANGUAGE_METHODS, list));
   }
 
+  /* Save the language hosts as somebody who may. "" or what was said. */
+  std::string Hosts(const std::string & value) {
+    if (editor_.empty()) {
+      EXPECT_EQ(GDEFCORE_OK, gdefcore_settings_declare(catalog_));
+      Role("settings-editors");
+      Grant("settings-editors", GDEFCORE_SETTINGS_EDIT_LABEL);
+      editor_ = Principal("settings-editors");
+    }
+    GDEFCORE_Setting_Change c;
+    memset(&c, 0, sizeof c);
+    c.size = sizeof c;
+    c.name = GDEFCORE_SETTING_LANGUAGE_HOSTS;
+    c.name_len = strlen(GDEFCORE_SETTING_LANGUAGE_HOSTS);
+    c.value = value.data();
+    c.value_len = value.size();
+    char * msg = NULL;
+    size_t n = 0;
+    size_t written = 0;
+    GDEFCORE_Result rc = gdefcore_settings_save(catalog_, Req(editor_),
+        "core.language", 13, NULL, &c, 1, &written, &msg, &n);
+    std::string why = msg == NULL ? "" : std::string(msg, n);
+    gdefcore_text_free(catalog_, msg);
+    if (rc != GDEFCORE_OK && why.empty()) {
+      why = "refused " + std::to_string(rc);
+    }
+    return why;
+  }
+  std::string editor_;
+
   std::string Get(const std::string & name) {
     char * v = NULL;
     size_t n = 0;
@@ -714,6 +743,53 @@ class NegotiateLinks : public Negotiate {
     return got;
   }
 };
+
+TEST_F(Negotiate, LanguageHostsAreSavedOnlyWhenEveryLanguageCanBeSaid) {
+  Methods("core.subdomain core.browser");
+  EXPECT_NE(std::string::npos,
+      Hosts("fr=fr.example.com").find("default language"));
+  EXPECT_NE(std::string::npos,
+      Hosts("en=example.com fr=fr.example.com").find("pt-BR has no"));
+  for (const char * bad : {"en", "en=a b", "en=a/b", "en=x:0", "en=x:99999",
+           "en=x fr=X.", "en=x en=y", "en=..", "?=x"}) {
+    EXPECT_NE("", Hosts(bad)) << bad;
+  }
+  EXPECT_EQ("", Get(GDEFCORE_SETTING_LANGUAGE_HOSTS));
+  Methods("core.url_prefix core.subdomain");
+  EXPECT_EQ("", Hosts("EN=Example.COM. fr=fr.example.com:8443"));
+  EXPECT_EQ("en=example.com fr=fr.example.com:8443",
+      Get(GDEFCORE_SETTING_LANGUAGE_HOSTS));
+  /* Taking away what says pt-BR is refused where it is saved. */
+  EXPECT_NE("", Set(GDEFCORE_SETTING_LANGUAGE_METHODS, "core.subdomain"));
+  EXPECT_EQ("", Set(GDEFCORE_SETTING_LANGUAGE_METHODS,
+                    "core.query core.subdomain"));
+}
+
+TEST_F(NegotiateLinks, ALanguageWithAHostIsLinkedThere) {
+  Methods("core.url_prefix core.subdomain core.browser");
+  ASSERT_EQ("", Hosts("en=example.com fr=fr.example.com:8443"));
+  Ask fr("/about");
+  fr.host = "FR.example.com.";
+  Got g = Choose(fr);
+  EXPECT_EQ("fr", g.tag);
+  EXPECT_EQ(GDEFCORE_LANGUAGE_METHOD_SUBDOMAIN, g.method);
+  GDEFCORE_Request * r = Visit(fr);
+  EXPECT_EQ("/about", Link(r, "/about"));
+  EXPECT_EQ("/about", Link(r, "/about", "fr"));
+  EXPECT_EQ("https://example.com/about", Link(r, "/about", "en"));
+  EXPECT_EQ("https://example.com/pt-br/about", Link(r, "/about", "pt-BR"));
+  r = Visit(Ask("/about"));
+  EXPECT_EQ("https://fr.example.com:8443/about", Link(r, "/about", "fr"));
+  EXPECT_EQ("/pt-br/about", Link(r, "/about", "pt-BR"));
+  /* The default's host names it only when nothing else in the URL does. */
+  EXPECT_EQ("en", Choose(Ask("/about", Accept("fr"))).tag);
+  EXPECT_EQ("fr", Choose(Ask("/fr/about")).tag);
+  Ask other("/about", Accept("fr"));
+  other.host = "other.example";
+  g = Choose(other);
+  EXPECT_EQ("fr", g.tag);
+  EXPECT_EQ(GDEFCORE_LANGUAGE_METHOD_BROWSER, g.method);
+}
 
 TEST_F(NegotiateLinks, APrefixedVisitKeepsThePrefixOnEveryLink) {
   GDEFCORE_Request * r = Visit(Ask("/fr/about", Accept("en")));

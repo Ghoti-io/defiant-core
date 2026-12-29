@@ -70,25 +70,31 @@ static const struct {
   const char * description;
   size_t max_length;
   const char * group;
+  /* Kept in the environment and not as configuration. */
+  int local;
 } kBuiltin[GDEFCORE_SETTINGS_BUILTIN] = {
     {GDEFCORE_SETTING_SITE_TITLE, "text", "My site", "Site title",
         "The name of the site, drawn by the site name widget on every page.",
-        120, "site"},
+        120, "site", 0},
     {GDEFCORE_SETTING_TAGLINE, "text", "", "Tagline",
         "A short line under the name of the site. Empty shows none.", 200,
-        "site"},
+        "site", 0},
     {GDEFCORE_SETTING_LANGUAGES, "text", "en", "Languages",
         "The languages of the site, the default first, separated by spaces.",
-        0, "language"},
+        0, "language", 0},
     {GDEFCORE_SETTING_LANGUAGE_METHODS, "text",
         GDEFCORE_LANGUAGE_METHODS_DEFAULT, "Language methods",
         "How a visitor's language is chosen: method names separated by spaces, "
         "the first asked first. Empty shows every visitor the default.",
-        0, "language"},
+        0, "language", 0},
     {GDEFCORE_SETTING_LANGUAGE_PREFIXES, "text", "", "Language path prefixes",
         "Path prefixes to use instead of the tags, as tag=prefix separated by "
         "spaces.",
-        0, "language"},
+        0, "language", 0},
+    {GDEFCORE_SETTING_LANGUAGE_HOSTS, "text", "", "Language hosts",
+        "The host each language is served at, as tag=host or tag=host:port "
+        "separated by spaces. It is this environment's own.",
+        1024, "language", 1},
 };
 
 /* ---- the value rules ---------------------------------------------------------- */
@@ -325,18 +331,21 @@ enum {
   kCanonLanguages = 0,
   kCanonMethods,
   kCanonPrefixes,
+  kCanonHosts,
   kCanonKinds,
-  kCanon = GDEFCORE_LANGUAGE_PREFIXES_SIZE
+  kCanon = GDEFCORE_LANGUAGE_PREFIXES_SIZE > GDEFCORE_LANGUAGE_HOSTS_SIZE
+               ? GDEFCORE_LANGUAGE_PREFIXES_SIZE
+               : GDEFCORE_LANGUAGE_HOSTS_SIZE
 };
 
-_Static_assert(GDEFCORE_LANGUAGE_PREFIXES_SIZE >= GDEFCORE_LANGUAGE_LIST_SIZE &&
-                   GDEFCORE_LANGUAGE_PREFIXES_SIZE >=
-                       GDEFCORE_LANGUAGE_METHODS_SIZE,
+_Static_assert((size_t)kCanon >= GDEFCORE_LANGUAGE_LIST_SIZE &&
+                   (size_t)kCanon >= GDEFCORE_LANGUAGE_METHODS_SIZE,
     "the canonical text buffer holds every canonical setting");
 
 static int canon_kind(const GDEFCORE_Setting * s) {
   static const char * const kNames[kCanonKinds] = {GDEFCORE_SETTING_LANGUAGES,
-      GDEFCORE_SETTING_LANGUAGE_METHODS, GDEFCORE_SETTING_LANGUAGE_PREFIXES};
+      GDEFCORE_SETTING_LANGUAGE_METHODS, GDEFCORE_SETTING_LANGUAGE_PREFIXES,
+      GDEFCORE_SETTING_LANGUAGE_HOSTS};
   int i;
   for (i = 0; s->builtin && i < kCanonKinds; i++) {
     if (span_eq(s->name, s->name_len, kNames[i], strlen(kNames[i]))) {
@@ -374,6 +383,8 @@ static int value_ok(const GDEFCORE_Setting * s, const char * v, size_t n,
     ok = gdefcore_lang_list(v, n, canon, &len, why, kWhy);
   } else if (kind == kCanonMethods) {
     ok = gdefcore_lang_method_list(v, n, canon, &len, why, kWhy);
+  } else if (kind == kCanonHosts) {
+    ok = gdefcore_lang_host_list(v, n, canon, &len, why, kWhy);
   } else {
     ok = gdefcore_lang_prefix_list(v, n, canon, &len, why, kWhy);
   }
@@ -452,6 +463,7 @@ static GDEFCORE_Result defs_load(GDEFCORE_Catalog * catalog,
     s->maximum = "";
     s->max_length = kBuiltin[i].max_length;
     s->builtin = 1;
+    s->local = kBuiltin[i].local;
     set_group(s, "core", 4, kBuiltin[i].group, strlen(kBuiltin[i].group));
   }
   for (i = 0; i < nmod; i++) {
@@ -1318,6 +1330,10 @@ static GDEFCORE_Result stage_local(GDEFCORE_Changeset * cs,
   return rc;
 }
 
+static GDEFCORE_Result hosts_check(GDEFCORE_Catalog * catalog,
+    const char * const text[3], const size_t len[3], char * why,
+    size_t why_cap);
+
 GDEFCORE_Result gdefcore_settings_save(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * group, size_t group_len,
     const char * expected_version, const GDEFCORE_Setting_Change * changes,
@@ -1411,6 +1427,35 @@ GDEFCORE_Result gdefcore_settings_save(GDEFCORE_Catalog * catalog,
           "", 0, "");
       defs_free(catalog, &d);
       return GDEFCORE_ERR_STALE;
+    }
+  }
+  {
+    const char * text[3] = {NULL, NULL, NULL};
+    size_t text_len[3] = {0, 0, 0};
+    int asked = 0;
+    for (i = 0; i < count; i++) {
+      int kind = canon_kind(defs[i]);
+      int slot = kind == kCanonLanguages ? 0
+                 : kind == kCanonMethods ? 1
+                 : kind == kCanonHosts   ? 2
+                                         : -1;
+      if (slot >= 0) {
+        text[slot] = values[i] == NULL ? defs[i]->default_value : values[i];
+        text_len[slot] = values[i] == NULL ? defs[i]->default_len : lens[i];
+        asked = 1;
+      }
+    }
+    if (asked) {
+      char why[kWhy + 64];
+      rc = hosts_check(catalog, text, text_len, why, sizeof why);
+      if (rc != GDEFCORE_OK || why[0] != '\0') {
+        if (rc == GDEFCORE_OK) {
+          (void)say(catalog, out_message, out_message_len, why, "", 0, "");
+          rc = GDEFCORE_ERR_INVALID;
+        }
+        defs_free(catalog, &d);
+        return rc;
+      }
     }
   }
   who = gdefcore_request_principal(request, &who_n);
@@ -1658,7 +1703,8 @@ static void relang_free(Relang * r) {
 
 static GDEFCORE_Result relang_written(Relang * r, int kind, const char * value,
     size_t len) {
-  if (kind != kCanonLanguages && kind != kCanonPrefixes) {
+  if (kind != kCanonLanguages && kind != kCanonPrefixes &&
+      kind != kCanonMethods) {
     return GDEFCORE_OK;
   }
   free(r->text[kind]);
@@ -1696,9 +1742,75 @@ static GDEFCORE_Result relang_cleared(GDEFCORE_Catalog * catalog,
                    sizeof GDEFCORE_SETTING_LANGUAGE_PREFIXES - 1)) {
       r->cleared[kCanonPrefixes] = 1;
       r->touched = 1;
+    } else if (span_eq(name, n, GDEFCORE_SETTING_LANGUAGE_METHODS,
+                   sizeof GDEFCORE_SETTING_LANGUAGE_METHODS - 1)) {
+      r->cleared[kCanonMethods] = 1;
+      r->touched = 1;
     }
   }
   gdefcore_text_free(catalog, name);
+  return rc;
+}
+
+/*
+ * The language hosts' rule over the three settings it reads. A NULL text is the
+ * stored one, and one that cannot be read is its default. @p why is empty when
+ * the rule is kept.
+ */
+static GDEFCORE_Result hosts_check(GDEFCORE_Catalog * catalog,
+    const char * const text[3], const size_t len[3], char * why,
+    size_t why_cap) {
+  static const struct {
+    int kind;
+    const char * name;
+    const char * fallback;
+  } kRead[3] = {{kCanonLanguages, GDEFCORE_SETTING_LANGUAGES, "en"},
+      {kCanonMethods, GDEFCORE_SETTING_LANGUAGE_METHODS,
+          GDEFCORE_LANGUAGE_METHODS_DEFAULT},
+      {kCanonHosts, GDEFCORE_SETTING_LANGUAGE_HOSTS, ""}};
+  char (*canon)[kCanon] = malloc(3 * sizeof *canon);
+  size_t n[3] = {0, 0, 0};
+  char bad[kWhy];
+  size_t i;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  why[0] = '\0';
+  if (canon == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < 3; i++) {
+    char * now = NULL;
+    size_t now_len = 0;
+    const char * value = text[i];
+    size_t value_len = len[i];
+    int ok;
+    if (value == NULL) {
+      rc = gdefcore_settings_get(catalog, kRead[i].name,
+          strlen(kRead[i].name), &now, &now_len, NULL);
+      if (rc != GDEFCORE_OK) {
+        break;
+      }
+      value = now;
+      value_len = now_len;
+    }
+    ok = kRead[i].kind == kCanonLanguages
+             ? gdefcore_lang_list(value, value_len, canon[i], &n[i], bad,
+                   sizeof bad)
+         : kRead[i].kind == kCanonMethods
+             ? gdefcore_lang_method_list(value, value_len, canon[i], &n[i],
+                   bad, sizeof bad)
+             : gdefcore_lang_host_list(value, value_len, canon[i], &n[i], bad,
+                   sizeof bad);
+    if (!ok) {
+      n[i] = strlen(kRead[i].fallback);
+      memcpy(canon[i], kRead[i].fallback, n[i] + 1);
+    }
+    gdefcore_text_free(catalog, now);
+  }
+  if (rc == GDEFCORE_OK) {
+    gdefcore_lang_hosts_rule(canon[0], n[0], canon[1], n[1], canon[2], n[2],
+        why, why_cap);
+  }
+  free(canon);
   return rc;
 }
 
@@ -1754,6 +1866,18 @@ static GDEFCORE_Result relang_check(GDEFCORE_Changeset * cs, const Relang * r) {
   if (rc == GDEFCORE_OK) {
     rc = gdefcore_lang_prefix_collision(catalog, cs, canon[0], len[0],
         canon[1], len[1], why, sizeof why);
+  }
+  if (rc == GDEFCORE_OK && why[0] == '\0') {
+    const char * text[3] = {
+        r->cleared[kCanonLanguages] ? "en" : r->text[kCanonLanguages],
+        r->cleared[kCanonMethods] ? GDEFCORE_LANGUAGE_METHODS_DEFAULT
+                                  : r->text[kCanonMethods],
+        NULL};
+    size_t lens[3] = {0, 0, 0};
+    for (i = 0; i < 2; i++) {
+      lens[i] = text[i] == NULL ? 0 : strlen(text[i]);
+    }
+    rc = hosts_check(catalog, text, lens, why, sizeof why);
   }
   if (rc == GDEFCORE_OK && why[0] != '\0') {
     (void)gdefcore_changeset_set_refusal(cs, why, strlen(why));

@@ -134,6 +134,8 @@ the text it sent. The built-in methods are:
 | `core.browser` | `Accept-Language` |
 | `core.query` | `?language=fr` |
 | `core.cookie` | the cookie `__Host-lang` (`lang` when the scheme is `http`) |
+| `core.account` | the signed-in person's preference |
+| `core.subdomain` | the host, `fr.example.com` |
 
 By default a prefix wins and otherwise the browser's setting does. A method in
 the URL (the prefix, the query) always runs, so that a prefix is taken off the
@@ -158,6 +160,19 @@ express the language write it. Templates reach it as `url()` and `url_in()`
 (render.md). The render key holds what the links are written from, so a
 fragment rendered for `/fr/about` is not served to a visitor whose browser
 asked for French at `/about`.
+
+`core.subdomain` reads `core.language_hosts`, `tag=host[:port]` pairs local to
+an environment. Hosts are compared without regard to case, a trailing dot or a
+port. The default language's host is a fallback: it names that language only
+when no other method in the URL matched, so a prefix on it still works. A link
+into the language being read stays relative; one into a language with a host of
+its own is `https://host[:port]/path` (`http` when the scheme is `http`); a
+language without a host is said on the default's host by the next method in the
+URL. Once any host is set the default language has one, and every declared
+language has a host or another enabled method in the URL: a save that would
+break this is refused, while disabling a module never is, and leaves the links
+it could have written as they were. A host application should save only hosts
+it serves the site at.
 
 The `core.language_switcher` widget offers a declared language only when
 choosing it would show it to this visitor: it writes the destination (and for a

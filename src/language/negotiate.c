@@ -464,6 +464,8 @@ typedef struct Lists {
   size_t methods_len;
   char prefixes[GDEFCORE_LANGUAGE_PREFIXES_SIZE];
   size_t prefixes_len;
+  char hosts[GDEFCORE_LANGUAGE_HOSTS_SIZE];
+  size_t hosts_len;
 } Lists;
 
 struct GDEFCORE_Language_Call {
@@ -473,6 +475,10 @@ struct GDEFCORE_Language_Call {
   size_t declared_len;
   const char * prefixes;
   size_t prefixes_len;
+  const char * hosts;
+  size_t hosts_len;
+  /* Whether another method in the URL names a language for this request. */
+  int other_url;
   int in_url;
   /* What this method reported. */
   char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
@@ -962,6 +968,8 @@ struct GDEFCORE_Language_Reference {
   char * s;
   size_t n;
   int oom;
+  /* Another host for the link, `name` or `name:port`; empty for none. */
+  char host[GDEFCORE_LANGUAGE_HOST_SIZE];
 };
 
 /* Where the path ends and where the query does. */
@@ -1166,6 +1174,223 @@ static GDEFCORE_Result link_query(const GDEFCORE_Language_Call * call,
       tag_len > 0 ? tag : NULL, tag_len);
 }
 
+/* ---- language hosts ----------------------------------------------------- */
+
+/*
+ * @p in, `name` or `name:port`, into its lower-cased name without a trailing
+ * dot, and its port (0 for none). 0 for text that is not one.
+ */
+static int host_split(const char * in, size_t n,
+    char name[GDEFCORE_LANGUAGE_HOST_SIZE], uint32_t * out_port) {
+  size_t end = n;
+  size_t i;
+  size_t label = 0;
+  uint32_t port = 0;
+  for (i = 0; i < n && in[i] != ':'; i++) {
+  }
+  if (i < n) {
+    size_t at = i + 1;
+    if (at == n || n - at > 5) {
+      return 0;
+    }
+    for (; at < n; at++) {
+      if (in[at] < '0' || in[at] > '9') {
+        return 0;
+      }
+      port = port * 10 + (uint32_t)(in[at] - '0');
+    }
+    if (port == 0 || port > 65535) {
+      return 0;
+    }
+    end = i;
+  }
+  if (end > 0 && in[end - 1] == '.') {
+    end -= 1;
+  }
+  if (end == 0 || end > 253) {
+    return 0;
+  }
+  for (i = 0; i < end; i++) {
+    char c = in[i];
+    if (c >= 'A' && c <= 'Z') {
+      c = (char)(c - 'A' + 'a');
+    }
+    if (c == '.') {
+      if (label == 0) {
+        return 0;
+      }
+      label = 0;
+    } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+      label += 1;
+    } else {
+      return 0;
+    }
+    name[i] = c;
+  }
+  name[end] = '\0';
+  if (out_port != NULL) {
+    *out_port = port;
+  }
+  return label > 0;
+}
+
+/* The next `tag=host` of a canonical list. */
+static int next_host(const char * hosts, size_t hosts_len, size_t * at,
+    const char ** tag, size_t * tag_len, const char ** host,
+    size_t * host_len) {
+  const char * word;
+  size_t len;
+  size_t eq;
+  if (!next_word(hosts, hosts_len, at, &word, &len)) {
+    return 0;
+  }
+  for (eq = 0; eq < len && word[eq] != '='; eq++) {
+  }
+  *tag = word;
+  *tag_len = eq;
+  *host = eq < len ? word + eq + 1 : word + len;
+  *host_len = eq < len ? len - eq - 1 : 0;
+  return 1;
+}
+
+/* The host the list gives @p tag, `name` or `name:port`. */
+static int host_of_tag(const char * hosts, size_t hosts_len, const char * tag,
+    size_t tag_len, const char ** out, size_t * out_len) {
+  size_t at = 0;
+  const char * t;
+  size_t tn;
+  const char * h;
+  size_t hn;
+  while (next_host(hosts, hosts_len, &at, &t, &tn, &h, &hn)) {
+    if (ieq(t, tn, tag, tag_len)) {
+      *out = h;
+      *out_len = hn;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* The language whose host @p name (split) is. */
+static int tag_of_host(const char * hosts, size_t hosts_len,
+    const char * name, const char ** out, size_t * out_len) {
+  size_t at = 0;
+  const char * t;
+  size_t tn;
+  const char * h;
+  size_t hn;
+  char split[GDEFCORE_LANGUAGE_HOST_SIZE];
+  while (next_host(hosts, hosts_len, &at, &t, &tn, &h, &hn)) {
+    if (host_split(h, hn, split, NULL) && strcmp(split, name) == 0) {
+      *out = t;
+      *out_len = tn;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+int gdefcore_lang_host_list(const char * in, size_t len,
+    char out[GDEFCORE_LANGUAGE_HOSTS_SIZE], size_t * out_len, char * why,
+    size_t why_cap) {
+  size_t at = 0;
+  size_t n = 0;
+  const char * word;
+  size_t wn;
+  out[0] = '\0';
+  *out_len = 0;
+  while (next_word(in, len, &at, &word, &wn)) {
+    char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
+    size_t tag_len = 0;
+    char name[GDEFCORE_LANGUAGE_HOST_SIZE];
+    uint32_t port = 0;
+    char text[GDEFCORE_LANGUAGE_TAG_SIZE + GDEFCORE_LANGUAGE_HOST_SIZE + 2];
+    const char * found;
+    size_t found_len;
+    size_t eq;
+    int k;
+    for (eq = 0; eq < wn && word[eq] != '='; eq++) {
+    }
+    if (eq == wn || !gdefcore_lang_canon(word, eq, tag, &tag_len) ||
+        !host_split(word + eq + 1, wn - eq - 1, name, &port)) {
+      snprintf(why, why_cap, "must be tag=host pairs separated by spaces");
+      return 0;
+    }
+    if (host_of_tag(out, n, tag, tag_len, &found, &found_len) ||
+        tag_of_host(out, n, name, &found, &found_len)) {
+      snprintf(why, why_cap, "names a language or a host twice");
+      return 0;
+    }
+    k = port == 0
+            ? snprintf(text, sizeof text, "%s=%s", tag, name)
+            : snprintf(text, sizeof text, "%s=%s:%u", tag, name,
+                  (unsigned)port);
+    if (k < 0 || n + (size_t)k + 2 > GDEFCORE_LANGUAGE_HOSTS_SIZE) {
+      snprintf(why, why_cap, "is longer than allowed");
+      return 0;
+    }
+    if (n > 0) {
+      out[n++] = ' ';
+    }
+    memcpy(out + n, text, (size_t)k + 1);
+    n += (size_t)k;
+  }
+  *out_len = n;
+  return 1;
+}
+
+static GDEFCORE_Result detect_subdomain(GDEFCORE_Language_Call * call,
+    void * user) {
+  char name[GDEFCORE_LANGUAGE_HOST_SIZE];
+  const char * tag;
+  size_t tag_len;
+  size_t first;
+  (void)user;
+  if (call->input->host == NULL ||
+      !host_split(call->input->host, call->input->host_len, name, NULL) ||
+      !tag_of_host(call->hosts, call->hosts_len, name, &tag, &tag_len)) {
+    return GDEFCORE_OK;
+  }
+  for (first = 0; first < call->declared_len && call->declared[first] != ' ';
+       first++) {
+  }
+  /* The default language's host is where the others' URLs are too. */
+  if (call->other_url && ieq(tag, tag_len, call->declared, first)) {
+    return GDEFCORE_OK;
+  }
+  gdefcore_language_report_tag(call, tag, tag_len);
+  return GDEFCORE_OK;
+}
+
+static GDEFCORE_Result link_subdomain(const GDEFCORE_Language_Call * call,
+    const char * tag, size_t tag_len, GDEFCORE_Language_Reference * reference,
+    void * user) {
+  const char * host;
+  size_t host_len;
+  (void)user;
+  /* A reference has no host of its own, so there is no mark to take off. */
+  if (tag_len == 0) {
+    return GDEFCORE_OK;
+  }
+  if (!host_of_tag(call->hosts, call->hosts_len, tag, tag_len, &host,
+          &host_len)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  return gdefcore_language_reference_set_host(reference, host, host_len);
+}
+
+GDEFCORE_Result gdefcore_language_reference_set_host(
+    GDEFCORE_Language_Reference * reference, const char * host, size_t len) {
+  char name[GDEFCORE_LANGUAGE_HOST_SIZE];
+  if (reference == NULL || host == NULL || len >= sizeof reference->host ||
+      !host_split(host, len, name, NULL)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  memcpy(reference->host, host, len);
+  reference->host[len] = '\0';
+  return GDEFCORE_OK;
+}
+
 #define METHOD(method_name, method_label, method_description, detect, link)   \
   {sizeof(GDEFCORE_Language_Method), method_name, sizeof method_name - 1,     \
       method_label, method_description, detect, link, NULL}
@@ -1185,7 +1410,65 @@ static const GDEFCORE_Language_Method kBuiltins[] = {
     METHOD(GDEFCORE_LANGUAGE_METHOD_ACCOUNT, "Account preference",
         "The language a signed-in person chose for their account.",
         detect_account, NULL),
+    METHOD(GDEFCORE_LANGUAGE_METHOD_SUBDOMAIN, "Host name",
+        "The host the site was asked for at, as in fr.example.com.",
+        detect_subdomain, link_subdomain),
 };
+
+/* Whether the list of methods names @p name. */
+static int listed_in(const char * methods, size_t methods_len,
+    const char * name) {
+  size_t at = 0;
+  const char * word;
+  size_t len;
+  while (next_word(methods, methods_len, &at, &word, &len)) {
+    if (span_eq(word, len, name, strlen(name))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+void gdefcore_lang_hosts_rule(const char * declared, size_t declared_len,
+    const char * methods, size_t methods_len, const char * hosts,
+    size_t hosts_len, char * why, size_t why_cap) {
+  size_t at = 0;
+  const char * tag;
+  size_t tag_len;
+  size_t mat = 0;
+  const char * name;
+  size_t name_len;
+  int other = 0;
+  int first = 1;
+  why[0] = '\0';
+  if (hosts_len == 0) {
+    return;
+  }
+  while (next_word(methods, methods_len, &mat, &name, &name_len)) {
+    const GDEFCORE_Language_Method * m = find_builtin(name, name_len);
+    other = other ||
+            (m != NULL && m->link != NULL && m->link != link_subdomain);
+  }
+  while (next_word(declared, declared_len, &at, &tag, &tag_len)) {
+    const char * host;
+    size_t host_len;
+    if (!host_of_tag(hosts, hosts_len, tag, tag_len, &host, &host_len)) {
+      if (first) {
+        snprintf(why, why_cap,
+            "Language hosts need one for the default language, %.*s. Nothing "
+            "was saved.", (int)tag_len, tag);
+        return;
+      }
+      if (!other) {
+        snprintf(why, why_cap,
+            "%.*s has no language host, and no other method in the URL could "
+            "say it. Nothing was saved.", (int)tag_len, tag);
+        return;
+      }
+    }
+    first = 0;
+  }
+}
 
 static const GDEFCORE_Language_Method * find_builtin(const char * name,
     size_t len) {
@@ -1279,8 +1562,22 @@ static GDEFCORE_Result load_all(GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  return load_lists(catalog, lists->methods, &lists->methods_len,
+  rc = load_lists(catalog, lists->methods, &lists->methods_len,
       lists->prefixes, &lists->prefixes_len);
+  if (rc == GDEFCORE_OK) {
+    char why[160];
+    char * value = NULL;
+    size_t len = 0;
+    rc = setting_text(catalog, GDEFCORE_SETTING_LANGUAGE_HOSTS, &value, &len);
+    if (rc == GDEFCORE_OK &&
+        (value == NULL || !gdefcore_lang_host_list(value, len, lists->hosts,
+                              &lists->hosts_len, why, sizeof why))) {
+      lists->hosts[0] = '\0';
+      lists->hosts_len = 0;
+    }
+    gdefcore_text_free(catalog, value);
+  }
+  return rc;
 }
 
 /*
@@ -1299,6 +1596,7 @@ static GDEFCORE_Result choose(GDEFCORE_Catalog * catalog,
   size_t first;
   size_t methods_len;
   GDEFCORE_Result rc;
+  int other_url = 0;
   *nwriters = 0;
   memset(choice, 0, sizeof *choice);
   choice->size = sizeof *choice;
@@ -1317,6 +1615,36 @@ static GDEFCORE_Result choose(GDEFCORE_Catalog * catalog,
   methods_len = gdefcore_language_path_excluded(input->path, input->path_len)
                     ? 0
                     : lists->methods_len;
+  if (listed_in(lists->methods, methods_len,
+          GDEFCORE_LANGUAGE_METHOD_SUBDOMAIN)) {
+    size_t pre = 0;
+    while (!other_url &&
+           next_word(lists->methods, methods_len, &pre, &name, &name_len)) {
+      const GDEFCORE_Language_Method * m = find_builtin(name, name_len);
+      GDEFCORE_Language_Call call;
+      char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
+      size_t tag_len = 0;
+      if (m == NULL || m->link == NULL || m->link == link_subdomain) {
+        continue;
+      }
+      memset(&call, 0, sizeof call);
+      call.catalog = catalog;
+      call.input = input;
+      call.declared = lists->declared;
+      call.declared_len = lists->declared_len;
+      call.prefixes = lists->prefixes;
+      call.prefixes_len = lists->prefixes_len;
+      call.in_url = 1;
+      rc = m->detect(&call, m->user);
+      if (rc == GDEFCORE_ERR_OOM) {
+        return rc;
+      }
+      other_url = rc == GDEFCORE_OK && call.tag_len > 0 &&
+                  match_in(lists->declared, lists->declared_len, call.tag,
+                      call.tag_len, tag, &tag_len);
+    }
+    rc = GDEFCORE_OK;
+  }
   while (next_word(lists->methods, methods_len, &at, &name, &name_len)) {
     const GDEFCORE_Language_Method * m = find_builtin(name, name_len);
     GDEFCORE_Language_Call call;
@@ -1335,6 +1663,9 @@ static GDEFCORE_Result choose(GDEFCORE_Catalog * catalog,
     call.declared_len = lists->declared_len;
     call.prefixes = lists->prefixes;
     call.prefixes_len = lists->prefixes_len;
+    call.hosts = lists->hosts;
+    call.hosts_len = lists->hosts_len;
+    call.other_url = other_url;
     call.in_url = m->link != NULL;
     rc = m->detect(&call, m->user);
     if (rc == GDEFCORE_ERR_OOM) {
@@ -1480,6 +1811,18 @@ static GDEFCORE_Result links_origin(Links * links,
     links->host[input->site_host_len] = '\0';
   } else {
     links->host[0] = '\0';
+  }
+  /* A link to the host being visited stays relative, so which of the
+   * languages' hosts that is changes the links. */
+  if (input->host != NULL) {
+    char name[GDEFCORE_LANGUAGE_HOST_SIZE];
+    const char * tag;
+    size_t tag_len;
+    if (host_split(input->host, input->host_len, name, NULL) &&
+        tag_of_host(links->lists.hosts, links->lists.hosts_len, name, &tag,
+            &tag_len)) {
+      memcpy(links->host, name, strlen(name) + 1);
+    }
   }
   links->port = input->site_port;
   return GDEFCORE_OK;
@@ -1834,6 +2177,8 @@ static void call_for(const Links * links, const GDEFCORE_Language_Method * m,
   call->declared_len = links->lists.declared_len;
   call->prefixes = links->lists.prefixes;
   call->prefixes_len = links->lists.prefixes_len;
+  call->hosts = links->lists.hosts;
+  call->hosts_len = links->lists.hosts_len;
   call->in_url = m->link != NULL;
 }
 
@@ -1912,7 +2257,7 @@ static size_t url_methods(const Links * links,
   while (next_word(links->lists.methods, links->lists.methods_len, &at, &name,
       &name_len)) {
     const GDEFCORE_Language_Method * m = find_builtin(name, name_len);
-    if (m != NULL && m->link != NULL) {
+    if (m != NULL && m->link != NULL && m->link != link_subdomain) {
       out[n++] = m;
     }
   }
@@ -1943,6 +2288,9 @@ static GDEFCORE_Result rewrite(const Links * links, const char * tag,
       }
     }
     for (i = 0; rc == GDEFCORE_OK && i < links->nwriters; i++) {
+      if (links->writers[i]->link == link_subdomain) {
+        continue; /* a relative link stays on this host */
+      }
       rc = write_mark(links, links->writers[i], links->tag, links->tag_len, r);
     }
     return rc;
@@ -1954,8 +2302,37 @@ static GDEFCORE_Result rewrite(const Links * links, const char * tag,
   for (i = 0; rc == GDEFCORE_OK && i < n; i++) {
     rc = write_mark(links, url[i], "", 0, r);
   }
-  if (rc != GDEFCORE_OK || n == 0) {
+  if (rc != GDEFCORE_OK) {
     return rc;
+  }
+  if (links->lists.hosts_len > 0 &&
+      listed_in(links->lists.methods, links->lists.methods_len,
+          GDEFCORE_LANGUAGE_METHOD_SUBDOMAIN)) {
+    const char * host = NULL;
+    size_t host_len = 0;
+    char name[GDEFCORE_LANGUAGE_HOST_SIZE];
+    size_t first;
+    int own = host_of_tag(links->lists.hosts, links->lists.hosts_len, wanted,
+        wanted_len, &host, &host_len);
+    for (first = 0; first < links->lists.declared_len &&
+                    links->lists.declared[first] != ' ';
+         first++) {
+    }
+    /* A language without a host is said on the default's. */
+    if (!own) {
+      (void)host_of_tag(links->lists.hosts, links->lists.hosts_len,
+          links->lists.declared, first, &host, &host_len);
+    }
+    if (host != NULL && host_split(host, host_len, name, NULL) &&
+        strcmp(name, links->host) != 0) {
+      rc = gdefcore_language_reference_set_host(r, host, host_len);
+    }
+    if (rc != GDEFCORE_OK || own) {
+      return rc;
+    }
+  }
+  if (n == 0) {
+    return GDEFCORE_OK;
   }
   /* What the marks covered may be no page of the site's. */
   if (!gdefcore_language_path_relative(r->s, r->n) ||
@@ -2018,9 +2395,9 @@ GDEFCORE_Result gdefcore_language_link(GDEFCORE_Catalog * catalog,
     if (own == NULL) {
       return GDEFCORE_ERR_OOM;
     }
-    rc = links_origin(own, input);
+    rc = load_all(catalog, request, &own->lists);
     if (rc == GDEFCORE_OK) {
-      rc = load_all(catalog, request, &own->lists);
+      rc = links_origin(own, input);
     }
     kept = own;
   }
@@ -2043,6 +2420,26 @@ GDEFCORE_Result gdefcore_language_link(GDEFCORE_Catalog * catalog,
         gcu_allocator_free(r.alloc, r.s);
         r.s = NULL;
       }
+    }
+  }
+  if (rc == GDEFCORE_OK && r.s != NULL && r.host[0] != '\0') {
+    char name[GDEFCORE_LANGUAGE_HOST_SIZE];
+    const char * tag_of;
+    size_t tag_of_len;
+    int known = host_split(r.host, strlen(r.host), name, NULL) &&
+                (strcmp(name, kept->host) == 0 ||
+                    tag_of_host(kept->lists.hosts, kept->lists.hosts_len,
+                        name, &tag_of, &tag_of_len));
+    if (known) {
+      char origin[sizeof kept->scheme + sizeof r.host + 4];
+      int k = snprintf(origin, sizeof origin, "%s://%s", kept->scheme,
+          r.host);
+      if (k < 0 || !reference_splice(&r, 0, 0, origin, (size_t)k)) {
+        rc = GDEFCORE_ERR_OOM;
+      }
+    } else {
+      gcu_allocator_free(r.alloc, r.s);
+      r.s = NULL;
     }
   }
   if (rc == GDEFCORE_OK) {
@@ -2079,6 +2476,16 @@ GDEFCORE_Result gdefcore_lang_links_key(const GDEFCORE_Request * request,
     k = snprintf(out + at, GDEFCORE_LANGUAGE_LINKS_KEY_SIZE - at,
         ";%.*s=%s", (int)links->writers[i]->name_len, links->writers[i]->name,
         links->tag);
+    if (k < 0 || (size_t)k >= GDEFCORE_LANGUAGE_LINKS_KEY_SIZE - at) {
+      return GDEFCORE_ERR_LIMIT;
+    }
+    at += (size_t)k;
+  }
+  if (links->lists.hosts_len > 0 &&
+      listed_in(links->lists.methods, links->lists.methods_len,
+          GDEFCORE_LANGUAGE_METHOD_SUBDOMAIN)) {
+    k = snprintf(out + at, GDEFCORE_LANGUAGE_LINKS_KEY_SIZE - at, ";hosts=%s",
+        links->lists.hosts);
     if (k < 0 || (size_t)k >= GDEFCORE_LANGUAGE_LINKS_KEY_SIZE - at) {
       return GDEFCORE_ERR_LIMIT;
     }

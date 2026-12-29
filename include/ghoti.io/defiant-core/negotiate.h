@@ -47,6 +47,7 @@
  * | `core.query` | the query parameter `language` | none |
  * | `core.cookie` | the cookie `__Host-lang`, `lang` over plain HTTP | `Cookie` |
  * | `core.account` | the signed-in person's preference (gdefcore_account_language_get()) | `Cookie` |
+ * | `core.subdomain` | the host (::GDEFCORE_SETTING_LANGUAGE_HOSTS) | |
  *
  * The core reads no socket: the caller hands the request over as strings, in a
  * ::GDEFCORE_Language_Input.
@@ -92,6 +93,7 @@ extern "C" {
 #define GDEFCORE_LANGUAGE_METHOD_QUERY "core.query"
 #define GDEFCORE_LANGUAGE_METHOD_COOKIE "core.cookie"
 #define GDEFCORE_LANGUAGE_METHOD_ACCOUNT "core.account"
+#define GDEFCORE_LANGUAGE_METHOD_SUBDOMAIN "core.subdomain"
 /** @brief The methods of a site that has set none. */
 #define GDEFCORE_LANGUAGE_METHODS_DEFAULT "core.url_prefix core.browser"
 
@@ -103,6 +105,19 @@ extern "C" {
 #define GDEFCORE_LANGUAGE_PREFIX_MAX 35
 /** @brief The query parameter `core.query` reads. */
 #define GDEFCORE_LANGUAGE_QUERY "language"
+/**
+ * @brief The setting naming the host each language is served at, for
+ * `core.subdomain`: `tag=host` or `tag=host:port` pairs separated by spaces,
+ * each host for one language. It is local to an environment.
+ *
+ * Hosts are compared without regard to case, a trailing dot or a port; a port
+ * is what links are written with. The default language's host is a fallback: it
+ * names that language only when no other method in the URL matched. Once any
+ * host is set the default language has one, and every declared language has a
+ * host or there is another enabled method in the URL to say it.
+ */
+#define GDEFCORE_SETTING_LANGUAGE_HOSTS "core.language_hosts"
+
 /** @brief The cookie `core.cookie` reads when the scheme is `http`. */
 #define GDEFCORE_LANGUAGE_COOKIE "lang"
 /** @brief The cookie `core.cookie` reads otherwise. A plain `lang` cookie,
@@ -308,6 +323,17 @@ GDEFCORE_API const char * gdefcore_language_call_principal(
 GDEFCORE_API GDEFCORE_Result gdefcore_language_call_account(
     const GDEFCORE_Language_Call * call, char out[GDEFCORE_LANGUAGE_TAG_SIZE],
     size_t * out_len);
+/**
+ * @brief Point the reference at another of the site's hosts, `name` or
+ * `name:port`; the scheme is the request's.
+ *
+ * A link to a host that is not the request's or one of
+ * ::GDEFCORE_SETTING_LANGUAGE_HOSTS is not written.
+ *
+ * @return ::GDEFCORE_OK, or ::GDEFCORE_ERR_INVALID for text that is no host.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_language_reference_set_host(
+    GDEFCORE_Language_Reference * reference, const char * host, size_t len);
 /**
  * @brief The declared language that @p tag, in any spelling, is shown as: the
  * tag, or its nearest declared parent.

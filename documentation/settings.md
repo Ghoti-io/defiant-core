@@ -18,6 +18,9 @@ The kernel declares `core.site_title` (default `My site`), `core.tagline`
 - `core.language_prefixes` (default empty): `tag=prefix` pairs for a language
   whose path prefix is not its tag in lower case. A prefix is 1 to 35 of
   `a`-`z`, `0`-`9` and `-`, and two languages may not share one.
+- `core.language_hosts` (default empty, local to an environment): the host each
+  language is served at, as `tag=host[:port]` pairs, for the `core.subdomain`
+  method ([entities.md](entities.md)).
 
 A change to the languages or the prefixes is refused, with a sentence naming
 the collision, when a prefix is a path the site serves itself (`admin`,

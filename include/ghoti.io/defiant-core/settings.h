@@ -96,7 +96,7 @@ extern "C" {
 #define GDEFCORE_SETTINGS_CORE_GROUP "core.site"
 
 /** How many settings the kernel declares. */
-#define GDEFCORE_SETTINGS_BUILTIN 5
+#define GDEFCORE_SETTINGS_BUILTIN 6
 /** Longest `<module>.<group>` key, in bytes. */
 #define GDEFCORE_SETTING_GROUP_MAX 160
 /** Longest text value of a setting that declares no length, in bytes. */

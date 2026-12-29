@@ -280,7 +280,7 @@ TEST_F(Settings, TheKernelDeclaresTheTitleAndATaglineAndAModuleAddsItsOwn) {
   GDEFCORE_Setting s;
   memset(&s, 0, sizeof s);
   s.size = sizeof s;
-  EXPECT_EQ(10u, gdefcore_settings_count(catalog_));
+  EXPECT_EQ(11u, gdefcore_settings_count(catalog_));
   ASSERT_EQ(GDEFCORE_OK, gdefcore_settings_at(catalog_, 0, &s));
   EXPECT_EQ("core.site_title", std::string(s.name, s.name_len));
   EXPECT_EQ("core.site", std::string(s.group, s.group_len));
@@ -301,7 +301,7 @@ TEST_F(Settings, TheKernelDeclaresTheTitleAndATaglineAndAModuleAddsItsOwn) {
   ASSERT_EQ(4u, gdefcore_settings_group_count(catalog_));
   ASSERT_EQ(GDEFCORE_OK, gdefcore_settings_group_at(catalog_, 0, &g));
   EXPECT_EQ("core.language", std::string(g.key, g.key_len));
-  EXPECT_EQ(3u, g.count);
+  EXPECT_EQ(4u, g.count);
   ASSERT_EQ(GDEFCORE_OK, gdefcore_settings_group_at(catalog_, 1, &g));
   EXPECT_EQ("core.site", std::string(g.key, g.key_len));
   EXPECT_EQ(2u, g.count);
@@ -312,7 +312,7 @@ TEST_F(Settings, TheKernelDeclaresTheTitleAndATaglineAndAModuleAddsItsOwn) {
   EXPECT_EQ(3u, g.count);
   /* A module that is disabled declares nothing: its setting is none. */
   ASSERT_EQ(GDEFCORE_OK, Disable("shop"));
-  EXPECT_EQ(5u, gdefcore_settings_count(catalog_));
+  EXPECT_EQ(6u, gdefcore_settings_count(catalog_));
   EXPECT_EQ("<invalid>", Get("shop.limit"));
 }
 
