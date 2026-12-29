@@ -1261,6 +1261,36 @@ PO_TEST(AFlatSaveOfANestedTypeKeepsItsGroupItems) {
   gdefcore_changeset_destroy(cs);
 }
 
+/* A draft that edits an item a later revision no longer has is written from
+ * the revision it was made from, so unpublishing keeps it and drops nothing. */
+PO_TEST(AnUnpublishKeepsAStaleDraftOfARemovedItemInTheHistory) {
+  PO_LOCALS;
+  Node more = s->Current(po);
+  more.Add("lines").Set("sku", "C-3").Set("qty", "4");
+  ASSERT_EQ(GDEFCORE_OK, s->Save(po, more));
+  Node edited = s->Current(po);
+  edited.At("lines", 2).Set("qty", "9");
+  ASSERT_EQ(GDEFCORE_OK, s->Save(po, edited, NULL, true));
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_revert_to(s->catalog, po.data(), po.size(), 1, NULL, 0,
+          &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  Node kept = s->Current(po);
+  ASSERT_EQ(2u, kept.Count("lines"));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(s->catalog, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_unpublish(cs, po.data(), po.size()));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  EXPECT_EQ(nullptr, gdefcore_changeset_draft_dropped(cs, NULL));
+  gdefcore_changeset_destroy(cs);
+  EXPECT_EQ(kept, s->Current(po));
+  ASSERT_EQ(6u, s->Head(po));
+  Node written = s->AtRevision(po, 5);
+  ASSERT_EQ(3u, written.Count("lines"));
+  EXPECT_EQ("9", written.At("lines", 2).vals["qty"]);
+}
+
 PO_TEST(ADraftOfATreeIsPublishedAsOneRevision) {
   PO_LOCALS;
   Node now = s->Current(po);

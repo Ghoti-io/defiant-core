@@ -1874,6 +1874,36 @@ TEST_F(Erasure, PlaintextHistoryIsNotRestored) {
   EXPECT_EQ(published, Stored(entity, GDEFCORE_VIEW_PUBLISHED));
 }
 
+TEST_F(Erasure, AnUnpublishDropsADraftThatNamesAnErasedSubject) {
+  std::string token;
+  int conflict = 0;
+  Populate();
+  if (HasFatalFailure()) {
+    return;
+  }
+  PopulateForm();
+  if (HasFatalFailure()) {
+    return;
+  }
+  /* ef_ is published, so this submit writes its draft. */
+  ASSERT_EQ(GDEFCORE_OK, SignFor(a_, ef_, "zq-drafted-before-erasure", &token));
+  ASSERT_EQ(GDEFCORE_OK, SubmitFor(token, &conflict));
+  Erase(a_);
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_unpublish(cs, ef_, strlen(ef_)));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  size_t n = 0;
+  const char * dropped = gdefcore_changeset_draft_dropped(cs, &n);
+  ASSERT_NE(nullptr, dropped);
+  EXPECT_EQ(std::string(ef_) + "\n", std::string(dropped, n));
+  gdefcore_changeset_destroy(cs);
+  int state = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_state(catalog_, ef_, strlen(ef_), &state));
+  EXPECT_EQ(GDEFCORE_STATE_DRAFT, state);
+}
+
 /* A revert to a revision whose personal value is plaintext (one a store
  * written by something other than core holds, as above) is refused: there is
  * no other way to make an old revision the content (access SPEC decision 13

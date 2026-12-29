@@ -115,8 +115,10 @@ plant restore-applies-governed-grant $ACCESS testSuspend \
 # Plant 7: a source that cannot be decided cancels another source's allow.
 plant failing-source-cancels-an-allow $ACCESS testSuspend \
   'Combine.AFailingConditionBesideAnAllowingCallbackIsNotAnError' \
-  '  if (failed && !allowed) {' \
-  '  if (failed) {'
+  '  if (failed && !allowed) {
+    /* A condition that could not be decided is not a no that can be' \
+  '  if (failed) {
+    /* A condition that could not be decided is not a no that can be'
 
 # Plant 8: the same in the field-level decision.
 plant failing-source-cancels-field-allow $ACCESS testSuspend \

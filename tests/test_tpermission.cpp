@@ -459,7 +459,7 @@ TEST_F(TPerm, KindGrantEditsOnlyThatKind) {
   EXPECT_EQ(0, MayEdit(admin, "core.page"));
   EXPECT_EQ(1, gdefcore_access_permits(catalog_, admin, kEdit, strlen(kEdit)));
   EXPECT_EQ(0, gdefcore_access_permits(catalog_, admin, "core.template.edit.", 19));
-  EXPECT_EQ(0, gdefcore_access_permits(catalog_, admin, "read", 4));
+  EXPECT_EQ(0, gdefcore_access_permits(catalog_, admin, "delete", 6));
 }
 
 /* -------------------------------------------------------------------- */

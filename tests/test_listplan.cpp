@@ -1506,6 +1506,7 @@ TEST(ListPlan, CanNewDecidesForARecordNotYetStored) {
         {"field", 0, "(= field.group \"a\")", 0},
         {"nofield", 0, "(not (= field.group \"a\"))", 0},
         {"state", 0, "(= state \"draft\")", 0},
+        {"notrev", 0, "(not (= revision.creator principal))", 0},
     };
     /* A stored record of the group, which the type-level decision of a field
      * condition is allowed by. */

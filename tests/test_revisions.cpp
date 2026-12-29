@@ -109,6 +109,9 @@ class Revisions : public ::testing::Test {
     return cs;
   }
 
+  /* What apply asks to be typed, for a type that asks. */
+  std::string confirm_;
+
   GDEFCORE_Result Write(const std::string & actor, const std::string & id,
       const std::string & title, bool draft) {
     GDEFCORE_Changeset * cs = Prepare(actor);
@@ -126,7 +129,7 @@ class Revisions : public ::testing::Test {
                                 : gdefcore_entity_save)(
         cs, id.c_str(), id.size(), "en", 2, &value, 1);
     if (rc == GDEFCORE_OK) {
-      rc = gdefcore_changeset_apply(cs, NULL, 0);
+      rc = gdefcore_changeset_apply(cs, confirm_.c_str(), confirm_.size());
     }
     gdefcore_changeset_destroy(cs);
     return rc;
@@ -153,7 +156,7 @@ class Revisions : public ::testing::Test {
     GDEFCORE_Changeset * cs = Prepare(actor);
     GDEFCORE_Result rc = gdefcore_entity_unpublish(cs, id.c_str(), id.size());
     if (rc == GDEFCORE_OK) {
-      rc = gdefcore_changeset_apply(cs, NULL, 0);
+      rc = gdefcore_changeset_apply(cs, confirm_.c_str(), confirm_.size());
     }
     gdefcore_changeset_destroy(cs);
     return rc;
@@ -165,7 +168,7 @@ class Revisions : public ::testing::Test {
     GDEFCORE_Result rc = gdefcore_changeset_revert_to(catalog_, id.c_str(),
         id.size(), seq, actor.empty() ? NULL : actor.c_str(), actor.size(), &cs);
     if (rc == GDEFCORE_OK) {
-      rc = gdefcore_changeset_apply(cs, NULL, 0);
+      rc = gdefcore_changeset_apply(cs, confirm_.c_str(), confirm_.size());
     }
     gdefcore_changeset_destroy(cs);
     return rc;
@@ -567,6 +570,118 @@ TEST_F(Revisions, AnUnpublishKeepsAStaleDraftInTheHistory) {
   /* revision 4 is the draft */
   ASSERT_EQ(GDEFCORE_OK, RevertTo("", id, 4));
   EXPECT_EQ("drafted", Title(GDEFCORE_VIEW_CURRENT, id));
+}
+
+TEST_F(Revisions, AnUnpublishRebasedOntoALaterDraftMakesItTheContent) {
+  std::string id = Create();
+  Save(alice_, id, "one");
+  GDEFCORE_Changeset * cs = Prepare(carol_);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_unpublish(cs, id.c_str(), id.size()));
+  Draft(bob_, id, "drafted");
+  EXPECT_NE(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  EXPECT_TRUE(Published(id));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_rebase(cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  EXPECT_EQ(nullptr, gdefcore_changeset_draft_dropped(cs, NULL));
+  gdefcore_changeset_destroy(cs);
+  EXPECT_FALSE(Published(id));
+  EXPECT_EQ(-1, DraftBase(id));
+  EXPECT_EQ(2u, Head(id));
+  EXPECT_EQ("drafted", Title(GDEFCORE_VIEW_CURRENT, id));
+  EXPECT_EQ(bob_, Actor(id));
+}
+
+/* What is in force is vetted, so a configuration's draft never becomes the
+ * current values on the way to being unpublished. */
+TEST_F(Revisions, AnUnpublishKeepsAConfigurationDraftInTheHistoryOnly) {
+  GDEFCORE_Field field;
+  memset(&field, 0, sizeof field);
+  field.size = sizeof field;
+  field.name = "title";
+  field.name_len = 5;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_type_define(catalog_, "site.banner", 11, GDEFCORE_TYPE_CONFIG,
+          &field, 1));
+  char made[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_create(catalog_, "site.banner", 11, made, NULL));
+  std::string id(made);
+  confirm_ = "site.banner";
+  Save(alice_, id, "one");
+  Draft(bob_, id, "drafted");
+  ASSERT_EQ(GDEFCORE_OK, Unpublish(carol_, id));
+  EXPECT_FALSE(Published(id));
+  EXPECT_EQ(-1, DraftBase(id));
+  EXPECT_EQ("one", Title(GDEFCORE_VIEW_CURRENT, id));
+  ASSERT_EQ(3u, Head(id));
+  ASSERT_EQ(GDEFCORE_OK, RevertTo("", id, 2));
+  EXPECT_EQ("drafted", Title(GDEFCORE_VIEW_CURRENT, id));
+}
+
+TEST_F(Revisions, ASaveThatClearsASingleFieldRoundTripsThroughAPatch) {
+  GDEFCORE_Field fields[2];
+  memset(fields, 0, sizeof fields);
+  fields[0].size = sizeof fields[0];
+  fields[0].name = "title";
+  fields[0].name_len = 5;
+  fields[0].required = 1;
+  fields[1].size = sizeof fields[1];
+  fields[1].name = "sub";
+  fields[1].name_len = 3;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_type_define(catalog_, "site.card", 9, GDEFCORE_TYPE_CONTENT,
+          fields, 2));
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_create(catalog_, "site.card", 9, id, NULL));
+  const char * text = "kept";
+  size_t len = 4;
+  GDEFCORE_Value values[2];
+  memset(values, 0, sizeof values);
+  values[0].size = sizeof values[0];
+  values[0].field = "title";
+  values[0].field_len = 5;
+  values[0].texts = &text;
+  values[0].text_lens = &len;
+  values[0].count = 1;
+  values[1] = values[0];
+  values[1].field = "sub";
+  values[1].field_len = 3;
+  GDEFCORE_Changeset * cs = Prepare(alice_);
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_save(cs, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, values, 2));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  auto held = [&]() {
+    GDEFCORE_Field_Values read;
+    memset(&read, 0, sizeof read);
+    read.size = sizeof read;
+    read.field = "sub";
+    read.field_len = 3;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_values_many(catalog_, NULL, GDEFCORE_VIEW_CURRENT, id,
+            GDEFCORE_PUBLIC_ID_LEN, "en", 2, &read, 1));
+    size_t count = read.count;
+    gdefcore_values_free(catalog_, read.texts, read.lens, read.count);
+    return count;
+  };
+  ASSERT_EQ(1u, held());
+  values[1].count = 0;
+  cs = Prepare(alice_);
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_save(cs, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, &values[1], 1));
+  GDEFCORE_Patch * files = NULL;
+  size_t count = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_serialize(cs, &files, &count));
+  gdefcore_changeset_destroy(cs);
+  GDEFCORE_Changeset * parsed = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_parse(catalog_, files, count, NULL, &parsed));
+  gdefcore_patch_free(catalog_, files, count);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(parsed, NULL, 0));
+  gdefcore_changeset_destroy(parsed);
+  EXPECT_EQ(0u, held());
+  EXPECT_EQ(2u, Head(id));
 }
 
 TEST_F(Revisions, AnUnpublishDropsADraftThatDoesNotFitAndSaysSo) {

@@ -3825,8 +3825,15 @@ static GDEFCORE_Result grant_posts(GDEFCORE_Catalog * catalog) {
   if (gdefcore_access_declare(catalog, &permission) != GDEFCORE_OK) {
     return GDEFCORE_ERR_INVALID;
   }
-  return gdefcore_access_grant(catalog, "anonymous", 9, "Read posts", 10, confirm,
-      strlen(confirm));
+  if (gdefcore_access_grant(catalog, "anonymous", 9, "Read posts", 10, confirm,
+          strlen(confirm)) != GDEFCORE_OK) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  /* A signed-in principal holds none of the anonymous role's grants, so the
+   * administrator has one of its own: what names a post to whoever may read it
+   * names it to them. */
+  return gdefcore_access_grant(catalog, "admin", 5, "Read posts", 10, "core.role",
+      9);
 }
 
 GDEFCORE_Result gdefcore_render_kit(GDEFCORE_Catalog * catalog, uint8_t ** out_bytes,

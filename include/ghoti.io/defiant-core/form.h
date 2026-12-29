@@ -25,8 +25,9 @@
  *
  * One subsystem. A form is a tree of field names, flags, constraints and
  * values. It is not HTML. The token is AES-256-GCM under the tenant
- * keyring's `form` purpose. A submit writes a draft and leaves what readers
- * see alone. An alias stays hidden until publish.
+ * keyring's `form` purpose. A submit saves without publishing and leaves what
+ * readers see alone: the draft of a published entity, the next revision,
+ * unpublished, of any other. An alias stays hidden until publish.
  *
  * A personal field (AD-19) is never stored as the caller's text. The plain
  * route, gdefcore_form_sign() and gdefcore_form_submit(), refuses a value for
@@ -195,9 +196,11 @@ GDEFCORE_API GDEFCORE_Result gdefcore_form_resign(GDEFCORE_Catalog * catalog,
     size_t * out_token_len);
 
 /**
- * @brief Submit @p token. The values become the entity's draft (a draft is
- * never a revision, and readers do not see it); what is published is not
- * touched.
+ * @brief Submit @p token: save its values without publishing them. What is
+ * published is not touched and readers see none of it. For a published entity
+ * the values become its draft, which is not a revision. An entity that is not
+ * published has no draft: they become its next revision, unpublished, and the
+ * first submit for one nobody has saved makes the entity.
  *
  * A missing token, a bad tag, another session or another tenant writes
  * nothing. The token's base is the entity's version when it was signed
@@ -268,20 +271,22 @@ GDEFCORE_API GDEFCORE_Result gdefcore_form_submit_authorized(
  * As gdefcore_form_submit(), for a token from gdefcore_form_sign_subject()
  * (or gdefcore_form_resign() of one). Each personal field's value is
  * encrypted with the subject's key exactly as gdefcore_subject_save() does,
- * the draft stores the ciphertext, and the blind-index row is recorded after
- * the draft is applied. Non-personal fields behave as in the plain route.
+ * what the submit writes (the draft of a published entity, the next revision of
+ * any other) stores the ciphertext, and the blind-index row is recorded after
+ * that write. Non-personal fields behave as in the plain route.
  * A personal field must be single-valued; a many field is refused.
  *
  * The token's subject must be the one each personal field's declaration names
  * (story S7): the entity's own subject, or the value its reference holds in
- * the draft (the form may set it); a value sealed for another is refused when
- * the draft is applied. A subject that is unknown or erased, a token with no
- * subject that holds a personal value, or any failure before the draft is
- * applied writes nothing and never falls back to plaintext. The draft and the blind-index row are
- * two commits in two stores, as in gdefcore_subject_save(): a failure of the
- * second leaves the sealed draft without its row, the error is returned, and
- * erasure still makes the draft unreadable. The row reflects the draft, so
- * until gdefcore_form_publish() the published text and the row can differ.
+ * the values as saved (the form may set it); a value sealed for another is
+ * refused when the submit is applied. A subject that is unknown or erased, a
+ * token with no subject that holds a personal value, or any failure before the
+ * submit is applied writes nothing and never falls back to plaintext. That
+ * write and the blind-index row are two commits in two stores, as in
+ * gdefcore_subject_save(): a failure of the second leaves the sealed value
+ * without its row, the error is returned, and erasure still makes the value
+ * unreadable. The row reflects what was submitted, so for a published entity
+ * the published text and the row can differ until gdefcore_form_publish().
  * @p subjects must be the store of the same tenant as @p catalog.
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_form_submit_subject(

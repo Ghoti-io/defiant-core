@@ -90,14 +90,15 @@ most five.
 `gdefcore_render_kit` builds a tar archive with one member, named
 `changeset`. It does not modify the catalog. `gdefcore_render_install`
 reads that archive, applies the changeset, and stores
-the recent-posts view, the two displays and the rules that choose them. It grants anonymous read
-of `site.post`. The confirmation text is `anonymous means everyone
-without an account`.
+the recent-posts view, the two displays and the rules that choose them. It grants read of
+`site.post` to the anonymous role, whose confirmation text is `anonymous means
+everyone without an account`, and to the `admin` role: a signed-in principal
+holds none of the anonymous role's grants.
 
 A second install writes nothing once the front and post displays exist.
 If `site.post` exists and those displays do not, install does not apply
 the changeset again. It still writes whichever of the view,
-the displays, and the anonymous grant are missing. Render never opens
+the displays, and the two grants are missing. Render never opens
 the archive: after install, the store is the only source.
 
 The changeset defines the types, among them `core.template-kind`. The

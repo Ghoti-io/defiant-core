@@ -773,6 +773,9 @@ TEST_F(Module, WritePath) {
   EXPECT_EQ(epoch, after);
 }
 
+static void DraftTitle(GDEFCORE_Catalog * catalog, GDEFCORE_Request * request,
+    const char * id, const char * title, GDEFCORE_Result applied = GDEFCORE_OK);
+
 TEST_F(Module, AfterCommit) {
   Vote vote;
   const char * names[] = {"later"};
@@ -802,6 +805,19 @@ TEST_F(Module, AfterCommit) {
   EXPECT_EQ(std::string("new"), PublishedTitle(catalog_, id));
   ASSERT_EQ(GDEFCORE_OK, gdefcore_epoch(catalog_, &after));
   EXPECT_NE(before, after);
+  /* An unpublish that writes a revision (its draft) is heard once too. */
+  DraftTitle(catalog_, request_, id, "drafted", GDEFCORE_ERR_IO);
+  vote.calls = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &changeset));
+  gdefcore_changeset_set_request(changeset, request_);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_unpublish(changeset, id, strlen(id)));
+  EXPECT_EQ(GDEFCORE_ERR_IO, gdefcore_changeset_apply(changeset, NULL, 0));
+  gdefcore_changeset_destroy(changeset);
+  EXPECT_EQ(1, vote.calls);
+  size_t revisions = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_revision_count(catalog_, id, strlen(id), &revisions));
+  EXPECT_EQ(2u, revisions);
 }
 
 TEST_F(Module, SameOutput) {
@@ -957,7 +973,7 @@ TEST_F(Module, WriteHooks) {
 
 /* A save without publishing of @p title, applied. */
 static void DraftTitle(GDEFCORE_Catalog * catalog, GDEFCORE_Request * request,
-    const char * id, const char * title) {
+    const char * id, const char * title, GDEFCORE_Result applied) {
   const char * texts[1] = {title};
   size_t lens[1] = {strlen(title)};
   GDEFCORE_Value value;
@@ -973,7 +989,7 @@ static void DraftTitle(GDEFCORE_Catalog * catalog, GDEFCORE_Request * request,
   gdefcore_changeset_set_request(cs, request);
   ASSERT_EQ(GDEFCORE_OK,
       gdefcore_entity_save_draft(cs, id, strlen(id), "en", 2, &value, 1));
-  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  ASSERT_EQ(applied, gdefcore_changeset_apply(cs, NULL, 0));
   gdefcore_changeset_destroy(cs);
 }
 

@@ -310,7 +310,8 @@ GDEFCORE_API GDEFCORE_Result gdefcore_render_kit(GDEFCORE_Catalog * catalog,
  * @brief Read @p archive and install the kit.
  *
  * Applies the changeset, then stores the base theme, the recent-posts
- * view, and the two displays, and grants anonymous read of `site.post`.
+ * view, and the two displays, and grants read of `site.post` to the anonymous
+ * and the `admin` roles.
  * A second install writes nothing.
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_render_install(GDEFCORE_Catalog * catalog,

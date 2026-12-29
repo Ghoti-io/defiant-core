@@ -4038,13 +4038,6 @@ static const GDEFCORE_SealNote * note_of(const GDEFCORE_Changeset * cs,
   return NULL;
 }
 
-/*
- * Stage an operation on an entity that carries no field values of its own:
- * a publish (its draft applied, if it has one), an unpublish or a clear. The
- * op holds the current values as its base and, as what it stages, what the
- * entity's content becomes, so the diff, the template vet and the
- * personal-value check see the change as the changeset leaves it.
- */
 static GDEFCORE_Result draft_fits(GDEFCORE_Changeset * cs,
     const GDEFCORE_Op * op, int required);
 
@@ -4124,6 +4117,13 @@ static GDEFCORE_Result decide_unpublish(GDEFCORE_Changeset * cs,
   return stage_current(cat, op);
 }
 
+/*
+ * Stage an operation on an entity that carries no field values of its own:
+ * a publish (its draft applied, if it has one), an unpublish or a clear. The
+ * op holds the current values as its base and, as what it stages, what the
+ * entity's content becomes, so the diff, the template vet and the
+ * personal-value check see the change as the changeset leaves it.
+ */
 static GDEFCORE_Result stage_record_op(GDEFCORE_Changeset * changeset,
     const char * id, size_t id_len, int kind) {
   char canon[GDEFCORE_PUBLIC_ID_LEN + 1];

@@ -75,7 +75,7 @@ Every operand is a set of texts.
 |---|---|
 | `type` | the entity's type name |
 | `state` | `published` when the entity's published flag is set (a draft beside its newest revision does not change that), else `draft`. An entity that was never published, was unpublished or was cleared is `draft`. There is no third state. |
-| `creator` | the entity's creator: whoever made it (its first draft or its first save), recorded then and never changed, or none |
+| `creator` | the entity's creator: whoever made it (its first save, published or not), recorded then and never changed, or none |
 | `revision.creator` | the author of the newest revision (whoever wrote that revision), or none |
 | `principal` | the request principal's public id, or none (an anonymous request) |
 | `now` | the request clock in seconds since the epoch, as decimal text |
@@ -96,8 +96,11 @@ at all is a separate question that `read`, `list` and the route check ask for
 themselves (`reader_sees` in access.c), so a stored `(= state "published")` is
 not implied by `read` and not needed in it. A grant on `update` over group a
 therefore holds for an unpublished group a entity, and its author can edit it
-before anyone can see it. An entity with no revision (nothing saved but a
-draft) or a cleared one has no fields: a field condition cannot hold on it. Values are read
+before anyone can see it. A save without publishing of an entity that is not
+published writes a revision (entities.md), so what it saves is what conditions
+read from then on; the same save of a published entity writes a draft and
+changes nothing they read. An entity with no revision (an id nobody has saved)
+or a cleared one has no fields: a field condition cannot hold on it. Values are read
 as the language of the call shows the record, falling back value by value to
 the record's source ([entities.md](entities.md), "Reading across languages"),
 as the filter reads them; with no language, and always for a grant, they are

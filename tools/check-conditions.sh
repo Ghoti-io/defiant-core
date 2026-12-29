@@ -20,6 +20,9 @@
 #   failure-grants (eval)      Cond.FailureNeverGrants
 #   failure-grants (filter)    CondAccess.FailureNeverGrants
 #   unreadable-text-grants     CondAccess.FailureNeverGrants
+#   new-unreadable-text-grants CondAccess.CanNewFailureNeverGrants
+#   new-failure-reads-as-a-clean-no CondAccess.CanNewFailureNeverGrants
+#   new-failure-cancels-an-allow    CondAccess.CanNewFailureNeverGrants
 #   hash-before-canonical      Cond.CanonicalAndHash
 #   list-counts-before-filter  CondAccess.ListCountsWhatIsGranted
 #   lookup-failure-reseeds     CondAccess.FailureNeverGrants (two plants)
@@ -165,9 +168,11 @@ plant personal-field-allowed $PARSE testCondition \
 # Plant 10a: an evaluation that failed holds.
 plant failure-grants-in-eval $EVAL testCondition 'Cond.FailureNeverGrants' \
   '  if (ctx.failed) {
-    r = 0;' \
+    r = 0;
+    if (out_failed != NULL) {' \
   '  if (ctx.failed) {
-    r = 1;'
+    r = 1;
+    if (out_failed != NULL) {'
 
 # Plant 10b: the filter takes a failed evaluation as a grant.
 plant failure-grants-in-filter $ACCESS testCondition 'CondAccess.FailureNeverGrants' \
@@ -187,11 +192,44 @@ plant unreadable-text-grants $ACCESS testCondition 'CondAccess.FailureNeverGrant
   '  if (slot == NULL || slot->bad || slot->cond == NULL) {
     ev->failed = 1;
     return 0;
-  }' \
+  }
+  if (slot->suspended) {' \
   '  if (slot == NULL || slot->bad || slot->cond == NULL) {
     ev->failed = 1;
     return 1;
-  }'
+  }
+  if (slot->suspended) {'
+
+# Plant 10d: the same for a record that is not stored yet.
+plant new-unreadable-text-grants $ACCESS testCondition 'CondAccess.CanNewFailureNeverGrants' \
+  '  if (slot == NULL || slot->bad || slot->cond == NULL) {
+    ev->failed = 1;
+    return 0;
+  }
+  if (slot->suspended || gdefcore_condition_reads_record(slot->cond)) {' \
+  '  if (slot == NULL || slot->bad || slot->cond == NULL) {
+    ev->failed = 1;
+    return 1;
+  }
+  if (slot->suspended || gdefcore_condition_reads_record(slot->cond)) {'
+
+# Plant 10e: a decision for a new record that could not be made is a plain no.
+plant new-failure-reads-as-a-clean-no $ACCESS testCondition 'CondAccess.CanNewFailureNeverGrants' \
+  '  failed = ev.failed;
+  eval_done(&ev);
+  if (failed && !allowed) {' \
+  '  failed = ev.failed;
+  eval_done(&ev);
+  if (0 && failed && !allowed) {'
+
+# Plant 10f: a source that cannot be decided cancels another one's allow.
+plant new-failure-cancels-an-allow $ACCESS testCondition 'CondAccess.CanNewFailureNeverGrants' \
+  '  failed = ev.failed;
+  eval_done(&ev);
+  if (failed && !allowed) {' \
+  '  failed = ev.failed;
+  eval_done(&ev);
+  if (failed) {'
 
 # Plant 11: the hash is of the text as written, not of the canonical form.
 plant hash-before-canonical $PARSE testCondition 'Cond.CanonicalAndHash' \

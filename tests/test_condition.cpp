@@ -2041,6 +2041,38 @@ TEST(CondAccess, RenderKeyNamesTheExpression) {
   }
 }
 
+/* The decision for a record that is not stored yet: a grant whose condition
+ * cannot be read grants nothing, the failure is not a plain no, and it cancels
+ * no other grant's allow. */
+TEST(CondAccess, CanNewFailureNeverGrants) {
+  AEnv env;
+  env.DeclareOk("Publish mine", "publish", 0, "(= creator principal)");
+  env.DeclareOk("Publish all", "publish", GDEFCORE_ACCESS_ANY, NULL);
+  env.Role("one");
+  env.Role("both");
+  env.Grant("one", "Publish mine");
+  env.Grant("both", "Publish mine");
+  env.Grant("both", "Publish all");
+  std::string one = env.Principal("one");
+  std::string both = env.Principal("both");
+  auto ask = [&env](GDEFCORE_Request * r, int * allowed) {
+    *allowed = 9;
+    return gdefcore_access_can_new(env.catalog, r, "publish", 7, kBlog,
+        strlen(kBlog), allowed);
+  };
+  int allowed = 9;
+  /* Control: the grant holds. */
+  ASSERT_EQ(GDEFCORE_OK, ask(env.Req(one), &allowed));
+  EXPECT_EQ(1, allowed);
+  env.Corrupt("Publish mine", "((");
+  GDEFCORE_Request * r = env.Req(one);
+  EXPECT_EQ(GDEFCORE_ERR_INTERNAL, ask(r, &allowed));
+  EXPECT_EQ(0, allowed);
+  EXPECT_EQ("1", Note(r));
+  EXPECT_EQ(GDEFCORE_OK, ask(env.Req(both), &allowed));
+  EXPECT_EQ(1, allowed);
+}
+
 TEST(CondAccess, FailureNeverGrants) {
   AEnv env;
   std::string e = env.Make(kBlog, "", V({{"title", "T"}, {"group", "a"}}));

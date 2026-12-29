@@ -97,12 +97,12 @@ plant failure-reads-as-a-clean-no $ACCESS testCan 'Can.ACorruptConditionIsAFailu
 # Plant 4b: any failure of the decision is a yes.
 plant decision-failure-grants $ACCESS testCan 'CanFailures.AnAllocationThatFailsNeverGrants' \
   '  rc = can_decide(catalog, request, permission, permission_len, type, type_len,
-      entity_id == NULL ? NULL : canon, &allowed, dec, values, nvalues);
+      entity_id == NULL ? NULL : canon, &allowed, dec, values, nvalues, saved);
   if (rc != GDEFCORE_OK) {
     return rc;
   }' \
   '  rc = can_decide(catalog, request, permission, permission_len, type, type_len,
-      entity_id == NULL ? NULL : canon, &allowed, dec, values, nvalues);
+      entity_id == NULL ? NULL : canon, &allowed, dec, values, nvalues, saved);
   if (rc != GDEFCORE_OK) {
     *out_allowed = 1;
     return rc;
@@ -172,9 +172,9 @@ plant memo-unbounded src/request/request.c testCan 'Can.MemoIsBounded' \
 # Plant 10: the type-level question is asked where an entity was given.
 plant type-level-used-for-an-entity $ACCESS testCan 'Can.TypeLevelIsNotTheEntityQuestion' \
   '  rc = can_decide(catalog, request, permission, permission_len, type, type_len,
-      entity_id == NULL ? NULL : canon, &allowed, dec, values, nvalues);' \
+      entity_id == NULL ? NULL : canon, &allowed, dec, values, nvalues, saved);' \
   '  rc = can_decide(catalog, request, permission, permission_len, type, type_len,
-      NULL, &allowed, dec, values, nvalues);'
+      NULL, &allowed, dec, values, nvalues, saved);'
 
 # Plant 11: the write of a template is never refused, though the decision the
 # editor shows says no.

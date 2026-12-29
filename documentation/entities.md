@@ -281,7 +281,9 @@ Serializing a changeset yields `defiant-changeset/1`: an ordered list of
 relative paths and UTF-8 bytes. The `revert` and `unpublish` words, the `ver`
 and `target` files and a field's type words are additions to `/1`: a reader
 from before them refuses the unknown word or file as corrupt. (The `activate`
-word went with `activate`, story S6b.) An `unpublish` carries no values;
+word went with `activate`, story S6b.) An `unpublish` carries no values and no
+draft: it acts on the draft the entity has where the patch is applied
+("Unpublishing an entity with a draft" above);
 `publish` carries them for the diff but apply publishes the draft as the store
 has it, not what the patch says it is. A patch made against a
 version the entity has since left is a conflict, whatever the epoch says.
