@@ -45,7 +45,8 @@
  * | `core.url_prefix` | the first segment of the path, when it is a declared language's prefix (::GDEFCORE_SETTING_LANGUAGE_PREFIXES) | none |
  * | `core.browser` | `Accept-Language` | `Accept-Language` |
  * | `core.query` | the query parameter `language` | none |
- * | `core.cookie` | the cookie `lang` | `Cookie` |
+ * | `core.cookie` | the cookie `__Host-lang`, `lang` over plain HTTP | `Cookie` |
+ * | `core.account` | the signed-in person's preference (gdefcore_account_language_get()) | `Cookie` |
  *
  * The core reads no socket: the caller hands the request over as strings, in a
  * ::GDEFCORE_Language_Input.
@@ -90,6 +91,7 @@ extern "C" {
 #define GDEFCORE_LANGUAGE_METHOD_BROWSER "core.browser"
 #define GDEFCORE_LANGUAGE_METHOD_QUERY "core.query"
 #define GDEFCORE_LANGUAGE_METHOD_COOKIE "core.cookie"
+#define GDEFCORE_LANGUAGE_METHOD_ACCOUNT "core.account"
 /** @brief The methods of a site that has set none. */
 #define GDEFCORE_LANGUAGE_METHODS_DEFAULT "core.url_prefix core.browser"
 
@@ -101,8 +103,11 @@ extern "C" {
 #define GDEFCORE_LANGUAGE_PREFIX_MAX 35
 /** @brief The query parameter `core.query` reads. */
 #define GDEFCORE_LANGUAGE_QUERY "language"
-/** @brief The cookie `core.cookie` reads. */
+/** @brief The cookie `core.cookie` reads when the scheme is `http`. */
 #define GDEFCORE_LANGUAGE_COOKIE "lang"
+/** @brief The cookie `core.cookie` reads otherwise. A plain `lang` cookie,
+ * which another host of the domain could set, is then nothing. */
+#define GDEFCORE_LANGUAGE_COOKIE_SECURE "__Host-lang"
 /** @brief The longest `Accept-Language` that is read, in bytes; a longer one is
  * ignored. */
 #define GDEFCORE_ACCEPT_LANGUAGE_MAX 4096
@@ -159,6 +164,11 @@ typedef struct GDEFCORE_Language_Input {
   /** The name of the session cookie, which no method is given. */
   const char * session_cookie;
   size_t session_cookie_len; ///< Length of @ref session_cookie.
+  /** The principal's preferred language. NULL reads the stored one
+   * (gdefcore_account_language_get()); a text, the empty one too, stands in
+   * for it, to ask what a visitor who had it would be shown. */
+  const char * account_language;
+  size_t account_language_len; ///< Length of @ref account_language.
 } GDEFCORE_Language_Input;
 
 /**
@@ -289,6 +299,16 @@ GDEFCORE_API int gdefcore_language_call_header(
 GDEFCORE_API const char * gdefcore_language_call_principal(
     const GDEFCORE_Language_Call * call, size_t * out_len);
 /**
+ * @brief The signed-in principal's preferred language, into @p out, with
+ * @p out_len 0 when there is none or nobody is signed in.
+ *
+ * @return ::GDEFCORE_OK, or the failure to read it, which a method returns as
+ *   its own.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_language_call_account(
+    const GDEFCORE_Language_Call * call, char out[GDEFCORE_LANGUAGE_TAG_SIZE],
+    size_t * out_len);
+/**
  * @brief The declared language that @p tag, in any spelling, is shown as: the
  * tag, or its nearest declared parent.
  *
@@ -323,6 +343,14 @@ GDEFCORE_API void gdefcore_language_report_vary(GDEFCORE_Language_Call * call,
 /** @brief What the method found holds for this request only. */
 GDEFCORE_API void gdefcore_language_report_uncacheable(
     GDEFCORE_Language_Call * call);
+
+/**
+ * @brief Whether the site's list of methods names @p name, into @p out.
+ *
+ * A stored list that cannot be read is the default one.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_language_method_listed(
+    GDEFCORE_Catalog * catalog, const char * name, size_t name_len, int * out);
 
 /**
  * @brief Which language @p input's request would be shown in.

@@ -407,13 +407,14 @@ TEST_F(Negotiate, TheQueryParameterNamesALanguageAndJunkAsksTheNextMethod) {
 TEST_F(Negotiate, ACookieAboveTheBrowserWinsAndIsAlwaysNamedInVary) {
   Methods("core.url_prefix core.cookie core.browser");
   Headers h = Accept("en");
-  h["cookie"] = "a=1; lang=fr; lang=en";
+  h["cookie"] = "a=1; __Host-lang=fr; __Host-lang=en";
   Got g = Choose(Ask("/about", h));
   EXPECT_EQ("fr", g.tag);
   EXPECT_EQ("Cookie", g.vary);
-  h["cookie"] = "lang=\"fr\"";
+  h["cookie"] = "__Host-lang=\"fr\"";
   EXPECT_EQ("fr", Choose(Ask("/", h)).tag);
-  for (const char * bad : {"lang=de", "lang=", "xlang=fr", "lang", ""}) {
+  for (const char * bad : {"__Host-lang=de", "__Host-lang=",
+           "x__Host-lang=fr", "__Host-lang", "lang=fr", ""}) {
     h["cookie"] = bad;
     g = Choose(Ask("/", h));
     EXPECT_EQ("en", g.tag) << bad;
@@ -424,16 +425,77 @@ TEST_F(Negotiate, ACookieAboveTheBrowserWinsAndIsAlwaysNamedInVary) {
 TEST_F(Negotiate, TheSessionCookieIsNoLanguageCookie) {
   Methods("core.cookie");
   Headers h;
-  h["cookie"] = "lang=fr";
+  h["cookie"] = "__Host-lang=fr";
   Ask a("/", h);
   GDEFCORE_Language_Choice c;
   memset(&c, 0, sizeof c);
   c.size = sizeof c;
   a.Input();
-  a.in.session_cookie = "lang";
-  a.in.session_cookie_len = 4;
+  a.in.session_cookie = "__Host-lang";
+  a.in.session_cookie_len = 11;
   ASSERT_EQ(GDEFCORE_OK, gdefcore_language_choose(catalog_, &a.in, &c));
   EXPECT_EQ(0u, c.method_len);
+}
+
+TEST_F(Negotiate, OverPlainHttpTheLanguageCookieHasThePlainName) {
+  Methods("core.cookie");
+  Headers h;
+  h["cookie"] = "__Host-lang=fr; lang=pt-BR";
+  Ask a("/", h);
+  GDEFCORE_Language_Choice c;
+  memset(&c, 0, sizeof c);
+  c.size = sizeof c;
+  a.Input();
+  a.in.scheme = "http";
+  a.in.scheme_len = 4;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_language_choose(catalog_, &a.in, &c));
+  EXPECT_STREQ("pt-BR", c.tag);
+}
+
+TEST_F(Negotiate, TheAccountPreferenceIsAskedForASignedInPerson) {
+  Methods("core.account core.browser");
+  char who[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_access_principal_create(catalog_, who));
+  Ask a("/about", Accept("fr"));
+  GDEFCORE_Language_Choice c;
+  memset(&c, 0, sizeof c);
+  c.size = sizeof c;
+  auto choose = [&](bool signed_in) {
+    a.Input();
+    if (signed_in) {
+      a.in.principal = who;
+      a.in.principal_len = strlen(who);
+    }
+    GDEFCORE_Result rc = gdefcore_language_choose(catalog_, &a.in, &c);
+    return Decode(rc, c);
+  };
+  /* No preference yet: the next method. */
+  Got g = choose(true);
+  EXPECT_EQ("fr", g.tag);
+  EXPECT_EQ("Cookie, Accept-Language", g.vary);
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_account_language_set(catalog_, who, strlen(who), "PT-br", 5));
+  g = choose(true);
+  EXPECT_EQ("pt-BR", g.tag);
+  EXPECT_EQ(GDEFCORE_LANGUAGE_METHOD_ACCOUNT, g.method);
+  EXPECT_EQ("Cookie", g.vary);
+  /* Anonymous: nobody's preference. */
+  EXPECT_EQ("fr", choose(false).tag);
+  /* A preference given stands in for the stored one. */
+  a.Input();
+  a.in.principal = who;
+  a.in.principal_len = strlen(who);
+  a.in.account_language = "en";
+  a.in.account_language_len = 2;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_language_choose(catalog_, &a.in, &c));
+  EXPECT_STREQ("en", c.tag);
+  int listed = 0;
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_language_method_listed(catalog_,
+                             "core.account", 12, &listed));
+  EXPECT_EQ(1, listed);
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_language_method_listed(catalog_,
+                             "core.cookie", 11, &listed));
+  EXPECT_EQ(0, listed);
 }
 
 TEST_F(Negotiate, TheBrowserAboveThePrefixWinsAndThePrefixIsStillTakenOff) {
@@ -972,7 +1034,8 @@ TEST_F(Negotiate, EveryStructTheNegotiationApiTakesIsCheckedAtItsOwnSize) {
 
 TEST(NegotiateMethods, EveryBuiltInIsFoundByItsNameAndSaysWhetherItIsInTheUrl) {
   const std::pair<const char *, int> all[] = {{"core.url_prefix", 1},
-      {"core.browser", 0}, {"core.query", 1}, {"core.cookie", 0}};
+      {"core.browser", 0}, {"core.query", 1}, {"core.cookie", 0},
+      {"core.account", 0}};
   for (const auto & one : all) {
     GDEFCORE_Language_Method m;
     memset(&m, 0, sizeof m);
@@ -988,7 +1051,7 @@ TEST(NegotiateMethods, EveryBuiltInIsFoundByItsNameAndSaysWhetherItIsInTheUrl) {
   memset(&m, 0, sizeof m);
   m.size = sizeof m;
   EXPECT_EQ(GDEFCORE_ERR_INVALID,
-      gdefcore_language_method_builtin("core.account", 12, &m));
+      gdefcore_language_method_builtin("core.nothing", 12, &m));
 }
 
 }  // namespace

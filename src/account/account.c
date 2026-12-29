@@ -35,6 +35,7 @@
 #include <ghoti.io/defiant-core/request.h>
 
 #include "account_internal.h"
+#include "../language/language_internal.h"
 
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/defiant-storage/model.h>
@@ -83,6 +84,8 @@ static const uint64_t kPurgeGrace = 300;
  * `<20-digit expiry>.<session id in hex>` with an empty value, so that the
  * oldest expiry is first and a purge reads one bounded page. */
 static const char kRevokedNs[] = "core.session.revoked";
+/* A person's preferred language, keyed by the principal. */
+static const char kLanguageNs[] = "core.account_language";
 static const char kRevokedExpNs[] = "core.session.revoked.exp";
 
 static const char kLang[] = "en";
@@ -1810,4 +1813,119 @@ GDEFCORE_Result gdefcore_account_epoch(GDEFCORE_Catalog * catalog,
     return rc;
   }
   return load_epoch(catalog, canon, epoch_id, out_epoch);
+}
+
+GDEFCORE_Result gdefcore_account_language_get(GDEFCORE_Catalog * catalog,
+    const char * principal, size_t principal_len,
+    char out[GDEFCORE_LANGUAGE_TAG_SIZE], size_t * out_len) {
+  char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
+  GDEFSTOR_Store * store = NULL;
+  const char * tenant = NULL;
+  size_t tenant_len = 0;
+  uint8_t * bytes = NULL;
+  size_t len = 0;
+  int found = 0;
+  GDEFCORE_Result rc;
+  if (out == NULL || out_len == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  out[0] = '\0';
+  *out_len = 0;
+  if (catalog == NULL || principal == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  rc = canonical_copy(principal, principal_len, canon);
+  if (rc == GDEFCORE_OK) {
+    rc = store_of(catalog, &store, &tenant, &tenant_len);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = map_stor(gdefstor_record_get(store, tenant, tenant_len, kLanguageNs,
+        strlen(kLanguageNs), canon, GDEFCORE_PUBLIC_ID_LEN, &found, &bytes,
+        &len, NULL, NULL));
+  }
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  /* A record that is not a tag is no preference. */
+  if (found && len <= GDEFCORE_LANGUAGE_TAG_MAX &&
+      !gdefcore_lang_canon((const char *)bytes, len, out, out_len)) {
+    out[0] = '\0';
+    *out_len = 0;
+  }
+  gdefstor_bytes_free(NULL, bytes);
+  return GDEFCORE_OK;
+}
+
+/* Whether @p tag, in its one spelling, is one the site declares. */
+static GDEFCORE_Result language_declared(GDEFCORE_Catalog * catalog,
+    const char * tag, size_t tag_len, int * out_yes) {
+  char list[GDEFCORE_LANGUAGE_LIST_SIZE];
+  size_t len = 0;
+  size_t at = 0;
+  GDEFCORE_Result rc = gdefcore_lang_declared(catalog, NULL, list, &len);
+  *out_yes = 0;
+  while (rc == GDEFCORE_OK && at < len) {
+    size_t end = at;
+    while (end < len && list[end] != ' ') {
+      end += 1;
+    }
+    if (same(list + at, end - at, tag, tag_len)) {
+      *out_yes = 1;
+      break;
+    }
+    at = end + 1;
+  }
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_account_language_set(GDEFCORE_Catalog * catalog,
+    const char * principal, size_t principal_len, const char * tag,
+    size_t tag_len) {
+  char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char spelled[GDEFCORE_LANGUAGE_TAG_SIZE];
+  size_t spelled_len = 0;
+  GDEFSTOR_Store * store = NULL;
+  GDEFSTOR_Write * write = NULL;
+  const char * tenant = NULL;
+  size_t tenant_len = 0;
+  GDEFCORE_Result rc;
+  if (catalog == NULL || principal == NULL || (tag == NULL && tag_len != 0)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  rc = canonical_copy(principal, principal_len, canon);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  if (tag_len > 0) {
+    int yes = 0;
+    if (!gdefcore_lang_canon(tag, tag_len, spelled, &spelled_len)) {
+      return GDEFCORE_ERR_INVALID;
+    }
+    rc = language_declared(catalog, spelled, spelled_len, &yes);
+    if (rc != GDEFCORE_OK || !yes) {
+      return rc != GDEFCORE_OK ? rc : GDEFCORE_ERR_INVALID;
+    }
+  }
+  rc = store_of(catalog, &store, &tenant, &tenant_len);
+  if (rc == GDEFCORE_OK) {
+    rc = map_stor(
+        gdefstor_write_begin(store, tenant, tenant_len, NULL, &write));
+  }
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  if (spelled_len > 0) {
+    rc = map_stor(gdefstor_record_put(write, kLanguageNs, strlen(kLanguageNs),
+        canon, GDEFCORE_PUBLIC_ID_LEN, GDEFCORE_SCHEMA_CORE_STAMP,
+        sizeof GDEFCORE_SCHEMA_CORE_STAMP - 1, (const uint8_t *)spelled,
+        spelled_len));
+  } else {
+    rc = map_stor(gdefstor_record_delete(write, kLanguageNs,
+        strlen(kLanguageNs), canon, GDEFCORE_PUBLIC_ID_LEN, NULL));
+  }
+  if (rc != GDEFCORE_OK) {
+    gdefstor_write_abort(write);
+    return rc;
+  }
+  return map_stor(gdefstor_write_commit(write));
 }

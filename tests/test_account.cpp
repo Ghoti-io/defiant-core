@@ -658,6 +658,53 @@ TEST_F(Account, Revert) {
   ExpectAnonymous(token, admin);
 }
 
+TEST_F(Account, ThePreferredLanguageMovesNoEpochAndSurvivesARevert) {
+  char admin[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
+  size_t n = 9;
+  uint64_t config = 0;
+  uint64_t after = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_access_admin_principal(catalog_, admin));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_account_bind(catalog_, keyring_, root_, sizeof root_, admin,
+          strlen(admin), "ada", 3, "secret", 6, id));
+  const std::string token = Login("ada", "secret");
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_account_password(catalog_, keyring_, root_, sizeof root_, id,
+          strlen(id), "next", 4, "ada", 3));
+  const uint64_t security = Epoch(id);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_account_language_get(
+                             catalog_, admin, strlen(admin), tag, &n));
+  EXPECT_EQ(0u, n);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_epoch(catalog_, &config));
+  /* "en" is what a site that has declared nothing declares. */
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_account_language_set(
+                             catalog_, admin, strlen(admin), "EN", 2));
+  /* A language the site does not declare, and no tag at all. */
+  for (const char * bad : {"fr", "en-GB", "?"}) {
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_account_language_set(
+            catalog_, admin, strlen(admin), bad, strlen(bad)))
+        << bad;
+  }
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_account_language_set(catalog_, "nobody", 6, "en", 2));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_epoch(catalog_, &after));
+  EXPECT_EQ(config, after);
+  EXPECT_EQ(security, Epoch(id));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_account_revert(catalog_, id, strlen(id)));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_account_language_get(
+                             catalog_, admin, strlen(admin), tag, &n));
+  EXPECT_EQ("en", std::string(tag, n));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_account_language_set(
+                             catalog_, admin, strlen(admin), "", 0));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_account_language_get(
+                             catalog_, admin, strlen(admin), tag, &n));
+  EXPECT_EQ(0u, n);
+  EXPECT_STREQ("", tag);
+}
+
 /*
  * The session-revocation gate. Every trigger the library offers moves the
  * security epoch, and the next request on an older token is anonymous. A

@@ -29,6 +29,7 @@
 #include "../entity/entity_internal.h"
 #include "../request/request_internal.h"
 
+#include <ghoti.io/defiant-core/account.h>
 #include <ghoti.io/defiant-core/module.h>
 #include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/settings.h>
@@ -466,6 +467,7 @@ typedef struct Lists {
 } Lists;
 
 struct GDEFCORE_Language_Call {
+  GDEFCORE_Catalog * catalog;
   const GDEFCORE_Language_Input * input;
   const char * declared;
   size_t declared_len;
@@ -671,6 +673,33 @@ const char * gdefcore_language_call_principal(
     *out_len = call->input->principal_len;
   }
   return call->input->principal;
+}
+
+GDEFCORE_Result gdefcore_language_call_account(
+    const GDEFCORE_Language_Call * call, char out[GDEFCORE_LANGUAGE_TAG_SIZE],
+    size_t * out_len) {
+  const GDEFCORE_Language_Input * input;
+  if (call == NULL || out == NULL || out_len == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  out[0] = '\0';
+  *out_len = 0;
+  input = call->input;
+  if (input->principal == NULL || input->principal_len == 0) {
+    return GDEFCORE_OK;
+  }
+  if (input->account_language != NULL) {
+    if (input->account_language_len <= GDEFCORE_LANGUAGE_TAG_MAX) {
+      memcpy(out, input->account_language, input->account_language_len);
+      out[input->account_language_len] = '\0';
+      *out_len = input->account_language_len;
+    }
+    return GDEFCORE_OK;
+  }
+  return call->catalog == NULL
+             ? GDEFCORE_OK
+             : gdefcore_account_language_get(call->catalog, input->principal,
+                   input->principal_len, out, out_len);
 }
 
 /* The declared match of @p tag in the list @p declared. */
@@ -889,14 +918,37 @@ static GDEFCORE_Result detect_query(GDEFCORE_Language_Call * call,
   return GDEFCORE_OK;
 }
 
+/* The language cookie's name under the input's scheme. */
+static const char * cookie_name(const GDEFCORE_Language_Input * input) {
+  return input->scheme != NULL &&
+                 span_eq(input->scheme, input->scheme_len, "http", 4)
+             ? GDEFCORE_LANGUAGE_COOKIE
+             : GDEFCORE_LANGUAGE_COOKIE_SECURE;
+}
+
+static GDEFCORE_Result detect_account(GDEFCORE_Language_Call * call,
+    void * user) {
+  char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
+  size_t len = 0;
+  GDEFCORE_Result rc;
+  (void)user;
+  /* Who is signed in is what the session cookie says. */
+  gdefcore_language_report_vary(call, "Cookie", 6);
+  rc = gdefcore_language_call_account(call, tag, &len);
+  if (rc == GDEFCORE_OK && len > 0) {
+    gdefcore_language_report_tag(call, tag, len);
+  }
+  return rc;
+}
+
 static GDEFCORE_Result detect_cookie(GDEFCORE_Language_Call * call,
     void * user) {
   const char * value = NULL;
   size_t len = 0;
   (void)user;
   gdefcore_language_report_vary(call, "Cookie", 6);
-  if (gdefcore_language_call_cookie(call, GDEFCORE_LANGUAGE_COOKIE,
-          sizeof GDEFCORE_LANGUAGE_COOKIE - 1, &value, &len)) {
+  if (gdefcore_language_call_cookie(call, cookie_name(call->input),
+          strlen(cookie_name(call->input)), &value, &len)) {
     gdefcore_language_report_tag(call, value, len);
   }
   return GDEFCORE_OK;
@@ -1130,6 +1182,9 @@ static const GDEFCORE_Language_Method kBuiltins[] = {
     METHOD(GDEFCORE_LANGUAGE_METHOD_COOKIE, "Cookie",
         "The language the visitor chose before, kept in a cookie.",
         detect_cookie, NULL),
+    METHOD(GDEFCORE_LANGUAGE_METHOD_ACCOUNT, "Account preference",
+        "The language a signed-in person chose for their account.",
+        detect_account, NULL),
 };
 
 static const GDEFCORE_Language_Method * find_builtin(const char * name,
@@ -1274,6 +1329,7 @@ static GDEFCORE_Result choose(GDEFCORE_Catalog * catalog,
       continue;
     }
     memset(&call, 0, sizeof call);
+    call.catalog = catalog;
     call.input = input;
     call.declared = lists->declared;
     call.declared_len = lists->declared_len;
@@ -1419,6 +1475,28 @@ static GDEFCORE_Result links_origin(Links * links,
   }
   links->port = input->site_port;
   return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_language_method_listed(GDEFCORE_Catalog * catalog,
+    const char * name, size_t name_len, int * out) {
+  char methods[GDEFCORE_LANGUAGE_METHODS_SIZE];
+  size_t methods_len = 0;
+  char prefixes[GDEFCORE_LANGUAGE_PREFIXES_SIZE];
+  size_t prefixes_len = 0;
+  size_t at = 0;
+  const char * word;
+  size_t len;
+  GDEFCORE_Result rc;
+  if (catalog == NULL || name == NULL || out == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  *out = 0;
+  rc = load_lists(catalog, methods, &methods_len, prefixes, &prefixes_len);
+  while (rc == GDEFCORE_OK &&
+         next_word(methods, methods_len, &at, &word, &len)) {
+    *out = *out || span_eq(word, len, name, name_len);
+  }
+  return rc;
 }
 
 GDEFCORE_Result gdefcore_language_choose(GDEFCORE_Catalog * catalog,

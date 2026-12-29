@@ -133,7 +133,7 @@ the text it sent. The built-in methods are:
 | `core.url_prefix` | the first segment of the path, `/fr/about` |
 | `core.browser` | `Accept-Language` |
 | `core.query` | `?language=fr` |
-| `core.cookie` | the cookie `lang` |
+| `core.cookie` | the cookie `__Host-lang` (`lang` when the scheme is `http`) |
 
 By default a prefix wins and otherwise the browser's setting does. A method in
 the URL (the prefix, the query) always runs, so that a prefix is taken off the

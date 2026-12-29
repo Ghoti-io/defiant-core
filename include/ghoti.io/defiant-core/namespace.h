@@ -192,6 +192,14 @@
 #define gdefcore_account_check GHOTIIO_DEFCORE(gdefcore_account_check)
 #define gdefcore_account_create GHOTIIO_DEFCORE(gdefcore_account_create)
 #define gdefcore_account_epoch GHOTIIO_DEFCORE(gdefcore_account_epoch)
+#define gdefcore_account_language_get \
+  GHOTIIO_DEFCORE(gdefcore_account_language_get)
+#define gdefcore_account_language_set \
+  GHOTIIO_DEFCORE(gdefcore_account_language_set)
+#define gdefcore_language_call_account \
+  GHOTIIO_DEFCORE(gdefcore_language_call_account)
+#define gdefcore_language_method_listed \
+  GHOTIIO_DEFCORE(gdefcore_language_method_listed)
 #define gdefcore_account_login GHOTIIO_DEFCORE(gdefcore_account_login)
 #define gdefcore_account_logout_everywhere                                     \
   GHOTIIO_DEFCORE(gdefcore_account_logout_everywhere)

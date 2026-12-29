@@ -140,6 +140,17 @@ revocation list.
 - **Log-out-everywhere** is unchanged. It raises the epoch, which ends
   every session of the account, revoked or not.
 
+## Preferred language
+
+gdefcore_account_language_set() saves the language a person chose, a tag the
+site declares, or with an empty one forgets it, and
+gdefcore_account_language_get() reads it. It is a record in the tenant's own
+storage, `core.account_language`, keyed by the principal, written with core's
+schema stamp. It is not configuration: saving it moves no config epoch and no
+security epoch, it is in no changeset, reverting the account leaves it, and a
+snapshot carries it with the other records. The language method
+`core.account` reads it ([entities.md](entities.md)).
+
 ## Epoch
 
 The epoch starts at 1 and only increases. Password change,

@@ -37,6 +37,7 @@
 #include <ghoti.io/defiant-core/allocator.h>
 #include <ghoti.io/defiant-core/core.h>
 #include <ghoti.io/defiant-core/entity.h>
+#include <ghoti.io/defiant-core/language.h>
 #include <ghoti.io/defiant-core/request.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -293,6 +294,37 @@ GDEFCORE_API GDEFCORE_Result gdefcore_account_revert(
 GDEFCORE_API GDEFCORE_Result gdefcore_account_epoch(
     GDEFCORE_Catalog * catalog, const char * id, size_t id_len,
     uint64_t * out_epoch);
+
+/**
+ * @brief The language a person prefers to be shown, or nothing.
+ *
+ * It is runtime state of the person, not configuration: a record in the
+ * tenant's storage, keyed by the principal, that moves no epoch, is in no
+ * changeset and is left alone by gdefcore_account_revert(). A snapshot carries
+ * it with the rest of the tenant's records.
+ *
+ * @param out Receives the tag and a NUL; empty when there is none.
+ * @return ::GDEFCORE_OK, ::GDEFCORE_ERR_INVALID for a @p principal that is not
+ *   a public id, or a storage error.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_account_language_get(
+    GDEFCORE_Catalog * catalog, const char * principal, size_t principal_len,
+    char out[GDEFCORE_LANGUAGE_TAG_SIZE], size_t * out_len);
+
+/**
+ * @brief Save the language a person prefers, or with @p tag_len 0 forget it.
+ *
+ * The caller has authenticated @p principal: nothing here asks who is
+ * writing.
+ *
+ * @param tag A language the site declares, in any spelling.
+ * @return ::GDEFCORE_OK, ::GDEFCORE_ERR_INVALID for a @p principal that is not
+ *   a public id or a @p tag the site does not declare (nothing is written), or
+ *   a storage error.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_account_language_set(
+    GDEFCORE_Catalog * catalog, const char * principal, size_t principal_len,
+    const char * tag, size_t tag_len);
 
 #ifdef __cplusplus
 }
