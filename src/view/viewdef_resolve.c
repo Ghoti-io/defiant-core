@@ -32,6 +32,8 @@
 #include "../access/access_view.h"
 #include "../condition/condition_view.h"
 #include "../entity/entity_internal.h"
+#include "../module/module_internal.h"
+#include "view_module.h"
 #include "viewdef_internal.h"
 
 #include <ghoti.io/cutil/allocator.h>
@@ -236,8 +238,15 @@ typedef struct R {
   size_t type_count;
   /* The condition being checked. */
   VdCond * cond;
-  size_t cond_nodes_from;
+  int hop_cond; /* it is a hop's: no argument, no named path */
+  const GDEFCORE_Module_Filter * filter; /* its `$name`s are these params */
+  uint32_t params_used;
   char cond_why[kWhy];
+  const char * cond_key; /* the condition of the hop being walked */
+  /* A check of a module's own declaration at its enable: what rests on a
+   * type of its namespace that is not defined yet is left for later. */
+  const char * own_module;
+  int deferred;
 } R;
 
 static void * vd_alloc(R * r, size_t n) {
@@ -412,6 +421,12 @@ static const VType * type_of(R * r, const char * name) {
   if (r->rc != GDEFCORE_OK) {
     return NULL;
   }
+  if (!t->exists && r->own_module != NULL) {
+    size_t n = strlen(r->own_module);
+    if (len > n && name[n] == '.' && memcmp(name, r->own_module, n) == 0) {
+      r->deferred = 1;
+    }
+  }
   r->type_count += 1;
   return t;
 }
@@ -498,6 +513,13 @@ static int field_in(R * r, const Ctx * c, const char * path,
   return found;
 }
 
+/* Whether @p text reads as a value of @p type. */
+static int reads_as(int type, int scale, const char * text, size_t len) {
+  GDEFSTOR_Value value;
+  memset(&value, 0, sizeof value);
+  return gdefcore_value_parse(type, scale, text, len, &value) == GDEFCORE_OK;
+}
+
 /* ---- nodes -------------------------------------------------------------- */
 
 static int same_text(const char * a, const char * b) {
@@ -505,8 +527,10 @@ static int same_text(const char * a, const char * b) {
 }
 
 /* The node like @p want, made if there is none; SIZE_MAX on a failure. */
-static size_t node_for(R * r, const VdNode * want) {
+static size_t node_for(R * r, const VdNode * wanted) {
   GDEFCORE_ViewDef_Resolved * o = r->out;
+  VdNode with = *wanted;
+  const VdNode * want = &with;
   VdNode * grown;
   size_t i;
   size_t k;
@@ -516,8 +540,7 @@ static size_t node_for(R * r, const VdNode * want) {
         !same_text(n->field, want->field) ||
         !same_text(n->type, want->type) || !same_text(n->near, want->near) ||
         !same_text(n->far, want->far) ||
-        !same_text(n->cond != NULL ? n->cond->text : NULL,
-            want->cond != NULL ? want->cond->text : NULL) ||
+        !same_text(n->cond_key, r->cond_key) ||
         n->where_count != want->where_count) {
       continue;
     }
@@ -538,6 +561,7 @@ static size_t node_for(R * r, const VdNode * want) {
   }
   o->nodes = grown;
   o->nodes[o->node_count] = *want;
+  o->nodes[o->node_count].cond_key = r->cond_key;
   o->node_count += 1;
   return o->node_count - 1;
 }
@@ -723,6 +747,359 @@ static void walk_reverse(R * r, Ctx * c, const VdStep * step,
   (void)snprintf(full, full_cap, "<%s:%s>", type, found->path);
 }
 
+static void walk_named(R * r, Ctx * c, const char * name, const char * path,
+    size_t * last_list);
+static VdCond * condition(R * r, size_t scope, const char * type,
+    const char * text, size_t len, const char * what);
+
+/* ---- named paths -------------------------------------------------------- */
+
+/* A copy of a path in the resolver's memory: a provider keeps nothing. */
+static const char * vd_copy(R * r, const char * s, size_t n) {
+  return s == NULL ? NULL : vd_dup(r, s, n);
+}
+
+static const GDEFCORE_Module_Path * copy_path(R * r,
+    const GDEFCORE_Module_Path * in) {
+  GDEFCORE_Module_Path * out =
+      (GDEFCORE_Module_Path *)vd_alloc(r, sizeof *out);
+  GDEFCORE_Module_Hop * hops = (GDEFCORE_Module_Hop *)vd_alloc(r,
+      in->nhops * sizeof *hops);
+  size_t h;
+  size_t w;
+  if (out == NULL || hops == NULL) {
+    return NULL;
+  }
+  *out = *in;
+  out->name = vd_dup(r, in->name, in->name_len);
+  out->type = vd_dup(r, in->type, in->type_len);
+  out->hops = hops;
+  for (h = 0; h < in->nhops; h++) {
+    const GDEFCORE_Module_Hop * a = &in->hops[h];
+    GDEFCORE_Module_Hop_Value * where = (GDEFCORE_Module_Hop_Value *)vd_alloc(
+        r, (a->where_count + 1) * sizeof *where);
+    if (where == NULL) {
+      return NULL;
+    }
+    hops[h] = *a;
+    hops[h].field = vd_copy(r, a->field, a->field_len);
+    hops[h].type = vd_copy(r, a->type, a->type_len);
+    hops[h].relation = vd_copy(r, a->relation, a->relation_len);
+    hops[h].near = vd_copy(r, a->near, a->near_len);
+    hops[h].far = vd_copy(r, a->far, a->far_len);
+    hops[h].condition = vd_copy(r, a->condition, a->condition_len);
+    hops[h].where = where;
+    for (w = 0; w < a->where_count; w++) {
+      where[w] = a->where[w];
+      where[w].column =
+          vd_copy(r, a->where[w].column, a->where[w].column_len);
+      where[w].value = vd_copy(r, a->where[w].value, a->where[w].value_len);
+    }
+  }
+  return r->rc == GDEFCORE_OK ? out : NULL;
+}
+
+typedef struct Emitted {
+  R * r;
+  const char * name;
+  const char * module;
+  const GDEFCORE_Module_Path * path;
+  const char * why;
+} Emitted;
+
+static GDEFCORE_Result take_path(void * ctx,
+    const GDEFCORE_Module_Path * path) {
+  Emitted * e = (Emitted *)ctx;
+  const char * why = NULL;
+  if (gdefcore_decl_path_check(path, e->module, strlen(e->module), &why) !=
+      0) {
+    e->why = why;
+  } else if (!gdefcore_ent_span_eq(path->name, path->name_len, e->name,
+                 strlen(e->name))) {
+    e->why = "it is another path";
+  } else {
+    e->path = copy_path(e->r, path);
+  }
+  return e->r->rc == GDEFCORE_ERR_OOM ? GDEFCORE_ERR_OOM : GDEFCORE_OK;
+}
+
+/* The path called @p name, declared or given by a provider; NULL when there
+ * is none or on a failure. */
+static const GDEFCORE_Module_Path * path_named(R * r, const char * name) {
+  GDEFCORE_Host * host = gdefcore_catalog_host(r->catalog);
+  const GDEFCORE_Changeset * cs =
+      r->source != NULL ? r->source->changeset : NULL;
+  const GDEFCORE_Module_Path ** items = NULL;
+  const GDEFCORE_Module_Path * found = NULL;
+  const GDEFCORE_Module_Path_Provider * provider = NULL;
+  const uint8_t * tenant;
+  size_t tenant_len = 0;
+  size_t count = 0;
+  size_t i;
+  Emitted e;
+  memset(&e, 0, sizeof e);
+  if (host == NULL) {
+    return NULL;
+  }
+  tenant = gdefcore_catalog_tenant(r->catalog, &tenant_len);
+  fail(r, gdefcore_module_paths(host, tenant, tenant_len, cs, &items, &count));
+  for (i = 0; i < count; i++) {
+    if (gdefcore_ent_span_eq(items[i]->name, items[i]->name_len, name,
+            strlen(name))) {
+      found = copy_path(r, items[i]);
+    }
+  }
+  gdefcore_module_declared_free(host, items);
+  if (found != NULL || r->rc != GDEFCORE_OK) {
+    return found;
+  }
+  fail(r, gdefcore_module_path_provider(host, tenant, tenant_len, cs, name,
+      strlen(name), &provider, &e.module));
+  if (r->rc != GDEFCORE_OK || provider == NULL) {
+    return NULL;
+  }
+  e.r = r;
+  e.name = name;
+  fail(r, provider->get(r->catalog, name, strlen(name), take_path, &e,
+      provider->user));
+  if (e.why != NULL) {
+    refuse(r, "The path `{%s}` that its module gives is refused: %s.", name,
+        e.why);
+  }
+  return e.path;
+}
+
+/* Whether a relation column holds an entity of types a definition reaches. */
+static int reaches(const GDEFCORE_Module_Relation_Column * col) {
+  size_t i;
+  if (col->kind != GDEFCORE_RELATION_ENTITY || col->target_count == 0 ||
+      col->target_count > GDEFCORE_VD_TARGETS) {
+    return 0;
+  }
+  for (i = 0; i < col->target_count; i++) {
+    if (closed_type(col->targets[i])) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static const GDEFCORE_Module_Relation_Column * column_of(
+    const GDEFCORE_Module_Declared_Relation * rel, const char * name) {
+  size_t i;
+  for (i = 0; i < rel->ncolumns; i++) {
+    if (gdefcore_ent_span_eq(rel->columns[i].name, rel->columns[i].name_len,
+            name, strlen(name))) {
+      return &rel->columns[i];
+    }
+  }
+  return NULL;
+}
+
+/* A hop across one of the module's relations. */
+static void hop_relation(R * r, Ctx * c, const GDEFCORE_Module_Hop * hop,
+    const char * path, const char * named, size_t * last_list) {
+  GDEFCORE_Host * host = gdefcore_catalog_host(r->catalog);
+  const GDEFCORE_Module_Declared_Relation ** items = NULL;
+  const GDEFCORE_Module_Declared_Relation * rel = NULL;
+  const GDEFCORE_Module_Relation_Column * near;
+  const GDEFCORE_Module_Relation_Column * far;
+  const uint8_t * tenant;
+  size_t tenant_len = 0;
+  size_t count = 0;
+  size_t i;
+  size_t k;
+  int here = 0;
+  const char * dot = strchr(named, '.');
+  size_t prefix = dot != NULL ? (size_t)(dot - named) + 1 : 0;
+  VdNode want;
+  VdWhere * where;
+  if (host == NULL) {
+    return;
+  }
+  tenant = gdefcore_catalog_tenant(r->catalog, &tenant_len);
+  fail(r, gdefcore_module_relations(host, tenant, tenant_len,
+      r->source != NULL ? r->source->changeset : NULL, &items, &count));
+  for (i = 0; i < count; i++) {
+    if (gdefcore_ent_span_eq(items[i]->name, items[i]->name_len,
+            hop->relation, hop->relation_len) &&
+        hop->relation_len > prefix &&
+        memcmp(hop->relation, named, prefix) == 0) {
+      rel = items[i];
+    }
+  }
+  memset(&want, 0, sizeof want);
+  near = rel != NULL ? column_of(rel, hop->near) : NULL;
+  far = rel != NULL ? column_of(rel, hop->far) : NULL;
+  if (rel == NULL) {
+    refuse(r, "Path `%s`: `{%s}` crosses `%s`, which is no relation of its "
+              "module.",
+        path, named, hop->relation);
+  } else if (near == NULL || far == NULL || near == far || !reaches(near) ||
+             !reaches(far)) {
+    refuse(r, "Path `%s`: `{%s}` needs two entity columns of `%s` that name "
+              "types.",
+        path, named, hop->relation);
+  } else {
+    for (i = 0; i < near->target_count; i++) {
+      for (k = 0; k < c->type_count; k++) {
+        here |= strcmp(near->targets[i], c->types[k]) == 0;
+      }
+    }
+    if (!here) {
+      refuse(r, "Path `%s`: the column `%s` of `%s` does not name this type.",
+          path, hop->near, hop->relation);
+    }
+  }
+  where = (VdWhere *)vd_alloc(r, (hop->where_count + 1) * sizeof *where);
+  for (i = 0; r->rc == GDEFCORE_OK && i < hop->where_count; i++) {
+    const GDEFCORE_Module_Hop_Value * v = &hop->where[i];
+    const GDEFCORE_Module_Relation_Column * col = column_of(rel, v->column);
+    int type;
+    if (col == NULL || col == near || col == far) {
+      refuse(r, "Path `%s`: `%s` has no other column `%s` to hold a constant.",
+          path, hop->relation, v->column);
+      break;
+    }
+    type = col->kind == GDEFCORE_RELATION_INTEGER ? GDEFSTOR_FIELD_INTEGER
+           : col->kind == GDEFCORE_RELATION_ENTITY ? GDEFSTOR_FIELD_REFERENCE
+                                                   : GDEFSTOR_FIELD_TEXT;
+    if (!reads_as(type, 0, v->value, v->value_len)) {
+      refuse(r, "Path `%s`: the constant for `%s` is not of its kind.", path,
+          v->column);
+      break;
+    }
+    where[i].column = v->column;
+    where[i].value = v->value;
+  }
+  if (r->rc == GDEFCORE_OK) {
+    want.kind = kNodeRelation;
+    want.parent = c->node;
+    want.field = vd_dup(r, hop->relation, hop->relation_len);
+    want.near = hop->near;
+    want.far = hop->far;
+    want.where = where;
+    want.where_count = hop->where_count;
+    want.list = 1;
+    for (i = 0; i < far->target_count; i++) {
+      want.types[i] = vd_dup(r, far->targets[i], far->target_lens[i]);
+      c->types[i] = want.types[i];
+    }
+    want.type_count = far->target_count;
+    c->type_count = far->target_count;
+    c->node = node_for(r, &want);
+    c->prefix = "";
+    c->is_value = 0;
+    *last_list = c->node;
+  }
+  gdefcore_module_declared_free(host, items);
+}
+
+/* A hop through a reference field, which may be one inside groups. */
+static void hop_field(R * r, Ctx * c, const GDEFCORE_Module_Hop * hop,
+    const char * path, size_t * last_list) {
+  const char * at = hop->field;
+  while (r->rc == GDEFCORE_OK) {
+    const char * dot = strchr(at, '.');
+    VdStep step;
+    memset(&step, 0, sizeof step);
+    step.kind = kStepField;
+    step.text = at;
+    step.len = dot != NULL ? (size_t)(dot - at) : strlen(at);
+    if (c->is_value) {
+      refuse(r, "Path `%s`: `%s` is no field of a group.", path, hop->field);
+      return;
+    }
+    walk_field(r, c, &step, path, last_list);
+    if (dot == NULL) {
+      break;
+    }
+    at = dot + 1;
+  }
+  if (r->rc != GDEFCORE_OK) {
+    return;
+  }
+  if (!c->is_value) {
+    refuse(r, "Path `%s`: `%s` names no record.", path, hop->field);
+    return;
+  }
+  follow(r, c, path);
+}
+
+/* The hops of @p p from @p c, which stands at a record of its type. */
+static void walk_hops(R * r, Ctx * c, const GDEFCORE_Module_Path * p,
+    const char * path, size_t * last_list) {
+  size_t h;
+  c->types[0] = p->type;
+  c->type_count = 1;
+  for (h = 0; r->rc == GDEFCORE_OK && h < p->nhops; h++) {
+    const GDEFCORE_Module_Hop * hop = &p->hops[h];
+    r->cond_key = hop->condition;
+    if (hop->kind == GDEFCORE_HOP_FIELD) {
+      hop_field(r, c, hop, path, last_list);
+    } else if (hop->kind == GDEFCORE_HOP_REVERSE) {
+      VdStep step;
+      char full[2 * GDEFCORE_VIEWDEF_MAX_PATH];
+      memset(&step, 0, sizeof step);
+      step.kind = kStepReverse;
+      step.text = hop->type;
+      step.len = hop->type_len;
+      step.field = hop->field;
+      step.field_len = hop->field_len;
+      walk_reverse(r, c, &step, path, full, sizeof full);
+      *last_list = c->node;
+    } else {
+      hop_relation(r, c, hop, path, p->name, last_list);
+    }
+    r->cond_key = NULL;
+    if (r->rc == GDEFCORE_OK && hop->condition != NULL) {
+      size_t node = c->node;
+      int outer = r->hop_cond;
+      const GDEFCORE_Module_Filter * filter = r->filter;
+      char what[GDEFCORE_VIEWDEF_MAX_PATH + 32];
+      VdCond * cond;
+      (void)snprintf(what, sizeof what, "Path `{%.200s}`", p->name);
+      r->hop_cond = 1;
+      r->filter = NULL;
+      cond = condition(r, node, c->types[0], hop->condition,
+          hop->condition_len, what);
+      r->hop_cond = outer;
+      r->filter = filter;
+      if (cond != NULL) {
+        r->out->nodes[node].cond = cond;
+      }
+    }
+  }
+  r->cond_key = NULL;
+}
+
+static void walk_named(R * r, Ctx * c, const char * name, const char * path,
+    size_t * last_list) {
+  const char * named = vd_dup(r, name, strlen(name));
+  const GDEFCORE_Module_Path * p;
+  const char * outer = r->cond_key;
+  size_t i;
+  if (r->rc != GDEFCORE_OK) {
+    return;
+  }
+  p = path_named(r, named);
+  if (p == NULL) {
+    refuse(r, "Path `%s`: there is no path `{%s}`.", path, named);
+    return;
+  }
+  for (i = 0; i < c->type_count; i++) {
+    if (strcmp(c->types[i], p->type) == 0) {
+      break;
+    }
+  }
+  if (i == c->type_count) {
+    refuse(r, "Path `%s`: `{%s}` starts at `%s`.", path, named, p->type);
+    return;
+  }
+  walk_hops(r, c, p, path, last_list);
+  r->cond_key = outer;
+}
+
 /* A walk: from @p c through @p steps, ending where the last leaves it.
  * @p full, of GDEFCORE_VIEWDEF_MAX_PATH + 1 bytes, receives the path in full
  * form; @p leaf the value the path ends at, when it ends at one (nonzero);
@@ -797,8 +1174,7 @@ static int walk(R * r, Ctx * c, const char * path, size_t len, char * full,
         walk_reverse(r, c, step, text, part, sizeof part);
         *last_list = c->node;
       } else {
-        refuse(r, "Path `%s`: there is no path `{%s}`.", text, part);
-        break;
+        walk_named(r, c, part, text, last_list);
       }
     }
     if (r->rc != GDEFCORE_OK) {
@@ -941,6 +1317,10 @@ static int cond_path(void * ctx, const char * path, size_t len, size_t offset,
   const VdUse * use;
   (void)offset;
   memset(out, 0, sizeof *out);
+  if (r->hop_cond && memchr(path, '{', len) != NULL) {
+    *why = "a hop's condition uses no named path";
+    return 1;
+  }
   use = use_of(cond, path, len);
   if (use == NULL) {
     Ctx start;
@@ -1009,8 +1389,36 @@ static int arg_typed(R * r, int i, int type, int scale) {
 static int cond_arg(void * ctx, const char * name, size_t len, size_t offset,
     int type, int scale, const char ** why) {
   R * r = (R *)ctx;
-  int i = arg_index(r, name, len);
+  int i;
   (void)offset;
+  if (r->hop_cond) {
+    *why = "a hop's condition takes no argument";
+    return 1;
+  }
+  if (r->filter != NULL) {
+    size_t p;
+    for (p = 0; p < r->filter->nparams; p++) {
+      const GDEFCORE_Module_Filter_Param * q = &r->filter->params[p];
+      if (!gdefcore_ent_span_eq(q->name, q->name_len, name, len)) {
+        continue;
+      }
+      if (q->type != type || q->scale != scale) {
+        (void)snprintf(r->cond_why, sizeof r->cond_why,
+            "`$%.*s` is compared with something its parameter is not",
+            (int)q->name_len, q->name);
+        *why = r->cond_why;
+        return 1;
+      }
+      r->params_used |= (uint32_t)1 << p;
+      return 0;
+    }
+    (void)snprintf(r->cond_why, sizeof r->cond_why,
+        "`$%.*s` is not one of its parameters",
+        (int)(len > kNameMax ? kNameMax : len), name);
+    *why = r->cond_why;
+    return 1;
+  }
+  i = arg_index(r, name, len);
   if (i < 0) {
     (void)snprintf(r->cond_why, sizeof r->cond_why, "`$%.*s` is not declared",
         (int)(len > kNameMax ? kNameMax : len), name);
@@ -1173,13 +1581,6 @@ static int array_ok(const void * items, size_t count, size_t max,
       (refuse((r), "The view has more " what " than one may, or one that " \
                    "is not a whole struct."),                              \
           0))
-
-/* Whether @p text reads as a value of @p type. */
-static int reads_as(int type, int scale, const char * text, size_t len) {
-  GDEFSTOR_Value value;
-  memset(&value, 0, sizeof value);
-  return gdefcore_value_parse(type, scale, text, len, &value) == GDEFCORE_OK;
-}
 
 static void resolve_args(R * r, const GDEFCORE_ViewDef * def) {
   GDEFCORE_ViewDef_Resolved * o = r->out;
@@ -1389,16 +1790,21 @@ static uint32_t resolve_lists(R * r, const GDEFCORE_ViewDef * def) {
     out->cap = l->cap;
     out->optional = l->optional != 0;
     (void)snprintf(what, sizeof what, "List `%s`", full);
-    at_node(r, node, &c);
+    /* The list's item. A named path may go on past the list's node to a
+     * record, which is then what its keys and trim are relative to. */
+    if (c.is_value || c.node == node) {
+      at_node(r, node, &c);
+    }
     for (k = 0; r->rc == GDEFCORE_OK && k < l->sort_count; k++) {
       if (sort_key(r, &c, &l->sorts[k], &out->keys[out->key_count], what)) {
         out->key_count += 1;
       }
     }
     if (r->rc == GDEFCORE_OK && (l->trim_len > 0 || l->trim != NULL)) {
-      const VdNode * n = &o->nodes[node];
-      out->trim = condition(r, node, n->type_count > 0 ? n->types[0] : o->base,
-          l->trim, l->trim_len, what);
+      const VdNode * n = &o->nodes[c.node];
+      out->trim = condition(r, c.node,
+          n->type_count > 0 ? n->types[0] : o->base, l->trim, l->trim_len,
+          what);
       if (out->trim != NULL) {
         used |= out->trim->args;
         if (out->optional && reads_principal(r, out->trim->args)) {
@@ -1453,13 +1859,137 @@ static void resolve_sorts(R * r, const GDEFCORE_ViewDef * def) {
   }
 }
 
+/* The condition of @p filter, over @p type, its `$name`s the parameters,
+ * each of which it uses. */
+static VdCond * filter_condition(R * r, const GDEFCORE_Module_Filter * filter,
+    const char * type, const char * what) {
+  VdCond * cond;
+  size_t i;
+  r->filter = filter;
+  r->params_used = 0;
+  cond = condition(r, 0, type, filter->condition, filter->condition_len,
+      what);
+  r->filter = NULL;
+  for (i = 0; r->rc == GDEFCORE_OK && i < filter->nparams; i++) {
+    if ((r->params_used & ((uint32_t)1 << i)) == 0) {
+      refuse(r, "%s: the parameter `%.*s` is used by nothing.", what,
+          (int)filter->params[i].name_len, filter->params[i].name);
+    }
+  }
+  return r->rc == GDEFCORE_OK ? cond : NULL;
+}
+
 /* A filter that names a module's filter. */
 static void named_filter(R * r, const GDEFCORE_ViewDef_Filter * f,
-    VdFilter * out, const char * what) {
-  (void)out;
-  refuse(r, "%s: there is no filter `%.*s`.", what,
-      (int)(f->name_len > kNameMax * 2 ? kNameMax * 2 : f->name_len),
-      f->name);
+    VdFilter * out, const char * number) {
+  GDEFCORE_Host * host = gdefcore_catalog_host(r->catalog);
+  const GDEFCORE_Module_Filter ** items = NULL;
+  const GDEFCORE_Module_Filter * found = NULL;
+  const uint8_t * tenant;
+  size_t tenant_len = 0;
+  size_t count = 0;
+  size_t i;
+  size_t k;
+  uint32_t bound = 0;
+  char what[3 * kNameMax];
+  const char * name = vd_dup(r, f->name, f->name_len);
+  if (r->rc != GDEFCORE_OK) {
+    return;
+  }
+  if (host != NULL) {
+    tenant = gdefcore_catalog_tenant(r->catalog, &tenant_len);
+    fail(r, gdefcore_module_filters(host, tenant, tenant_len,
+        r->source != NULL ? r->source->changeset : NULL, &items, &count));
+  }
+  for (i = 0; i < count; i++) {
+    if (gdefcore_ent_span_eq(items[i]->name, items[i]->name_len, f->name,
+            f->name_len)) {
+      found = items[i];
+    }
+  }
+  if (host != NULL) {
+    gdefcore_module_declared_free(host, items);
+  }
+  if (r->rc != GDEFCORE_OK) {
+    return;
+  }
+  (void)snprintf(what, sizeof what, "%s (`%.128s`)", number, name);
+  if (found == NULL) {
+    refuse(r, "%s: there is no filter `%.128s`.", number, name);
+    return;
+  }
+  if (!gdefcore_ent_span_eq(found->type, found->type_len, r->out->base,
+          strlen(r->out->base))) {
+    refuse(r, "%s: it filters `%.*s`, not `%s`.", what, (int)found->type_len,
+        found->type, r->out->base);
+    return;
+  }
+  out->name = name;
+  out->bindings = (VdBinding *)vd_alloc(r,
+      (found->nparams + 1) * sizeof *out->bindings);
+  for (i = 0; r->rc == GDEFCORE_OK && i < f->binding_count; i++) {
+    const GDEFCORE_ViewDef_Binding * b = &f->bindings[i];
+    const GDEFCORE_Module_Filter_Param * q = NULL;
+    VdBinding * to;
+    for (k = 0; k < found->nparams; k++) {
+      if (gdefcore_ent_span_eq(found->params[k].name,
+              found->params[k].name_len, b->param, b->param_len)) {
+        q = &found->params[k];
+        break;
+      }
+    }
+    if (q == NULL) {
+      refuse(r, "%s: it takes no parameter `%.*s`.", what,
+          (int)(b->param_len > kNameMax ? kNameMax : b->param_len),
+          b->param != NULL ? b->param : "");
+      return;
+    }
+    if ((bound & ((uint32_t)1 << k)) != 0) {
+      refuse(r, "%s: the parameter `%.*s` is bound twice.", what,
+          (int)q->name_len, q->name);
+      return;
+    }
+    bound |= (uint32_t)1 << k;
+    to = &out->bindings[k];
+    to->param = vd_dup(r, q->name, q->name_len);
+    to->type = q->type;
+    to->scale = q->scale;
+    to->arg = -1;
+    to->constant = "";
+    if ((b->arg != NULL) == (b->constant != NULL)) {
+      refuse(r, "%s: `%s` is bound to an argument or a constant, one of them.",
+          what, to->param);
+    } else if (b->arg != NULL) {
+      to->arg = arg_index(r, b->arg, b->arg_len);
+      if (to->arg < 0) {
+        refuse(r, "%s: `%s` is bound to an argument that is not declared.",
+            what, to->param);
+      } else if (!arg_typed(r, to->arg, q->type, q->scale)) {
+        refuse(r, "%s: `%s` and the argument bound to it are not one kind of "
+                  "value.",
+            what, to->param);
+      } else {
+        out->args |= (uint32_t)1 << to->arg;
+      }
+    } else if (b->constant_len == 0 ||
+               memchr(b->constant, '\0', b->constant_len) != NULL ||
+               !reads_as(q->type, q->scale, b->constant, b->constant_len)) {
+      refuse(r, "%s: the constant bound to `%s` is not a value of its kind.",
+          what, to->param);
+    } else {
+      to->constant = vd_dup(r, b->constant, b->constant_len);
+    }
+  }
+  for (k = 0; r->rc == GDEFCORE_OK && k < found->nparams; k++) {
+    if ((bound & ((uint32_t)1 << k)) == 0) {
+      refuse(r, "%s: the parameter `%.*s` is not bound.", what,
+          (int)found->params[k].name_len, found->params[k].name);
+    }
+  }
+  out->binding_count = found->nparams;
+  if (r->rc == GDEFCORE_OK) {
+    out->cond = filter_condition(r, found, r->out->base, what);
+  }
 }
 
 static uint32_t resolve_filters(R * r, const GDEFCORE_ViewDef * def) {
@@ -1669,6 +2199,88 @@ GDEFCORE_Result gdefcore_viewdef_resolve_from(GDEFCORE_Catalog * catalog,
   }
   gcu_allocator_free(catalog->alloc, r);
   return rc;
+}
+
+/* ---- a module's declarations at its enable ------------------------------ */
+
+static R * check_start(GDEFCORE_Catalog * catalog, const VdSource * source,
+    const char * module, char * why, size_t why_cap) {
+  R * r = (R *)gcu_allocator_calloc(catalog->alloc, 1, sizeof *r);
+  if (r == NULL) {
+    return NULL;
+  }
+  r->out = (GDEFCORE_ViewDef_Resolved *)gcu_allocator_calloc(catalog->alloc,
+      1, sizeof *r->out);
+  if (r->out == NULL) {
+    gcu_allocator_free(catalog->alloc, r);
+    return NULL;
+  }
+  r->out->alloc = catalog->alloc;
+  r->catalog = catalog;
+  r->source = source;
+  r->why = why;
+  r->why_cap = why_cap;
+  r->own_module = module;
+  return r;
+}
+
+static GDEFCORE_Result check_end(R * r) {
+  GDEFCORE_Catalog * catalog = r->catalog;
+  GDEFCORE_Result rc = r->rc;
+  if (rc == GDEFCORE_ERR_INVALID && r->deferred) {
+    rc = GDEFCORE_OK;
+  }
+  gdefcore_viewdef_resolved_destroy(r->out);
+  gcu_allocator_free(catalog->alloc, r);
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_viewdef_check_path(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_Changeset * projection, const GDEFCORE_Module_Path * path,
+    const char * module, char * why, size_t why_cap) {
+  VdSource source = {projection, 0};
+  GDEFCORE_ViewDef def;
+  R * r = check_start(catalog, &source, module, why, why_cap);
+  if (r == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  memset(&def, 0, sizeof def);
+  def.base = path->type;
+  def.base_len = path->type_len;
+  resolve_base(r, &def);
+  if (r->rc == GDEFCORE_OK) {
+    const GDEFCORE_Module_Path * p = copy_path(r, path);
+    Ctx c;
+    size_t last = SIZE_MAX;
+    at_base(r, &c);
+    if (p != NULL) {
+      walk_hops(r, &c, p, p->name, &last);
+    }
+  }
+  return check_end(r);
+}
+
+GDEFCORE_Result gdefcore_viewdef_check_filter(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_Changeset * projection,
+    const GDEFCORE_Module_Filter * filter, const char * module, char * why,
+    size_t why_cap) {
+  VdSource source = {projection, 0};
+  GDEFCORE_ViewDef def;
+  R * r = check_start(catalog, &source, module, why, why_cap);
+  if (r == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  memset(&def, 0, sizeof def);
+  def.base = filter->type;
+  def.base_len = filter->type_len;
+  resolve_base(r, &def);
+  if (r->rc == GDEFCORE_OK) {
+    char what[GDEFCORE_MODULE_DECL_NAME_MAX + 16];
+    (void)snprintf(what, sizeof what, "Filter `%.*s`", (int)filter->name_len,
+        filter->name);
+    (void)filter_condition(r, filter, r->out->base, what);
+  }
+  return check_end(r);
 }
 
 /* ---- values for the arguments ------------------------------------------- */

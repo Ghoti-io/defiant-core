@@ -227,6 +227,10 @@ static void node_line(Text * t, const GDEFCORE_ViewDef_Resolved * r,
   str(t, n->per_language ? " per-language" : "");
   str(t, n->group ? " group" : "");
   str(t, n->shown ? " shown" : "");
+  if (n->cond_key != NULL && n->cond == NULL) {
+    str(t, " under");
+    quoted(t, n->cond_key);
+  }
   str(t, "\n");
   if (n->cond != NULL) {
     str(t, "  on ");

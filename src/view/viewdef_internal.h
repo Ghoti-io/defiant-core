@@ -113,6 +113,8 @@ typedef struct VdNode {
   VdWhere * where;   /* RELATION */
   size_t where_count;
   VdCond * cond;     /* a named path's condition on the record reached */
+  const char * cond_key; /* the text of that condition, on the nodes its hop
+                          * made; NULL elsewhere */
   int list;          /* a list: many items per parent */
   int per_language;
   int shown;         /* a shown path goes through it */

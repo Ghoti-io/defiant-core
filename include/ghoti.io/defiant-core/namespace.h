@@ -34,6 +34,13 @@
 /// @cond HIDDEN_SYMBOLS
 
 #define GDEFCORE_Access_List GHOTIIO_DEFCORE(GDEFCORE_Access_List)
+#define GDEFCORE_Module_Hop GHOTIIO_DEFCORE(GDEFCORE_Module_Hop)
+#define GDEFCORE_Module_Hop_Value GHOTIIO_DEFCORE(GDEFCORE_Module_Hop_Value)
+#define GDEFCORE_Module_Path GHOTIIO_DEFCORE(GDEFCORE_Module_Path)
+#define GDEFCORE_Module_Filter GHOTIIO_DEFCORE(GDEFCORE_Module_Filter)
+#define GDEFCORE_Module_Filter_Param GHOTIIO_DEFCORE(GDEFCORE_Module_Filter_Param)
+#define GDEFCORE_Module_Path_Provider GHOTIIO_DEFCORE(GDEFCORE_Module_Path_Provider)
+#define GDEFCORE_Module_Path_Emit_Fn GHOTIIO_DEFCORE(GDEFCORE_Module_Path_Emit_Fn)
 #define GDEFCORE_ViewDef_Resolved GHOTIIO_DEFCORE(GDEFCORE_ViewDef_Resolved)
 #define GDEFCORE_ViewDef GHOTIIO_DEFCORE(GDEFCORE_ViewDef)
 #define GDEFCORE_ViewDef_Arg GHOTIIO_DEFCORE(GDEFCORE_ViewDef_Arg)
@@ -1023,6 +1030,17 @@
   GHOTIIO_DEFCORE(gdefcore_condition_view_word)
 #define gdefcore_access_action_declared \
   GHOTIIO_DEFCORE(gdefcore_access_action_declared)
+#define gdefcore_decl_path_check GHOTIIO_DEFCORE(gdefcore_decl_path_check)
+#define gdefcore_decl_paths GHOTIIO_DEFCORE(gdefcore_decl_paths)
+#define gdefcore_decl_filters GHOTIIO_DEFCORE(gdefcore_decl_filters)
+#define gdefcore_module_paths GHOTIIO_DEFCORE(gdefcore_module_paths)
+#define gdefcore_module_filters GHOTIIO_DEFCORE(gdefcore_module_filters)
+#define gdefcore_module_path_provider \
+  GHOTIIO_DEFCORE(gdefcore_module_path_provider)
+#define gdefcore_viewdef_check_path \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_check_path)
+#define gdefcore_viewdef_check_filter \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_check_filter)
 #define gdefcore_viewdef_init \
   GHOTIIO_DEFCORE(gdefcore_viewdef_init)
 #define gdefcore_viewdef_validate \

@@ -313,6 +313,42 @@ with `(related "blog.group-editor" (principal field.group))` (conditions.md).
   (`GDEFCORE_MODULE_RELATIONS_MAX`), four columns each. A manifest built before
   relations existed declares none.
 
+## Named paths and filters
+
+A view definition (`viewdef.h`, see [views](views.md)) reaches values by
+paths. A module may declare paths and conditions of its own for definitions to
+use, in `GDEFCORE_Module_Manifest::paths` and `filters`.
+
+A **named path** (`GDEFCORE_Module_Path`) is called `<module>.<name>` and
+written `{module.name}` in a path. It names the type it starts at and one to
+`GDEFCORE_MODULE_PATH_HOPS_MAX` hops, each one of:
+
+- `GDEFCORE_HOP_FIELD`: through a reference field, which may be inside groups;
+- `GDEFCORE_HOP_REVERSE`: to the records of `type` whose `field` points here;
+- `GDEFCORE_HOP_RELATION`: across one of the module's own relations, from the
+  entity column `near` to the entity column `far`, keeping the rows whose
+  other columns hold the constants in `where`.
+
+A hop may carry a condition on the record it reaches. The condition takes no
+argument and uses no named path, and a path holds no named path.
+
+A **named filter** (`GDEFCORE_Module_Filter`) is a condition over one type
+with typed parameters written `$name`, each of which the condition uses. A
+definition that names it binds every parameter to one of its arguments or to a
+constant.
+
+Paths may also be given by a **provider**: the service named by
+`path_provider`, whose table is a `GDEFCORE_Module_Path_Provider` of version
+`GDEFCORE_MODULE_PATH_PROVIDER_VERSION`. `get` answers one name; `each` lists
+them. What a provider answers is checked like a declaration every time a
+definition is resolved.
+
+Enabling a module refuses a path or filter that does not hold against the site
+as the enable would leave it. What rests on a type of the module's own
+namespace that is not defined yet is checked when a definition is resolved.
+Disabling or updating a module is never refused for a stored view: a view that
+used what is gone is refused when it is next resolved.
+
 ## Stored-data schema versions
 
 Every component that stores data, core and each module, has a stored-data

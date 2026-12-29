@@ -493,50 +493,6 @@ TEST_F(ViewDefs, ChangingAnyMemberChangesTheText) {
   }
 }
 
-TEST_F(ViewDefs, AStructOfAnotherSizeIsRefused) {
-  V v = Example();
-  v.lists = {{"tags", 5, {{"label", 0}}, "", 0}};
-  v.Named("billing.none", {{"p", "q", ""}});
-  auto probe = [&](const std::function<size_t &(Built &)> & at) {
-    return [this, v, at](size_t size) {
-      V w = v;
-      w.filters.pop_back();
-      Built b(w);
-      at(b) = size;
-      char why[400];
-      return gdefcore_viewdef_validate(catalog_, &b.def, why, sizeof why) ==
-             GDEFCORE_OK;
-    };
-  };
-  const std::map<std::string, size_structs::Probe> probes = {
-      {"GDEFCORE_ViewDef",
-          probe([](Built & b) -> size_t & { return b.def.size; })},
-      {"GDEFCORE_ViewDef_Field",
-          probe([](Built & b) -> size_t & { return b.fields[0].size; })},
-      {"GDEFCORE_ViewDef_List",
-          probe([](Built & b) -> size_t & { return b.lists[0].size; })},
-      {"GDEFCORE_ViewDef_Sort",
-          probe([](Built & b) -> size_t & { return b.sorts[0].size; })},
-      {"GDEFCORE_ViewDef_SortKey", probe([](Built & b) -> size_t & {
-         return b.sort_keys.front()[0].size;
-       })},
-      {"GDEFCORE_ViewDef_Filter",
-          probe([](Built & b) -> size_t & { return b.filters[0].size; })},
-      {"GDEFCORE_ViewDef_Arg",
-          probe([](Built & b) -> size_t & { return b.args[0].size; })},
-      {"GDEFCORE_ViewDef_Binding", [&](size_t size) {
-         /* The size is read before the filter it names is looked for. */
-         V w = v;
-         Built b(w);
-         b.bindings.back()[0].size = size;
-         char why[400] = "";
-         (void)gdefcore_viewdef_validate(catalog_, &b.def, why, sizeof why);
-         return std::string(why).find("whole struct") == std::string::npos;
-       }},
-  };
-  size_structs::Run("tests/test_viewdef.cpp", probes);
-}
-
 TEST_F(ViewDefs, ANewDefinitionListsPublishedRecords) {
   GDEFCORE_ViewDef d;
   gdefcore_viewdef_init(&d);
@@ -647,6 +603,444 @@ TEST_F(ViewDefs, AFailedAllocationIsReportedOrChangesNothing) {
   }
   EXPECT_GT(refused, 0);
   fa.armed = false;
+}
+
+/* ---- what a module declares --------------------------------------------- */
+
+typedef ModDef::Param Param;
+
+const char kCoauthor[] = "blog.coauthor";
+
+/* The provider's path, given while `*user` says so. */
+struct Given {
+  int kind = 0; /* 0: a path that holds; 1: nothing; 2: another's name */
+  GDEFCORE_Module_Path path;
+};
+
+extern "C" GDEFCORE_Result GivePath(GDEFCORE_Catalog *, const char * name,
+    size_t len, GDEFCORE_Module_Path_Emit_Fn emit, void * ctx, void * user) {
+  Given * g = static_cast<Given *>(user);
+  if (g->kind == 1 || std::string(name, len) != "blog.extra") {
+    return GDEFCORE_OK;
+  }
+  GDEFCORE_Module_Path p = g->path;
+  if (g->kind == 2) {
+    p.name = "other.extra";
+    p.name_len = 11;
+  }
+  return emit(ctx, &p);
+}
+
+extern "C" GDEFCORE_Result EachPath(GDEFCORE_Catalog *,
+    GDEFCORE_Module_Path_Emit_Fn emit, void * ctx, void * user) {
+  return emit(ctx, &static_cast<Given *>(user)->path);
+}
+
+class ViewModules : public ViewDefs {
+ protected:
+  ModDef * Blog() {
+    ModDef * m = NewMod("blog");
+    m->Relation(kCoauthor,
+        {{"post", GDEFCORE_RELATION_ENTITY, "site.post"},
+            {"user", GDEFCORE_RELATION_ENTITY, "core.account"},
+            {"role", GDEFCORE_RELATION_TEXT, ""}});
+    m->Path("coauthors", kPost,
+        {ModDef::Across(kCoauthor, "post", "user", {{"role", "author"}})});
+    m->Path("writer", kPost, {ModDef::Field_("author")});
+    m->Path("replies", kPost,
+        {ModDef::Reverse("site.post", "related",
+            "(= (path \"author.username\") \"a\")")});
+    m->Path("far", kPost,
+        {ModDef::Reverse("site.post", "related"),
+            ModDef::Reverse("site.post", "related"),
+            ModDef::Reverse("site.post", "related"),
+            ModDef::Reverse("site.post", "related")});
+    m->Filter("viewer-is-author", kPost,
+        "(= (path \"author.principal\") principal)");
+    m->Filter("by", kPost, "(= (path \"author\") $who)",
+        {{"who", GDEFSTOR_FIELD_REFERENCE}});
+    return m;
+  }
+
+  void On(ModDef * m) {
+    ASSERT_EQ(GDEFCORE_OK, Install(m));
+    ASSERT_EQ(GDEFCORE_OK, Enable(m->name, {})) << last_error_;
+  }
+
+  /* The host again, with no module installed: what an update starts from. */
+  void Restart() {
+    gdefcore_catalog_bind_host(catalog_, NULL);
+    gdefcore_host_destroy(host_);
+    host_ = NULL;
+    Defs().clear();
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_host_open(store_, NULL, &host_));
+    gdefcore_catalog_bind_host(catalog_, host_);
+  }
+
+  static V Coauthored() {
+    V v = Example();
+    v.fields.push_back("{blog.coauthors}.username");
+    v.Named("blog.viewer-is-author", {});
+    return v;
+  }
+};
+
+TEST_F(ViewModules, TheExampleViewResolvesAndSaysSo) {
+  On(Blog());
+  V v = Coauthored();
+  EXPECT_EQ("", Why(v));
+  const std::string text = Explain(v);
+  for (const char * line :
+      {"relation of 0 \"blog.coauthor\" near post far user where "
+       "role \"author\" (core.account) list shown",
+          "field \"{blog.coauthors}.username\" label \"\" -> ",
+          "filter required named blog.viewer-is-author\n"
+          "  (= (path \"author.principal\") principal)\n"}) {
+    EXPECT_NE(std::string::npos, text.find(line)) << line << "\n" << text;
+  }
+  v.lists.push_back({"{blog.coauthors}", 2, {{"username", 0}}, "", 0});
+  EXPECT_EQ("", Why(v));
+}
+
+TEST_F(ViewModules, ListsNestThroughANamedPathAndAReverseStep) {
+  On(Blog());
+  V v;
+  const std::string three =
+      "{blog.coauthors}.<site.post:author>.tags.label";
+  v.fields = {three};
+  v.lists = {{"{blog.coauthors}", 1, {}, "", 0},
+      {"{blog.coauthors}.<site.post:author>", 2, {{"title", 0}}, "", 0},
+      {"{blog.coauthors}.<site.post:author>.tags", 3, {}, "", 0}};
+  EXPECT_EQ("", Why(v));
+  v.lists.clear();
+  v.fields = {"{blog.coauthors}.<site.post:author>.<site.post:related>."
+              "<site.post:related>.tags.label"};
+  EXPECT_NE(std::string::npos, Why(v).find("more lists than one may"));
+}
+
+TEST_F(ViewModules, ANamedPathIsAPathWithItsConditionAndItsHopsCount) {
+  On(Blog());
+  V v;
+  v.fields = {"title", "{blog.writer}.username",
+      "{blog.replies}.title", "<site.post:related>.title"};
+  EXPECT_EQ("", Why(v));
+  const std::string text = Explain(v);
+  /* The hop's condition keeps its list apart from the plain reverse step. */
+  EXPECT_NE(std::string::npos,
+      text.find("  on (= (path \"author.username\") \"a\")"))
+      << text;
+  v.fields = {"{blog.writer}.username", "author.username"};
+  EXPECT_NE(std::string::npos, Why(v).find("shown twice"));
+  v.fields = {"author.{blog.coauthors}.username"};
+  EXPECT_NE(std::string::npos, Why(v).find("starts at `site.post`"));
+  v.fields = {"{blog.nothing}.username"};
+  EXPECT_NE(std::string::npos, Why(v).find("there is no path"));
+  V far;
+  far.fields = {"title"};
+  far.Filter("(= (path \"{blog.far}.{blog.far}.title\") \"a\")");
+  EXPECT_EQ("", Why(far));
+  far.Filter("(= (path \"{blog.far}.{blog.far}.author.username\") \"a\")");
+  EXPECT_NE(std::string::npos, Why(far).find("more often than a path may"));
+}
+
+TEST_F(ViewModules, ANamedFilterTakesExactlyItsParameters) {
+  On(Blog());
+  V v;
+  v.fields = {"title"};
+  v.args = {{"u", GDEFCORE_VIEW_SOURCE_PRINCIPAL, ""}};
+  v.Named("blog.by", {{"who", "u", ""}});
+  EXPECT_EQ("", Why(v));
+  EXPECT_NE(std::string::npos,
+      Explain(v).find("  bind who reference = $u\n"));
+  v.filters.back().optional = 1;
+  EXPECT_NE(std::string::npos, Why(v).find("is required"));
+  V c;
+  c.fields = {"title"};
+  c.Named("blog.by", {{"who", "", "0123456789abcdef0123456789abcdef"}});
+  const std::string why = Why(c);
+  EXPECT_TRUE(why.empty() || why.find("not a value") != std::string::npos)
+      << why;
+  c.filters.back().bindings = {{"who", "", "not an id"}};
+  EXPECT_NE(std::string::npos, Why(c).find("not a value of its kind"));
+  c.filters.back().bindings = {};
+  EXPECT_NE(std::string::npos, Why(c).find("`who` is not bound"));
+  c.filters.back().bindings = {{"why", "", "x"}};
+  EXPECT_NE(std::string::npos, Why(c).find("takes no parameter `why`"));
+  c.filters.back().bindings = {{"who", "gone", ""}};
+  EXPECT_NE(std::string::npos, Why(c).find("not declared"));
+  V t = v;
+  t.filters.back().optional = 0;
+  t.args = {{"u", GDEFCORE_VIEW_SOURCE_URL, ""}};
+  t.Filter("(= (path \"title\") $u)");
+  EXPECT_NE(std::string::npos, Why(t).find("two kinds"));
+  V b;
+  b.base = "site.tag";
+  b.fields = {"label"};
+  b.filters.clear();
+  b.Named("blog.viewer-is-author", {});
+  EXPECT_NE(std::string::npos, Why(b).find("it filters `site.post`"));
+  b.filters.clear();
+  b.Named("blog.nothing", {});
+  EXPECT_NE(std::string::npos, Why(b).find("there is no filter"));
+}
+
+TEST_F(ViewModules, APathCrossesALinkRecordType) {
+  static const char * const post[] = {"site.post"};
+  static const size_t post_len[] = {9};
+  static const char * const account[] = {"core.account"};
+  static const size_t account_len[] = {12};
+  Define("site.membership",
+      {Ref("post", post, post_len, 1), Ref("user", account, account_len, 1),
+          gfx::Field("role")});
+  ModDef * m = NewMod("club");
+  m->Path("members", kPost,
+      {ModDef::Reverse("site.membership", "post",
+           "(= (path \"role\") \"m\")"),
+          ModDef::Field_("user")});
+  On(m);
+  V v;
+  v.fields = {"{club.members}.username"};
+  EXPECT_EQ("", Why(v));
+  EXPECT_NE(std::string::npos, Explain(v).find("reverse of 0 site.membership"));
+  v.lists = {{"{club.members}", 4, {{"username", 0}}, "", 0}};
+  EXPECT_EQ("", Why(v));
+}
+
+TEST_F(ViewModules, ABadDeclarationRefusesTheEnable) {
+  const struct {
+    const char * name;
+    std::function<void(ModDef *)> add;
+    const char * says;
+  } rows[] = {
+      {"a",
+          [](ModDef * m) {
+            m->Path("p", kPost, {ModDef::Field_("nope")});
+          },
+          "there is no field `nope`"},
+      {"b",
+          [](ModDef * m) {
+            m->Path("p", kPost, {ModDef::Field_("title")});
+          },
+          "names no record"},
+      {"c",
+          [](ModDef * m) {
+            m->Path("p", kPost,
+                {ModDef::Field_("author",
+                    "(= (path \"{c.p}\") \"x\")")});
+          },
+          "uses no named path"},
+      {"d",
+          [](ModDef * m) {
+            m->Path("p", kPost,
+                {ModDef::Field_("author", "(= (path \"username\") $x)")});
+          },
+          "takes no argument"},
+      {"e",
+          [](ModDef * m) {
+            m->Path("p", kPost,
+                {ModDef::Across("other.rel", "post", "user")});
+          },
+          "no relation of its module"},
+      {"f",
+          [](ModDef * m) {
+            m->Relation("f.r",
+                {{"post", GDEFCORE_RELATION_ENTITY, "site.post"},
+                    {"user", GDEFCORE_RELATION_TEXT, ""}});
+            m->Path("p", kPost, {ModDef::Across("f.r", "post", "user")});
+          },
+          "two entity columns"},
+      {"g",
+          [](ModDef * m) {
+            m->Relation("g.r",
+                {{"post", GDEFCORE_RELATION_ENTITY, "site.post"},
+                    {"user", GDEFCORE_RELATION_ENTITY, "core.account"}});
+            m->Path("p", kPost,
+                {ModDef::Across("g.r", "post", "user", {{"role", "x"}})});
+          },
+          "no other column `role`"},
+      {"h",
+          [](ModDef * m) {
+            m->Path("p", "core.relation_row", {ModDef::Field_("x")});
+          },
+          "core.relation_row"},
+      {"i",
+          [](ModDef * m) {
+            m->Filter("p", kPost, "(= (path \"title\") \"x\")",
+                {{"v", GDEFSTOR_FIELD_TEXT}});
+          },
+          "`v` is used by nothing"},
+      {"j",
+          [](ModDef * m) {
+            m->Filter("p", kPost, "(= (path \"score\") $v)",
+                {{"v", GDEFSTOR_FIELD_TEXT}});
+          },
+          "its parameter is not"},
+      {"k",
+          [](ModDef * m) {
+            m->Filter("p", kPost, "(= (path \"title\") $v)");
+          },
+          "not one of its parameters"},
+  };
+  for (const auto & row : rows) {
+    Restart();
+    ModDef * m = NewMod(row.name);
+    row.add(m);
+    ASSERT_EQ(GDEFCORE_OK, Install(m)) << row.name;
+    EXPECT_NE(GDEFCORE_OK, Enable(row.name, {})) << row.name;
+    EXPECT_NE(std::string::npos, last_error_.find(row.says))
+        << row.name << ": " << last_error_;
+  }
+}
+
+TEST_F(ViewModules, AMalformedDeclarationRefusesTheInstall) {
+  ModDef * m = NewMod("z");
+  m->Path("p", kPost, {ModDef::Field_("author")});
+  m->paths.back().name = "other.p";
+  m->paths.back().name_len = 7;
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  EXPECT_NE(GDEFCORE_OK, Enable("z", {}));
+}
+
+TEST_F(ViewModules, AnOwnTypeNotYetDefinedIsCheckedWhenResolved) {
+  ModDef * m = NewMod("shop");
+  m->Path("lines", kPost, {ModDef::Reverse("shop.line", "post")});
+  On(m);
+  V v;
+  v.fields = {"{shop.lines}.@id"};
+  EXPECT_NE(std::string::npos, Why(v).find("there is no type `shop.line`"));
+  static const char * const post[] = {"site.post"};
+  static const size_t post_len[] = {9};
+  Define("shop.line", {Ref("post", post, post_len, 1)});
+  EXPECT_EQ("", Why(v));
+}
+
+TEST_F(ViewModules, AProvidersPathIsCheckedEveryTime) {
+  static Given given;
+  given = Given();
+  ModDef * m = NewMod("blog");
+  given.path = m->MakePath("blog.extra", kPost, {ModDef::Field_("author")});
+  m->Provider(GivePath, EachPath, &given);
+  On(m);
+  V v;
+  v.fields = {"{blog.extra}.username"};
+  EXPECT_EQ("", Why(v));
+  given.kind = 1;
+  EXPECT_NE(std::string::npos, Why(v).find("there is no path `{blog.extra}`"));
+  given.kind = 2;
+  EXPECT_NE(std::string::npos, Why(v).find("is refused"));
+  given.kind = 0;
+  given.path = m->MakePath("blog.extra", kPost, {ModDef::Field_("gone")});
+  EXPECT_NE(std::string::npos, Why(v).find("there is no field `gone`"));
+}
+
+TEST_F(ViewModules, ADisabledOrUpdatedModuleTakesItsPathsAway) {
+  On(Blog());
+  V v = Coauthored();
+  EXPECT_EQ("", Why(v));
+  ASSERT_EQ(GDEFCORE_OK, Disable("blog"));
+  EXPECT_NE(std::string::npos,
+      Why(v).find("there is no path `{blog.coauthors}`"));
+  V f = Example();
+  f.Named("blog.viewer-is-author", {});
+  EXPECT_NE(std::string::npos, Why(f).find("there is no filter"));
+  Restart();
+  ModDef * m = Blog();
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK, Enable("blog", {})) << last_error_;
+  EXPECT_EQ("", Why(v));
+  Restart();
+  m = NewMod("blog");
+  m->Path("writer", kPost, {ModDef::Field_("author")});
+  ASSERT_EQ(GDEFCORE_OK, Install(m)) << "the update applies";
+  EXPECT_NE(std::string::npos,
+      Why(v).find("there is no path `{blog.coauthors}`"));
+}
+
+TEST_F(ViewModules, AStructOfAnotherSizeIsRefused) {
+  V v = Example();
+  v.lists = {{"tags", 5, {{"label", 0}}, "", 0}};
+  v.Named("billing.none", {{"p", "q", ""}});
+  auto probe = [&](const std::function<size_t &(Built &)> & at) {
+    return [this, v, at](size_t size) {
+      V w = v;
+      w.filters.pop_back();
+      Built b(w);
+      at(b) = size;
+      char why[400];
+      return gdefcore_viewdef_validate(catalog_, &b.def, why, sizeof why) ==
+             GDEFCORE_OK;
+    };
+  };
+  /* A module with one of everything, one struct of which is another size:
+   * the install or the enable refuses it. */
+  auto module_probe = [&](std::function<void(ModDef *, size_t)> set) {
+    return [this, set](size_t size) {
+      Restart();
+      ModDef * m = NewMod("blog");
+      m->Relation(kCoauthor,
+          {{"post", GDEFCORE_RELATION_ENTITY, "site.post"},
+              {"user", GDEFCORE_RELATION_ENTITY, "core.account"},
+              {"role", GDEFCORE_RELATION_TEXT, ""}});
+      m->Path("coauthors", kPost,
+          {ModDef::Across(kCoauthor, "post", "user", {{"role", "author"}})});
+      m->Filter("by", kPost, "(= (path \"author\") $who)",
+          {{"who", GDEFSTOR_FIELD_REFERENCE}});
+      set(m, size);
+      return Install(m) == GDEFCORE_OK && Enable("blog", {}) == GDEFCORE_OK;
+    };
+  };
+  const std::map<std::string, size_structs::Probe> probes = {
+      {"GDEFCORE_ViewDef",
+          probe([](Built & b) -> size_t & { return b.def.size; })},
+      {"GDEFCORE_ViewDef_Field",
+          probe([](Built & b) -> size_t & { return b.fields[0].size; })},
+      {"GDEFCORE_ViewDef_List",
+          probe([](Built & b) -> size_t & { return b.lists[0].size; })},
+      {"GDEFCORE_ViewDef_Sort",
+          probe([](Built & b) -> size_t & { return b.sorts[0].size; })},
+      {"GDEFCORE_ViewDef_SortKey", probe([](Built & b) -> size_t & {
+         return b.sort_keys.front()[0].size;
+       })},
+      {"GDEFCORE_ViewDef_Filter",
+          probe([](Built & b) -> size_t & { return b.filters[0].size; })},
+      {"GDEFCORE_ViewDef_Arg",
+          probe([](Built & b) -> size_t & { return b.args[0].size; })},
+      {"GDEFCORE_ViewDef_Binding", [&](size_t size) {
+         /* The size is read before the filter it names is looked for. */
+         V w = v;
+         Built b(w);
+         b.bindings.back()[0].size = size;
+         char why[400] = "";
+         (void)gdefcore_viewdef_validate(catalog_, &b.def, why, sizeof why);
+         return std::string(why).find("whole struct") == std::string::npos;
+       }},
+      {"GDEFCORE_Module_Path", module_probe([](ModDef * m, size_t size) {
+         m->paths[0].size = size;
+       })},
+      {"GDEFCORE_Module_Hop", module_probe([](ModDef * m, size_t size) {
+         m->path_hops.front()[0].size = size;
+       })},
+      {"GDEFCORE_Module_Hop_Value", module_probe([](ModDef * m, size_t size) {
+         m->hop_values.front()[0].size = size;
+       })},
+      {"GDEFCORE_Module_Filter", module_probe([](ModDef * m, size_t size) {
+         m->filters[0].size = size;
+       })},
+      {"GDEFCORE_Module_Filter_Param",
+          module_probe([](ModDef * m, size_t size) {
+            m->filter_params.back()[0].size = size;
+          })},
+      {"GDEFCORE_Module_Path_Provider",
+          [&](size_t size) {
+            Restart();
+            ModDef * m = NewMod("blog");
+            m->Provider(GivePath, EachPath, NULL);
+            m->path_providers.back().size = size;
+            return Install(m) == GDEFCORE_OK &&
+                   Enable("blog", {}) == GDEFCORE_OK;
+          }},
+  };
+  size_structs::Run("tests/test_viewdef.cpp", probes);
 }
 
 }  // namespace

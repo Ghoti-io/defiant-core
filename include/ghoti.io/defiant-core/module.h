@@ -275,6 +275,127 @@ typedef struct GDEFCORE_Module_Relation {
 } GDEFCORE_Module_Relation;
 
 /**
+ * @brief A value another column of a relation must hold for a hop to follow a
+ * row. Begins with @ref size.
+ */
+typedef struct GDEFCORE_Module_Hop_Value {
+  size_t size;        ///< `sizeof(GDEFCORE_Module_Hop_Value)`.
+  const char * column; ///< A column of the hop's relation.
+  size_t column_len;  ///< Length of @ref column.
+  const char * value; ///< The value, as the column's kind reads it.
+  size_t value_len;   ///< Length of @ref value.
+} GDEFCORE_Module_Hop_Value;
+
+/**
+ * @brief One move of a named path, from a record to the records it reaches.
+ * Begins with @ref size.
+ *
+ * - ::GDEFCORE_HOP_FIELD: @ref field, a reference field of the record.
+ * - ::GDEFCORE_HOP_REVERSE: the records of @ref type whose reference @ref
+ *   field names this one.
+ * - ::GDEFCORE_HOP_RELATION: the rows of @ref relation, the module's own,
+ *   whose @ref near column names this record; the records reached are those
+ *   its @ref far column names. Both are entity columns with target types.
+ *   Only rows that hold every one of @ref where are followed, and only
+ *   published ones.
+ *
+ * @ref condition, when not empty, is held by the record reached: a
+ * `defiant-condition/1` condition with no `$name` and no named path. The
+ * members a hop's kind does not use are NULL and 0.
+ */
+typedef struct GDEFCORE_Module_Hop {
+  size_t size;           ///< `sizeof(GDEFCORE_Module_Hop)`.
+  int kind;              ///< A `GDEFCORE_HOP_` value.
+  const char * field;    ///< FIELD and REVERSE: the field.
+  size_t field_len;      ///< Length of @ref field.
+  const char * type;     ///< REVERSE: the referring type.
+  size_t type_len;       ///< Length of @ref type.
+  const char * relation; ///< RELATION: the module's relation, `module.name`.
+  size_t relation_len;   ///< Length of @ref relation.
+  const char * near;     ///< RELATION: the column that names this record.
+  size_t near_len;       ///< Length of @ref near.
+  const char * far;      ///< RELATION: the column that names the records.
+  size_t far_len;        ///< Length of @ref far.
+  const GDEFCORE_Module_Hop_Value * where; ///< RELATION: other columns.
+  size_t where_count;    ///< How many in @ref where.
+  const char * condition; ///< On the record reached, or NULL.
+  size_t condition_len;  ///< Length of @ref condition.
+} GDEFCORE_Module_Hop;
+
+/**
+ * @brief A path a view definition names as `{module.name}` (viewdef.h).
+ * Begins with @ref size.
+ *
+ * The path starts at records of @ref type and makes 1 to
+ * ::GDEFCORE_MODULE_PATH_HOPS_MAX hops; no hop uses a named path. The enable
+ * checks it against the schema and refuses one that does not hold, except
+ * that what rests on a type of the module's own namespace not yet defined is
+ * checked when a definition uses it.
+ */
+typedef struct GDEFCORE_Module_Path {
+  size_t size;       ///< `sizeof(GDEFCORE_Module_Path)`.
+  const char * name; ///< `module.name`. Borrowed.
+  size_t name_len;   ///< Length of @ref name.
+  const char * type; ///< The type it starts at.
+  size_t type_len;   ///< Length of @ref type.
+  const GDEFCORE_Module_Hop * hops; ///< The hops, in order.
+  size_t nhops;      ///< How many.
+} GDEFCORE_Module_Path;
+
+/** @brief One parameter of a named filter. Begins with @ref size. */
+typedef struct GDEFCORE_Module_Filter_Param {
+  size_t size;       ///< `sizeof(GDEFCORE_Module_Filter_Param)`.
+  const char * name; ///< Lowercase letters, digits, `-` and `_`.
+  size_t name_len;   ///< Length of @ref name.
+  int type;          ///< A GDEFSTOR_FieldType, not a group.
+  int scale;         ///< For a decimal.
+} GDEFCORE_Module_Filter_Param;
+
+/**
+ * @brief A filter a view definition names as `module.name` (viewdef.h).
+ * Begins with @ref size.
+ *
+ * @ref condition is over records of @ref type; its `$name`s are the filter's
+ * parameters, each of which it uses.
+ */
+typedef struct GDEFCORE_Module_Filter {
+  size_t size;       ///< `sizeof(GDEFCORE_Module_Filter)`.
+  const char * name; ///< `module.name`. Borrowed.
+  size_t name_len;   ///< Length of @ref name.
+  const char * type; ///< The base type it filters.
+  size_t type_len;   ///< Length of @ref type.
+  const GDEFCORE_Module_Filter_Param * params; ///< May be NULL.
+  size_t nparams;    ///< How many.
+  const char * condition; ///< The condition.
+  size_t condition_len;   ///< Length of @ref condition.
+} GDEFCORE_Module_Filter;
+
+/** @brief Give one path to whoever asked a provider; @p ctx is theirs. */
+typedef GDEFCORE_Result (*GDEFCORE_Module_Path_Emit_Fn)(void * ctx,
+    const GDEFCORE_Module_Path * path);
+
+/**
+ * @brief The table of a path provider service, for a module whose paths follow
+ * fields its users define. Begins with @ref size.
+ *
+ * A path it gives is checked like a declared one, every time a definition is
+ * resolved: a path it no longer gives, or one that no longer holds, is
+ * refused then. It is named in the module's namespace. Nothing it is given is
+ * kept after the call returns.
+ */
+typedef struct GDEFCORE_Module_Path_Provider {
+  size_t size; ///< `sizeof(GDEFCORE_Module_Path_Provider)`.
+  /** Give the path called @p name, or give nothing when there is none. */
+  GDEFCORE_Result (*get)(GDEFCORE_Catalog * catalog, const char * name,
+      size_t name_len, GDEFCORE_Module_Path_Emit_Fn emit, void * ctx,
+      void * user);
+  /** Give every path there is, for whoever offers them to choose from. */
+  GDEFCORE_Result (*each)(GDEFCORE_Catalog * catalog,
+      GDEFCORE_Module_Path_Emit_Fn emit, void * ctx, void * user);
+  void * user; ///< Passed back to both.
+} GDEFCORE_Module_Path_Provider;
+
+/**
  * @name Access callbacks (access SPEC CAP-A5)
  *
  * Some access answers cannot be data: "has this reader paid for this
@@ -579,6 +700,24 @@ typedef GDEFCORE_Result (*GDEFCORE_Contribution_Fn)(GDEFCORE_Request * request,
 #define GDEFCORE_ASSET_IMAGE 3
 /** An asset that is a font. The module names one of the allowed types. */
 #define GDEFCORE_ASSET_FONT 4
+/** Most named paths one manifest declares. */
+#define GDEFCORE_MODULE_PATHS_MAX 32
+/** Most named filters one manifest declares. */
+#define GDEFCORE_MODULE_FILTERS_MAX 32
+/** Most hops of one named path. */
+#define GDEFCORE_MODULE_PATH_HOPS_MAX 4
+/** Most constants of one relation hop. */
+#define GDEFCORE_MODULE_HOP_VALUES_MAX 4
+/** Most parameters of one named filter. */
+#define GDEFCORE_MODULE_FILTER_PARAMS_MAX 8
+/** The version of a path provider service table. */
+#define GDEFCORE_MODULE_PATH_PROVIDER_VERSION 1
+/** A hop through a reference field of the record. */
+#define GDEFCORE_HOP_FIELD 1
+/** A hop to the records whose reference field names this one. */
+#define GDEFCORE_HOP_REVERSE 2
+/** A hop across one of the module's own relations. */
+#define GDEFCORE_HOP_RELATION 3
 /** Most columns one relation has. */
 #define GDEFCORE_RELATION_COLUMNS_MAX 4
 /** Longest name of a relation column, in bytes. */
@@ -1160,6 +1299,14 @@ typedef struct GDEFCORE_Module_Manifest {
   /** Language methods. May be NULL. */
   const GDEFCORE_Module_Language_Method * language_methods;
   size_t nlanguage_methods;                 ///< How many language methods.
+  const GDEFCORE_Module_Path * paths;       ///< Named paths. May be NULL.
+  size_t npaths;                            ///< How many paths.
+  const GDEFCORE_Module_Filter * filters;   ///< Named filters. May be NULL.
+  size_t nfilters;                          ///< How many filters.
+  /** The service that gives more paths (GDEFCORE_Module_Path_Provider), or
+   * NULL. */
+  const char * path_provider;
+  size_t path_provider_len;                 ///< Length of @ref path_provider.
 } GDEFCORE_Module_Manifest;
 
 /**
@@ -1935,6 +2082,21 @@ GDEFCORE_API GDEFCORE_Result gdefcore_module_relations(GDEFCORE_Host * host,
     const uint8_t * tenant, size_t tenant_len,
     const GDEFCORE_Changeset * projection,
     const GDEFCORE_Module_Declared_Relation *** out_items, size_t * out_count);
+
+/**
+ * @brief The named paths of the enabled modules, as
+ * gdefcore_module_relations(). A provider's paths are not here: ask it.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_module_paths(GDEFCORE_Host * host,
+    const uint8_t * tenant, size_t tenant_len,
+    const GDEFCORE_Changeset * projection,
+    const GDEFCORE_Module_Path *** out_items, size_t * out_count);
+
+/** @brief The named filters of the enabled modules, likewise. */
+GDEFCORE_API GDEFCORE_Result gdefcore_module_filters(GDEFCORE_Host * host,
+    const uint8_t * tenant, size_t tenant_len,
+    const GDEFCORE_Changeset * projection,
+    const GDEFCORE_Module_Filter *** out_items, size_t * out_count);
 
 /**
  * @brief The access callbacks of the enabled modules.

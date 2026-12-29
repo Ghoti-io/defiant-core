@@ -47,6 +47,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #define MODULE_STR2(x) #x
@@ -115,7 +116,165 @@ struct ModDef {
   std::vector<GDEFCORE_Module_Region> regions;
   std::vector<GDEFCORE_Module_Language_Method> language_methods;
   std::list<GDEFCORE_Language_Method> language_handlers;
+  /* Named paths and filters of view definitions. */
+  std::vector<GDEFCORE_Module_Path> paths;
+  std::list<std::vector<GDEFCORE_Module_Hop> > path_hops;
+  std::list<std::vector<GDEFCORE_Module_Hop_Value> > hop_values;
+  std::vector<GDEFCORE_Module_Filter> filters;
+  std::list<std::vector<GDEFCORE_Module_Filter_Param> > filter_params;
+  std::list<GDEFCORE_Module_Path_Provider> path_providers;
+  std::string provider_service;
   GDEFCORE_Module_Manifest man;
+
+  /* A hop as strings. */
+  struct Hop {
+    int kind;
+    std::string field, type, relation, near_column, far_column;
+    std::vector<std::pair<std::string, std::string> > where;
+    std::string condition;
+  };
+
+  static Hop Field_(const std::string & field,
+      const std::string & condition = std::string()) {
+    Hop h;
+    h.kind = GDEFCORE_HOP_FIELD;
+    h.field = field;
+    h.condition = condition;
+    return h;
+  }
+
+  static Hop Reverse(const std::string & type, const std::string & field,
+      const std::string & condition = std::string()) {
+    Hop h;
+    h.kind = GDEFCORE_HOP_REVERSE;
+    h.type = type;
+    h.field = field;
+    h.condition = condition;
+    return h;
+  }
+
+  static Hop Across(const std::string & relation,
+      const std::string & near_column, const std::string & far_column,
+      const std::vector<std::pair<std::string, std::string> > & where = {},
+      const std::string & condition = std::string()) {
+    Hop h;
+    h.kind = GDEFCORE_HOP_RELATION;
+    h.relation = relation;
+    h.near_column = near_column;
+    h.far_column = far_column;
+    h.where = where;
+    h.condition = condition;
+    return h;
+  }
+
+  /* The structs of one path, kept with the module. */
+  GDEFCORE_Module_Path MakePath(const std::string & full,
+      const std::string & type, const std::vector<Hop> & hops) {
+    std::vector<GDEFCORE_Module_Hop> out;
+    GDEFCORE_Module_Path p;
+    auto text = [&](const std::string & s, const char ** at, size_t * len) {
+      *at = s.empty() ? NULL : S(s);
+      *len = s.size();
+    };
+    for (const Hop & h : hops) {
+      GDEFCORE_Module_Hop c;
+      std::vector<GDEFCORE_Module_Hop_Value> values;
+      memset(&c, 0, sizeof c);
+      c.size = sizeof c;
+      c.kind = h.kind;
+      text(h.field, &c.field, &c.field_len);
+      text(h.type, &c.type, &c.type_len);
+      text(h.relation, &c.relation, &c.relation_len);
+      text(h.near_column, &c.near, &c.near_len);
+      text(h.far_column, &c.far, &c.far_len);
+      text(h.condition, &c.condition, &c.condition_len);
+      for (const auto & w : h.where) {
+        GDEFCORE_Module_Hop_Value v;
+        memset(&v, 0, sizeof v);
+        v.size = sizeof v;
+        text(w.first, &v.column, &v.column_len);
+        text(w.second, &v.value, &v.value_len);
+        values.push_back(v);
+      }
+      hop_values.push_back(values);
+      c.where = values.empty() ? NULL : hop_values.back().data();
+      c.where_count = values.size();
+      out.push_back(c);
+    }
+    path_hops.push_back(out);
+    memset(&p, 0, sizeof p);
+    p.size = sizeof p;
+    text(full, &p.name, &p.name_len);
+    text(type, &p.type, &p.type_len);
+    p.hops = path_hops.back().data();
+    p.nhops = path_hops.back().size();
+    return p;
+  }
+
+  /** A named path `<module>.<path_name>`. */
+  GDEFCORE_Module_Path & Path(const std::string & path_name,
+      const std::string & type, const std::vector<Hop> & hops) {
+    paths.push_back(MakePath(name + "." + path_name, type, hops));
+    return paths.back();
+  }
+
+  struct Param {
+    std::string name;
+    int type;
+  };
+
+  /** A named filter `<module>.<filter_name>`. */
+  GDEFCORE_Module_Filter & Filter(const std::string & filter_name,
+      const std::string & type, const std::string & condition,
+      const std::vector<Param> & params = {}) {
+    std::vector<GDEFCORE_Module_Filter_Param> out;
+    GDEFCORE_Module_Filter f;
+    const std::string full = name + "." + filter_name;
+    for (const Param & q : params) {
+      GDEFCORE_Module_Filter_Param c;
+      memset(&c, 0, sizeof c);
+      c.size = sizeof c;
+      c.name = S(q.name);
+      c.name_len = q.name.size();
+      c.type = q.type;
+      out.push_back(c);
+    }
+    filter_params.push_back(out);
+    memset(&f, 0, sizeof f);
+    f.size = sizeof f;
+    f.name = S(full);
+    f.name_len = full.size();
+    f.type = S(type);
+    f.type_len = type.size();
+    f.params = out.empty() ? NULL : filter_params.back().data();
+    f.nparams = out.size();
+    f.condition = S(condition);
+    f.condition_len = condition.size();
+    filters.push_back(f);
+    return filters.back();
+  }
+
+  /** A path provider, with the service that carries it. */
+  void Provider(
+      decltype(GDEFCORE_Module_Path_Provider::get) get,
+      decltype(GDEFCORE_Module_Path_Provider::each) each, void * user) {
+    GDEFCORE_Module_Path_Provider table;
+    GDEFCORE_Module_Service svc;
+    provider_service = name + ".paths";
+    memset(&table, 0, sizeof table);
+    table.size = sizeof table;
+    table.get = get;
+    table.each = each;
+    table.user = user;
+    path_providers.push_back(table);
+    memset(&svc, 0, sizeof svc);
+    svc.size = sizeof svc;
+    svc.name = S(provider_service);
+    svc.name_len = provider_service.size();
+    svc.version = GDEFCORE_MODULE_PATH_PROVIDER_VERSION;
+    svc.table = &path_providers.back();
+    services.push_back(svc);
+  }
 
   /** A language method `<module>.<method_name>`. */
   void LanguageMethod(const std::string & method_name,
@@ -606,6 +765,14 @@ struct ModDef {
     man.language_methods =
         language_methods.empty() ? NULL : &language_methods[0];
     man.nlanguage_methods = language_methods.size();
+    man.paths = paths.empty() ? NULL : &paths[0];
+    man.npaths = paths.size();
+    man.filters = filters.empty() ? NULL : &filters[0];
+    man.nfilters = filters.size();
+    if (!provider_service.empty()) {
+      man.path_provider = provider_service.c_str();
+      man.path_provider_len = provider_service.size();
+    }
   }
 };
 

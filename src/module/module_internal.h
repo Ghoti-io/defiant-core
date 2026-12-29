@@ -66,6 +66,18 @@ enum {
   kDeclBadSize = 5
 };
 
+typedef struct DeclPath {
+  GDEFCORE_Module_Path pub;
+  GDEFCORE_Module_Hop hops[GDEFCORE_MODULE_PATH_HOPS_MAX];
+  GDEFCORE_Module_Hop_Value
+      where[GDEFCORE_MODULE_PATH_HOPS_MAX][GDEFCORE_MODULE_HOP_VALUES_MAX];
+} DeclPath;
+
+typedef struct DeclFilter {
+  GDEFCORE_Module_Filter pub;
+  GDEFCORE_Module_Filter_Param params[GDEFCORE_MODULE_FILTER_PARAMS_MAX];
+} DeclFilter;
+
 typedef struct DeclRoute {
   GDEFCORE_Module_Declared_Route pub;
   const char * handler;
@@ -204,6 +216,16 @@ struct Decl {
   size_t ntypes;
   DeclLanguage * languages;
   size_t nlanguages;
+  DeclPath * paths;
+  size_t npaths;
+  DeclFilter * filters;
+  size_t nfilters;
+  /* The module's path provider: its service name, how it resolved (a
+   * `kDecl...` value) and, when it did, its table. */
+  const char * path_provider;
+  size_t path_provider_len;
+  int provider_resolved;
+  GDEFCORE_Module_Path_Provider provider;
   /* The module's own registry of its types, made at install, sealed by the
    * first render that attaches it and shared by every render after; NULL
    * when the module declares none. Released with the Decl; a render that
@@ -311,5 +333,25 @@ GDEFCORE_Result gdefcore_decl_add_routes(const GDEFCORE_Allocator * alloc,
     const DeclRef * refs, size_t n, GDEFCORE_Routes * routes, char ** out_error,
     size_t * out_error_len, const GDEFCORE_Module_Declared_Route ** failed,
     int local);
+
+/* Whether @p path is shaped as a named path of @p module may be: its own
+ * name, its type, and hops each with the members its kind uses. Reads
+ * nothing of the site. 0, or nonzero with a static @p why. */
+int gdefcore_decl_path_check(const GDEFCORE_Module_Path * path,
+    const char * module, size_t module_len, const char ** why);
+
+GDEFCORE_Result gdefcore_decl_paths(const GDEFCORE_Allocator * alloc,
+    const DeclRef * refs, size_t n, const GDEFCORE_Module_Path *** out,
+    size_t * count);
+GDEFCORE_Result gdefcore_decl_filters(const GDEFCORE_Allocator * alloc,
+    const DeclRef * refs, size_t n, const GDEFCORE_Module_Filter *** out,
+    size_t * count);
+
+/* The provider of the module in force whose namespace holds @p name, with the
+ * module's name in @p module, or NULL in @p out. */
+GDEFCORE_Result gdefcore_module_path_provider(GDEFCORE_Host * host,
+    const uint8_t * tenant, size_t tenant_len,
+    const GDEFCORE_Changeset * projection, const char * name, size_t name_len,
+    const GDEFCORE_Module_Path_Provider ** out, const char ** module);
 
 #endif /* GHOTI_IO_GDEFCORE_SRC_MODULE_MODULE_INTERNAL_H */

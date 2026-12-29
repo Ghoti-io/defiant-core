@@ -118,6 +118,12 @@
   X(GDEFCORE_Contributor_Spec, "tests/test_layout.cpp") \
   X(GDEFCORE_Offer, "tests/test_layout.cpp") \
   X(GDEFCORE_Module_Contributor, "tests/test_layout.cpp") \
+  X(GDEFCORE_Module_Path, "tests/test_viewdef.cpp") \
+  X(GDEFCORE_Module_Hop, "tests/test_viewdef.cpp") \
+  X(GDEFCORE_Module_Hop_Value, "tests/test_viewdef.cpp") \
+  X(GDEFCORE_Module_Filter, "tests/test_viewdef.cpp") \
+  X(GDEFCORE_Module_Filter_Param, "tests/test_viewdef.cpp") \
+  X(GDEFCORE_Module_Path_Provider, "tests/test_viewdef.cpp") \
   X(GDEFCORE_ViewDef, "tests/test_viewdef.cpp") \
   X(GDEFCORE_ViewDef_Field, "tests/test_viewdef.cpp") \
   X(GDEFCORE_ViewDef_List, "tests/test_viewdef.cpp") \

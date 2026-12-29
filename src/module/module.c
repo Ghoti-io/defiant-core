@@ -33,6 +33,7 @@
 #include "../core/size.h"
 #include "../language/language_internal.h"
 #include "module_internal.h"
+#include "../view/view_module.h"
 
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/cutil/library.h>
@@ -1536,6 +1537,57 @@ static GDEFCORE_Result check_grants(GDEFCORE_Host * host,
   return GDEFCORE_OK;
 }
 
+/* The named paths and filters a module declares, judged against the site as
+ * this changeset would leave it, the module included (they may cross its own
+ * relations). */
+static GDEFCORE_Result check_views(GDEFCORE_Host * host,
+    GDEFCORE_Changeset * changeset, const Mod * mod) {
+  const Decl * d = mod->decl;
+  GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(changeset);
+  GDEFCORE_Changeset * projected = NULL;
+  GDEFCORE_Result rc;
+  char why[kErrorMax / 2];
+  size_t i;
+  if (d == NULL || (d->npaths == 0 && d->nfilters == 0)) {
+    return GDEFCORE_OK;
+  }
+  if (catalog == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  why[0] = '\0';
+  rc = gdefcore_changeset_prepare(catalog, NULL, 0, &projected);
+  for (i = 0; rc == GDEFCORE_OK &&
+              i < gdefcore_changeset_module_count(changeset);
+       i++) {
+    const char * other = NULL;
+    size_t other_len = 0;
+    int enable = 0;
+    if (gdefcore_changeset_module_at(changeset, i, &other, &other_len,
+            &enable) == GDEFCORE_OK) {
+      rc = gdefcore_changeset_stage_module(projected, other, other_len, enable);
+    }
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_changeset_stage_module(projected, mod->name, mod->name_len,
+        1);
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < d->npaths; i++) {
+    rc = gdefcore_viewdef_check_path(catalog, projected, &d->paths[i].pub,
+        mod->name, why, sizeof why);
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < d->nfilters; i++) {
+    rc = gdefcore_viewdef_check_filter(catalog, projected,
+        &d->filters[i].pub, mod->name, why, sizeof why);
+  }
+  gdefcore_changeset_destroy(projected);
+  if (rc == GDEFCORE_ERR_INVALID) {
+    char text[kErrorMax];
+    snprintf(text, sizeof text, "Module %s: %s", mod->name, why);
+    set_error(host, text);
+  }
+  return rc;
+}
+
 /*
  * The relations a module declares, judged against the site as it is now: an
  * entity column that names a type names one that is defined, or one in the
@@ -1601,6 +1653,10 @@ GDEFCORE_Result gdefcore_module_enable(GDEFCORE_Host * host,
       return rc;
     }
     rc = check_callbacks(host, changeset, mod);
+    if (rc != GDEFCORE_OK) {
+      return rc;
+    }
+    rc = check_views(host, changeset, mod);
     if (rc != GDEFCORE_OK) {
       return rc;
     }
@@ -2277,6 +2333,75 @@ GDEFCORE_Result gdefcore_module_relations(GDEFCORE_Host * host,
   rc = gdefcore_decl_relations(host->alloc, refs, n, out_items, out_count);
   gcu_allocator_free(host->alloc, refs);
   return rc;
+}
+
+GDEFCORE_Result gdefcore_module_paths(GDEFCORE_Host * host,
+    const uint8_t * tenant, size_t tenant_len,
+    const GDEFCORE_Changeset * projection, const GDEFCORE_Module_Path *** out_items,
+    size_t * out_count) {
+  DeclRef * refs;
+  size_t n;
+  GDEFCORE_Result rc;
+  if (out_items == NULL || out_count == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  *out_items = NULL;
+  *out_count = 0;
+  rc = enumerate_refs(host, tenant, tenant_len, projection, &refs, &n);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = gdefcore_decl_paths(host->alloc, refs, n, out_items, out_count);
+  gcu_allocator_free(host->alloc, refs);
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_module_filters(GDEFCORE_Host * host,
+    const uint8_t * tenant, size_t tenant_len,
+    const GDEFCORE_Changeset * projection, const GDEFCORE_Module_Filter *** out_items,
+    size_t * out_count) {
+  DeclRef * refs;
+  size_t n;
+  GDEFCORE_Result rc;
+  if (out_items == NULL || out_count == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  *out_items = NULL;
+  *out_count = 0;
+  rc = enumerate_refs(host, tenant, tenant_len, projection, &refs, &n);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = gdefcore_decl_filters(host->alloc, refs, n, out_items, out_count);
+  gcu_allocator_free(host->alloc, refs);
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_module_path_provider(GDEFCORE_Host * host,
+    const uint8_t * tenant, size_t tenant_len,
+    const GDEFCORE_Changeset * projection, const char * name, size_t name_len,
+    const GDEFCORE_Module_Path_Provider ** out, const char ** module) {
+  DeclRef * refs;
+  size_t n;
+  size_t i;
+  GDEFCORE_Result rc = enumerate_refs(host, tenant, tenant_len, projection,
+      &refs, &n);
+  *out = NULL;
+  *module = NULL;
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  for (i = 0; i < n; i++) {
+    const Decl * d = refs[i].decl;
+    if (d->path_provider != NULL && d->provider_resolved == kDeclResolved &&
+        name_len > d->module_len + 1 && name[d->module_len] == '.' &&
+        memcmp(name, d->module, d->module_len) == 0) {
+      *out = &d->provider;
+      *module = d->module;
+    }
+  }
+  gcu_allocator_free(host->alloc, refs);
+  return GDEFCORE_OK;
 }
 
 GDEFCORE_Result gdefcore_module_callbacks(GDEFCORE_Host * host,

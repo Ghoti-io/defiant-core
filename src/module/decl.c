@@ -315,6 +315,8 @@ void gdefcore_decl_free(Decl * d) {
   gcu_allocator_free(d->alloc, d->regions);
   gcu_allocator_free(d->alloc, d->types);
   gcu_allocator_free(d->alloc, d->languages);
+  gcu_allocator_free(d->alloc, d->paths);
+  gcu_allocator_free(d->alloc, d->filters);
   gltang_type_registry_release(d->registry);
   gcu_allocator_free(d->alloc, d);
 }
@@ -662,6 +664,146 @@ static void build_languages(Build * b, const GDEFCORE_Module_Manifest * m,
       }
     }
     d->nlanguages = i + 1;
+  }
+}
+
+static const char * copy_text(Build * b, const char * s, size_t n,
+    const char * what, size_t index) {
+  return s == NULL ? NULL : dup_str(b, s, n, what, index);
+}
+
+static void build_paths(Build * b, const GDEFCORE_Module_Manifest * m) {
+  static const char what[] = "named path";
+  Decl * d = b->d;
+  size_t i;
+  size_t h;
+  size_t w;
+  d->paths = (DeclPath *)gcu_allocator_calloc(d->alloc, m->npaths,
+      sizeof *d->paths);
+  if (d->paths == NULL) {
+    build_fail(b, GDEFCORE_ERR_OOM, what, 0);
+    return;
+  }
+  for (i = 0; i < m->npaths && b->rc == GDEFCORE_OK; i++) {
+    GDEFCORE_Module_Path p;
+    DeclPath * dp = &d->paths[i];
+    if (!TAKE_EXACT(b, GDEFCORE_Module_Path, p, &m->paths[i], i)) {
+      break;
+    }
+    if (p.nhops == 0 || p.nhops > GDEFCORE_MODULE_PATH_HOPS_MAX ||
+        p.hops == NULL) {
+      build_fail(b, p.nhops > GDEFCORE_MODULE_PATH_HOPS_MAX
+                        ? GDEFCORE_ERR_LIMIT
+                        : GDEFCORE_ERR_INVALID,
+          what, i);
+      break;
+    }
+    dp->pub.size = sizeof dp->pub;
+    dp->pub.name = dup_str(b, p.name, p.name_len, what, i);
+    dp->pub.name_len = p.name_len;
+    dp->pub.type = dup_str(b, p.type, p.type_len, what, i);
+    dp->pub.type_len = p.type_len;
+    dp->pub.hops = dp->hops;
+    dp->pub.nhops = p.nhops;
+    for (h = 0; h < p.nhops && b->rc == GDEFCORE_OK; h++) {
+      GDEFCORE_Module_Hop in;
+      GDEFCORE_Module_Hop * out = &dp->hops[h];
+      if (!TAKE_EXACT(b, GDEFCORE_Module_Hop, in, &p.hops[h], i)) {
+        break;
+      }
+      *out = in;
+      out->field = copy_text(b, in.field, in.field_len, what, i);
+      out->type = copy_text(b, in.type, in.type_len, what, i);
+      out->relation = copy_text(b, in.relation, in.relation_len, what, i);
+      out->near = copy_text(b, in.near, in.near_len, what, i);
+      out->far = copy_text(b, in.far, in.far_len, what, i);
+      out->condition = copy_text(b, in.condition, in.condition_len, what, i);
+      out->where = dp->where[h];
+      if (in.where_count > GDEFCORE_MODULE_HOP_VALUES_MAX ||
+          (in.where_count > 0 && in.where == NULL)) {
+        build_fail(b, in.where != NULL ? GDEFCORE_ERR_LIMIT
+                                       : GDEFCORE_ERR_INVALID,
+            what, i);
+        break;
+      }
+      for (w = 0; w < in.where_count && b->rc == GDEFCORE_OK; w++) {
+        GDEFCORE_Module_Hop_Value v;
+        if (!TAKE_EXACT(b, GDEFCORE_Module_Hop_Value, v, &in.where[w], i)) {
+          break;
+        }
+        dp->where[h][w] = v;
+        dp->where[h][w].column =
+            copy_text(b, v.column, v.column_len, what, i);
+        dp->where[h][w].value = copy_text(b, v.value, v.value_len, what, i);
+      }
+    }
+    d->npaths = i + 1;
+  }
+}
+
+static void build_filters(Build * b, const GDEFCORE_Module_Manifest * m) {
+  static const char what[] = "named filter";
+  Decl * d = b->d;
+  size_t i;
+  size_t k;
+  d->filters = (DeclFilter *)gcu_allocator_calloc(d->alloc, m->nfilters,
+      sizeof *d->filters);
+  if (d->filters == NULL) {
+    build_fail(b, GDEFCORE_ERR_OOM, what, 0);
+    return;
+  }
+  for (i = 0; i < m->nfilters && b->rc == GDEFCORE_OK; i++) {
+    GDEFCORE_Module_Filter f;
+    DeclFilter * df = &d->filters[i];
+    if (!TAKE_EXACT(b, GDEFCORE_Module_Filter, f, &m->filters[i], i)) {
+      break;
+    }
+    if (f.nparams > GDEFCORE_MODULE_FILTER_PARAMS_MAX ||
+        (f.nparams > 0 && f.params == NULL)) {
+      build_fail(b, f.params != NULL ? GDEFCORE_ERR_LIMIT
+                                     : GDEFCORE_ERR_INVALID,
+          what, i);
+      break;
+    }
+    df->pub.size = sizeof df->pub;
+    df->pub.name = dup_str(b, f.name, f.name_len, what, i);
+    df->pub.name_len = f.name_len;
+    df->pub.type = dup_str(b, f.type, f.type_len, what, i);
+    df->pub.type_len = f.type_len;
+    df->pub.condition = dup_str(b, f.condition, f.condition_len, what, i);
+    df->pub.condition_len = f.condition_len;
+    df->pub.params = df->params;
+    df->pub.nparams = f.nparams;
+    for (k = 0; k < f.nparams && b->rc == GDEFCORE_OK; k++) {
+      GDEFCORE_Module_Filter_Param p;
+      if (!TAKE_EXACT(b, GDEFCORE_Module_Filter_Param, p, &f.params[k], i)) {
+        break;
+      }
+      df->params[k] = p;
+      df->params[k].name = dup_str(b, p.name, p.name_len, what, i);
+    }
+    d->nfilters = i + 1;
+  }
+}
+
+static void build_path_provider(Build * b, const GDEFCORE_Module_Manifest * m,
+    const DeclSvc * svcs, size_t nsvcs) {
+  Decl * d = b->d;
+  const void * table = NULL;
+  d->path_provider =
+      dup_str(b, m->path_provider, m->path_provider_len, "path provider", 0);
+  d->path_provider_len = m->path_provider_len;
+  if (b->rc != GDEFCORE_OK) {
+    return;
+  }
+  d->provider_resolved = resolve(svcs, nsvcs, d->path_provider,
+      d->path_provider_len, GDEFCORE_MODULE_PATH_PROVIDER_VERSION,
+      sizeof(GDEFCORE_Module_Path_Provider), &table);
+  if (d->provider_resolved == kDeclResolved) {
+    memcpy(&d->provider, table, sizeof d->provider);
+    if (d->provider.get == NULL || d->provider.each == NULL) {
+      d->provider_resolved = kDeclBadTable;
+    }
   }
 }
 
@@ -1250,7 +1392,8 @@ GDEFCORE_Result gdefcore_decl_build(const GDEFCORE_Allocator * alloc,
   if (man->nroutes == 0 && man->nlinks == 0 && man->nsettings == 0 &&
       man->nvariables == 0 && man->ngrants == 0 && man->nrelations == 0 &&
       man->ncallbacks == 0 && man->ncontributors == 0 && man->nwidgets == 0 &&
-      man->nlanguage_methods == 0 &&
+      man->nlanguage_methods == 0 && man->npaths == 0 &&
+      man->nfilters == 0 && man->path_provider == NULL &&
       man->nassets == 0 && man->nregions == 0 && man->ntypes == 0) {
     return GDEFCORE_OK;
   }
@@ -1301,7 +1444,17 @@ GDEFCORE_Result gdefcore_decl_build(const GDEFCORE_Allocator * alloc,
       snprintf(err, cap, "Module %s declares more than %d language methods.",
           d->module, GDEFCORE_MODULE_LANGUAGE_METHODS_MAX);
     }
-  } else if ((man->nroutes > 0 && man->routes == NULL) ||
+  } else if (man->npaths > GDEFCORE_MODULE_PATHS_MAX ||
+             man->nfilters > GDEFCORE_MODULE_FILTERS_MAX) {
+    b.rc = GDEFCORE_ERR_LIMIT;
+    if (err != NULL && cap > 0) {
+      snprintf(err, cap,
+          "Module %s declares more than %d named paths or %d named filters.",
+          d->module, GDEFCORE_MODULE_PATHS_MAX, GDEFCORE_MODULE_FILTERS_MAX);
+    }
+  } else if ((man->npaths > 0 && man->paths == NULL) ||
+             (man->nfilters > 0 && man->filters == NULL) ||
+             (man->nroutes > 0 && man->routes == NULL) ||
              (man->nlinks > 0 && man->links == NULL) ||
              (man->nsettings > 0 && man->settings == NULL) ||
              (man->nvariables > 0 && man->variables == NULL) ||
@@ -1358,6 +1511,15 @@ GDEFCORE_Result gdefcore_decl_build(const GDEFCORE_Allocator * alloc,
   }
   if (b.rc == GDEFCORE_OK && man->nlanguage_methods > 0) {
     build_languages(&b, man, svcs, nsvcs);
+  }
+  if (b.rc == GDEFCORE_OK && man->npaths > 0) {
+    build_paths(&b, man);
+  }
+  if (b.rc == GDEFCORE_OK && man->nfilters > 0) {
+    build_filters(&b, man);
+  }
+  if (b.rc == GDEFCORE_OK && man->path_provider != NULL) {
+    build_path_provider(&b, man, svcs, nsvcs);
   }
   if (b.rc != GDEFCORE_OK) {
     gdefcore_decl_free(d);
@@ -1878,6 +2040,162 @@ static int column_name_ok(const char * s, size_t n) {
 
 /* The longest type name (a machine name). */
 enum { kTargetNameMax = 128 };
+
+/* A member a hop's kind does not use. */
+static int unused(const char * s, size_t n) {
+  return s == NULL && n == 0;
+}
+
+static int used(const char * s, size_t n) {
+  return s != NULL && n > 0 && memchr(s, '\0', n) == NULL;
+}
+
+int gdefcore_decl_path_check(const GDEFCORE_Module_Path * path,
+    const char * module, size_t module_len, const char ** why) {
+  size_t h;
+  size_t w;
+  size_t k;
+  *why = NULL;
+  if (path == NULL || path->size != sizeof *path ||
+      !used(path->name, path->name_len) ||
+      machine_check(path->name, path->name_len, module, module_len) != 0) {
+    *why = "its name is not the module's `module.name`";
+  } else if (!used(path->type, path->type_len) ||
+             !gdefcore_ent_target_name_ok(path->type, path->type_len)) {
+    *why = "it has no type to start from";
+  } else if (path->nhops == 0 ||
+             path->nhops > GDEFCORE_MODULE_PATH_HOPS_MAX ||
+             path->hops == NULL) {
+    *why = "it has no hops, or more than a path may";
+  }
+  for (h = 0; *why == NULL && h < path->nhops; h++) {
+    const GDEFCORE_Module_Hop * hop = &path->hops[h];
+    int plain;
+    int no_relation;
+    if (hop->size != sizeof *hop) {
+      *why = "a hop is not a whole struct";
+      break;
+    }
+    plain = unused(hop->type, hop->type_len);
+    no_relation = unused(hop->relation, hop->relation_len) &&
+                  unused(hop->near, hop->near_len) &&
+                  unused(hop->far, hop->far_len) && hop->where_count == 0;
+    if (hop->kind == GDEFCORE_HOP_FIELD) {
+      if (!used(hop->field, hop->field_len) || !plain || !no_relation) {
+        *why = "a field hop names a field and nothing else";
+      }
+    } else if (hop->kind == GDEFCORE_HOP_REVERSE) {
+      if (!used(hop->field, hop->field_len) ||
+          !used(hop->type, hop->type_len) || !no_relation ||
+          !gdefcore_ent_target_name_ok(hop->type, hop->type_len)) {
+        *why = "a reverse hop names a type and its field and nothing else";
+      }
+    } else if (hop->kind == GDEFCORE_HOP_RELATION) {
+      if (!unused(hop->field, hop->field_len) || !plain ||
+          !used(hop->relation, hop->relation_len) ||
+          !used(hop->near, hop->near_len) || !used(hop->far, hop->far_len) ||
+          hop->where_count > GDEFCORE_MODULE_HOP_VALUES_MAX ||
+          (hop->where_count > 0 && hop->where == NULL)) {
+        *why = "a relation hop names a relation, a near and a far column";
+      }
+      for (w = 0; *why == NULL && w < hop->where_count; w++) {
+        const GDEFCORE_Module_Hop_Value * v = &hop->where[w];
+        if (v->size != sizeof *v || !used(v->column, v->column_len) ||
+            !used(v->value, v->value_len)) {
+          *why = "a constant of a relation hop names a column and a value";
+        }
+        for (k = 0; *why == NULL && k < w; k++) {
+          if (span_is(hop->where[k].column, hop->where[k].column_len,
+                  v->column, v->column_len)) {
+            *why = "a relation hop holds one column to two constants";
+          }
+        }
+      }
+    } else {
+      *why = "a hop is of no kind";
+    }
+    if (*why == NULL && !unused(hop->condition, hop->condition_len) &&
+        !used(hop->condition, hop->condition_len)) {
+      *why = "a hop's condition is empty";
+    }
+  }
+  return *why != NULL;
+}
+
+static int param_name_ok(const char * s, size_t n) {
+  size_t i;
+  if (s == NULL || n == 0 || n > 64) {
+    return 0;
+  }
+  for (i = 0; i < n; i++) {
+    if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9') ||
+            s[i] == '-' || s[i] == '_')) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int check_paths(const DeclRef * refs, size_t n, Say * say) {
+  size_t m;
+  size_t i;
+  size_t k;
+  size_t j;
+  for (m = 0; m < n; m++) {
+    const Decl * d = refs[m].decl;
+    char a[kShow + 8];
+    for (i = 0; i < d->npaths; i++) {
+      const GDEFCORE_Module_Path * p = &d->paths[i].pub;
+      const char * why = NULL;
+      if (gdefcore_decl_path_check(p, d->module, d->module_len, &why) != 0) {
+        SAY(say, "Module %s: named path '%s' is refused: %s.", d->module,
+            show(a, p->name, p->name_len), why);
+        return 1;
+      }
+    }
+    for (i = 0; i < d->nfilters; i++) {
+      const GDEFCORE_Module_Filter * f = &d->filters[i].pub;
+      const char * why = NULL;
+      if (f->name_len == 0 ||
+          machine_check(f->name, f->name_len, d->module, d->module_len) != 0) {
+        why = "its name is not the module's `module.name`";
+      } else if (!gdefcore_ent_target_name_ok(f->type, f->type_len)) {
+        why = "it has no type to filter";
+      } else if (f->condition_len == 0) {
+        why = "it has no condition";
+      }
+      for (k = 0; why == NULL && k < f->nparams; k++) {
+        const GDEFCORE_Module_Filter_Param * q = &f->params[k];
+        if (!param_name_ok(q->name, q->name_len)) {
+          why = "a parameter's name is not one";
+        } else if (q->type < GDEFSTOR_FIELD_TEXT ||
+                   q->type >= GDEFSTOR_FIELD_GROUP || q->scale < 0 ||
+                   (q->scale != 0 && q->type != GDEFSTOR_FIELD_DECIMAL)) {
+          why = "a parameter is of no type a value may be";
+        }
+        for (j = 0; why == NULL && j < k; j++) {
+          if (span_is(f->params[j].name, f->params[j].name_len, q->name,
+                  q->name_len)) {
+            why = "two parameters have one name";
+          }
+        }
+      }
+      if (why != NULL) {
+        SAY(say, "Module %s: named filter '%s' is refused: %s.", d->module,
+            show(a, f->name, f->name_len), why);
+        return 1;
+      }
+    }
+    if (d->path_provider != NULL && d->provider_resolved != kDeclResolved) {
+      SAY(say,
+          "Module %s: the path provider '%s' is not a service of the module "
+          "of this version and size with both its functions.",
+          d->module, show(a, d->path_provider, d->path_provider_len));
+      return 1;
+    }
+  }
+  return 0;
+}
 
 static int check_relations(const DeclRef * refs, size_t n, Say * say) {
   size_t m;
@@ -2408,6 +2726,10 @@ static size_t table_count(const Decl * d, int table) {
     return d->ncontributors;
   case 7:
     return d->ntypes;
+  case 8:
+    return d->npaths;
+  case 9:
+    return d->nfilters;
   default:
     return d->nwidgets;
   }
@@ -2455,6 +2777,12 @@ static Entry * collect(const GDEFCORE_Allocator * alloc, const DeclRef * refs,
       } else if (table == 5) {
         e[at].p = d->contributors[i].pub.name;
         e[at].n = d->contributors[i].pub.name_len;
+      } else if (table == 8) {
+        e[at].p = d->paths[i].pub.name;
+        e[at].n = d->paths[i].pub.name_len;
+      } else if (table == 9) {
+        e[at].p = d->filters[i].pub.name;
+        e[at].n = d->filters[i].pub.name_len;
       } else if (table == 7) {
         /* A name with its version: two versions of a name are two types. */
         e[at].p = d->types[i].name;
@@ -2486,6 +2814,10 @@ int gdefcore_decl_validate(const DeclRef * refs, size_t n, int local,
   Entry * contributors = NULL;
   Entry * widgets = NULL;
   Entry * types = NULL;
+  Entry * paths = NULL;
+  Entry * filters = NULL;
+  size_t npaths = 0;
+  size_t nfilters = 0;
   size_t ntypes = 0;
   size_t ncontributors = 0;
   size_t nwidgets = 0;
@@ -2511,9 +2843,11 @@ int gdefcore_decl_validate(const DeclRef * refs, size_t n, int local,
   contributors = collect(alloc, refs, n, 5, &ncontributors);
   widgets = collect(alloc, refs, n, 6, &nwidgets);
   types = collect(alloc, refs, n, 7, &ntypes);
+  paths = collect(alloc, refs, n, 8, &npaths);
+  filters = collect(alloc, refs, n, 9, &nfilters);
   if (routes == NULL || links == NULL || settings == NULL || vars == NULL ||
       relations == NULL || contributors == NULL || widgets == NULL ||
-      types == NULL) {
+      types == NULL || paths == NULL || filters == NULL) {
     SAY(&say, "Out of memory while checking the declarations.");
     bad = 1;
     goto done;
@@ -2526,7 +2860,9 @@ int gdefcore_decl_validate(const DeclRef * refs, size_t n, int local,
         check_relations(refs, n, &say) || check_contributors(refs, n, &say) ||
         check_widgets(refs, n, &say) || check_assets(refs, n, &say) ||
         check_regions(refs, n, &say) || check_types(refs, n, &say) ||
-        check_languages(refs, n, &say) ||
+        check_languages(refs, n, &say) || check_paths(refs, n, &say) ||
+        duplicates(paths, npaths, refs, "named path", &say) ||
+        duplicates(filters, nfilters, refs, "named filter", &say) ||
         duplicates(routes, nroutes, refs, "route", &say) ||
         duplicates(links, nlinks, refs, "menu link", &say) ||
         duplicates(settings, nsettings, refs, "setting", &say) ||
@@ -2588,6 +2924,8 @@ done:
   gcu_allocator_free(alloc, contributors);
   gcu_allocator_free(alloc, widgets);
   gcu_allocator_free(alloc, types);
+  gcu_allocator_free(alloc, paths);
+  gcu_allocator_free(alloc, filters);
   return bad;
 }
 
@@ -2772,6 +3110,64 @@ GDEFCORE_Result gdefcore_decl_relations(const GDEFCORE_Allocator * alloc,
   for (m = 0; m < n; m++) {
     for (i = 0; i < refs[m].decl->nrelations; i++) {
       items[at++] = &refs[m].decl->relations[i].pub;
+    }
+  }
+  *out = items;
+  *count = total;
+  return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_decl_paths(const GDEFCORE_Allocator * alloc,
+    const DeclRef * refs, size_t n, const GDEFCORE_Module_Path *** out, size_t * count) {
+  size_t m;
+  size_t i;
+  size_t total = 0;
+  size_t at = 0;
+  const GDEFCORE_Module_Path ** items;
+  *out = NULL;
+  *count = 0;
+  for (m = 0; m < n; m++) {
+    total += refs[m].decl->npaths;
+  }
+  if (total == 0) {
+    return GDEFCORE_OK;
+  }
+  items = (const GDEFCORE_Module_Path **)gcu_allocator_calloc(alloc, total, sizeof *items);
+  if (items == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  for (m = 0; m < n; m++) {
+    for (i = 0; i < refs[m].decl->npaths; i++) {
+      items[at++] = &refs[m].decl->paths[i].pub;
+    }
+  }
+  *out = items;
+  *count = total;
+  return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_decl_filters(const GDEFCORE_Allocator * alloc,
+    const DeclRef * refs, size_t n, const GDEFCORE_Module_Filter *** out, size_t * count) {
+  size_t m;
+  size_t i;
+  size_t total = 0;
+  size_t at = 0;
+  const GDEFCORE_Module_Filter ** items;
+  *out = NULL;
+  *count = 0;
+  for (m = 0; m < n; m++) {
+    total += refs[m].decl->nfilters;
+  }
+  if (total == 0) {
+    return GDEFCORE_OK;
+  }
+  items = (const GDEFCORE_Module_Filter **)gcu_allocator_calloc(alloc, total, sizeof *items);
+  if (items == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  for (m = 0; m < n; m++) {
+    for (i = 0; i < refs[m].decl->nfilters; i++) {
+      items[at++] = &refs[m].decl->filters[i].pub;
     }
   }
   *out = items;
