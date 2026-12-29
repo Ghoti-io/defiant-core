@@ -80,6 +80,25 @@ GDEFCORE_Result gdefcore_condition_validate_view(GDEFCORE_Catalog * catalog,
     size_t type_name_len, const GDEFCORE_Changeset * projection,
     const CondViewLookup * lookup, GDEFCORE_Condition_Error * out_error);
 
+/* What a `(path "...")` is written as in place of @p path: the text, and its
+ * length in @p out_len. Returning @p path keeps it. */
+typedef const char * (*CondPathMap)(void * ctx, const char * path, size_t len,
+    size_t * out_len);
+
+/**
+ * gdefcore_condition_canonical() with each `(path "...")` written as @p map
+ * says, which sees its own answers again and keeps them.
+ * ::GDEFCORE_ERR_LIMIT when the result is no longer a condition (too long).
+ */
+GDEFCORE_Result gdefcore_condition_canonical_mapped(
+    const GDEFCORE_Condition * condition, CondPathMap map, void * ctx,
+    char ** out_text, size_t * out_len);
+
+/* The @p index-th `(path "...")` or `$name` of @p condition: 1 with its text
+ * (without the `$`) and whether it is an argument, or 0 past the last. */
+int gdefcore_condition_view_word(const GDEFCORE_Condition * condition,
+    size_t index, int * out_is_arg, const char ** out_text, size_t * out_len);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1572,6 +1572,9 @@ typedef struct Buf {
   size_t n;
   size_t cap;
   int oom;
+  /* What a `(path "...")` is written as, when a caller says. */
+  CondPathMap map;
+  void * map_ctx;
 } Buf;
 
 static void buf_add(Buf * b, const char * s, size_t n) {
@@ -1644,6 +1647,8 @@ typedef struct Pieces {
   size_t n;
   size_t cap;
   int oom;
+  CondPathMap map;
+  void * map_ctx;
 } Pieces;
 
 static void pieces_free(Pieces * ps) {
@@ -1727,6 +1732,8 @@ static void collect(const GDEFCORE_Condition * c, int idx, int kind,
     } else {
       Buf b;
       memset(&b, 0, sizeof b);
+      b.map = ps->map;
+      b.map_ctx = ps->map_ctx;
       render(c, child, &b);
       pieces_add(ps, &b);
     }
@@ -1770,11 +1777,17 @@ static void render(const GDEFCORE_Condition * c, int idx, Buf * out) {
     case kText:
       buf_quoted(out, c->pool + node->str, node->str_len);
       break;
-    case kPath:
+    case kPath: {
+      size_t n = node->str_len;
+      const char * path = c->pool + node->str;
+      if (out->map != NULL) {
+        path = out->map(out->map_ctx, path, node->str_len, &n);
+      }
       buf_str(out, "(path ");
-      buf_quoted(out, c->pool + node->str, node->str_len);
+      buf_quoted(out, path, n);
       buf_str(out, ")");
       break;
+    }
     case kArg:
       buf_str(out, "$");
       buf_add(out, c->pool + node->str, node->str_len);
@@ -1823,6 +1836,8 @@ static void render(const GDEFCORE_Condition * c, int idx, Buf * out) {
       for (k = 1; k < node->count; k++) {
         Buf b;
         memset(&b, 0, sizeof b);
+        b.map = out->map;
+        b.map_ctx = out->map_ctx;
         render(c, c->kids[node->first + k], &b);
         pieces_add(&ps, &b);
       }
@@ -1848,6 +1863,8 @@ static void render(const GDEFCORE_Condition * c, int idx, Buf * out) {
       Pieces ps;
       size_t k;
       memset(&ps, 0, sizeof ps);
+      ps.map = out->map;
+      ps.map_ctx = out->map_ctx;
       collect(c, idx, node->kind, &ps);
       pieces_normalize(&ps);
       if (ps.oom || ps.n == 0) {
@@ -1881,8 +1898,8 @@ static size_t written_size(const GDEFCORE_Condition * c) {
   return n;
 }
 
-GDEFCORE_Result gdefcore_condition_canonical(
-    const GDEFCORE_Condition * condition, char ** out_text, size_t * out_len) {
+static GDEFCORE_Result canonical_of(const GDEFCORE_Condition * condition,
+    CondPathMap map, void * map_ctx, char ** out_text, size_t * out_len) {
   Buf b;
   int pass;
   if (condition == NULL || out_text == NULL) {
@@ -1893,6 +1910,8 @@ GDEFCORE_Result gdefcore_condition_canonical(
     *out_len = 0;
   }
   memset(&b, 0, sizeof b);
+  b.map = map;
+  b.map_ctx = map_ctx;
   render(condition, condition->root, &b);
   if (b.oom) {
     gcu_allocator_free(alloc_default(), b.p);
@@ -1907,9 +1926,12 @@ GDEFCORE_Result gdefcore_condition_canonical(
     int same;
     if (gdefcore_condition_parse(b.p, b.n, &again, NULL) != GDEFCORE_OK) {
       gcu_allocator_free(alloc_default(), b.p);
-      return GDEFCORE_ERR_INTERNAL;
+      /* A mapped path can make the text longer than a condition may be. */
+      return map != NULL ? GDEFCORE_ERR_LIMIT : GDEFCORE_ERR_INTERNAL;
     }
     memset(&next, 0, sizeof next);
+    next.map = map;
+    next.map_ctx = map_ctx;
     render(again, again->root, &next);
     gdefcore_condition_free(again);
     if (next.oom) {
@@ -1930,6 +1952,40 @@ GDEFCORE_Result gdefcore_condition_canonical(
   }
   gcu_allocator_free(alloc_default(), b.p);
   return GDEFCORE_ERR_INTERNAL;
+}
+
+GDEFCORE_Result gdefcore_condition_canonical(
+    const GDEFCORE_Condition * condition, char ** out_text, size_t * out_len) {
+  return canonical_of(condition, NULL, NULL, out_text, out_len);
+}
+
+GDEFCORE_Result gdefcore_condition_canonical_mapped(
+    const GDEFCORE_Condition * condition, CondPathMap map, void * ctx,
+    char ** out_text, size_t * out_len) {
+  return canonical_of(condition, map, ctx, out_text, out_len);
+}
+
+int gdefcore_condition_view_word(const GDEFCORE_Condition * condition,
+    size_t index, int * out_is_arg, const char ** out_text, size_t * out_len) {
+  size_t i;
+  size_t seen = 0;
+  if (condition == NULL) {
+    return 0;
+  }
+  for (i = 0; i < condition->nnodes; i++) {
+    const CNode * node = &condition->nodes[i];
+    if (node->kind != kPath && node->kind != kArg) {
+      continue;
+    }
+    if (seen == index) {
+      *out_is_arg = node->kind == kArg;
+      *out_text = condition->pool + node->str;
+      *out_len = node->str_len;
+      return 1;
+    }
+    seen += 1;
+  }
+  return 0;
 }
 
 GDEFCORE_Result gdefcore_condition_hash(const char * text, size_t len,

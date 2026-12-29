@@ -1169,6 +1169,16 @@ inline std::string MenuLine(World & w, const std::string & who,
     Note("gdefcore_view_may_edit");
     out += " view-may-edit=" + std::to_string(gdefcore_view_may_edit(w.site.catalog, req));
     {
+      /* A definition that needs a permission to run. */
+      GDEFCORE_ViewDef def;
+      gdefcore_viewdef_init(&def);
+      def.permission = GDEFCORE_VIEW_EDIT;
+      def.permission_len = sizeof GDEFCORE_VIEW_EDIT - 1;
+      Note("gdefcore_viewdef_may_run");
+      out += " viewdef-may-run=" +
+             std::to_string(gdefcore_viewdef_may_run(w.site.catalog, req, &def));
+    }
+    {
       /* A file the principal is not the uploader of, and that no entity they may
        * see names: the same answer whether or not such a file exists. */
       struct None {

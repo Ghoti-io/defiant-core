@@ -41,6 +41,7 @@
 #include <ghoti.io/defiant-core/subject.h>
 
 #include "access_internal.h"
+#include "access_view.h"
 #include "../entity/layers.h"
 #include "../condition/condition_internal.h"
 #include "../entity/entity_internal.h"
@@ -2532,6 +2533,65 @@ static int line_ok(const char * text, size_t len) {
     }
   }
   return 1;
+}
+
+static int action_is(const GDEFCORE_Field_Values * f, const char * action,
+    size_t len) {
+  return f->count == 1 && f->lens[0] == len &&
+         memcmp(f->texts[0], action, len) == 0;
+}
+
+GDEFCORE_Result gdefcore_access_action_declared(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_Changeset * changeset, const char * action, size_t len,
+    int * out_declared) {
+  char ** ids = NULL;
+  size_t count = 0;
+  size_t i;
+  GDEFCORE_Result rc;
+  *out_declared = 0;
+  for (i = 0; !*out_declared && changeset != NULL &&
+              i < gdefcore_changeset_touched_count(changeset);
+       i++) {
+    const char * id = NULL;
+    const char * type = NULL;
+    size_t id_len = 0;
+    size_t type_len = 0;
+    int op = 0;
+    GDEFCORE_Field_Values f[kPermFields];
+    if (gdefcore_changeset_touched_at(changeset, i, &id, &id_len, &type,
+            &type_len, &op) != GDEFCORE_OK ||
+        type == NULL || type_len != strlen(kPermissionType) ||
+        memcmp(type, kPermissionType, type_len) != 0) {
+      continue;
+    }
+    perm_fields_init(f);
+    if (gdefcore_entity_values_many(catalog, changeset,
+            GDEFCORE_VIEW_PUBLISHED, id, id_len, kLang, strlen(kLang), f,
+            kPermFields) == GDEFCORE_OK) {
+      *out_declared = action_is(&f[kPermAction], action, len);
+      many_free(catalog, f, kPermFields);
+    }
+  }
+  if (*out_declared) {
+    return GDEFCORE_OK;
+  }
+  rc = gdefcore_entity_ids(catalog, kPermissionType, strlen(kPermissionType),
+      &ids, &count);
+  if (rc != GDEFCORE_OK) {
+    /* No permission type yet: nothing is declared. */
+    return rc == GDEFCORE_ERR_INVALID ? GDEFCORE_OK : rc;
+  }
+  for (i = 0; !*out_declared && i < count; i++) {
+    GDEFCORE_Field_Values f[kPermFields];
+    perm_fields_init(f);
+    if (read_many(catalog, ids[i], f, kPermFields) != GDEFCORE_OK) {
+      continue;
+    }
+    *out_declared = action_is(&f[kPermAction], action, len);
+    many_free(catalog, f, kPermFields);
+  }
+  gdefcore_ids_free(catalog, ids, count);
+  return GDEFCORE_OK;
 }
 
 static GDEFCORE_Result permission_by_label(GDEFCORE_Catalog * catalog,

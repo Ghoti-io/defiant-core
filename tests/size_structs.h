@@ -118,6 +118,14 @@
   X(GDEFCORE_Contributor_Spec, "tests/test_layout.cpp") \
   X(GDEFCORE_Offer, "tests/test_layout.cpp") \
   X(GDEFCORE_Module_Contributor, "tests/test_layout.cpp") \
+  X(GDEFCORE_ViewDef, "tests/test_viewdef.cpp") \
+  X(GDEFCORE_ViewDef_Field, "tests/test_viewdef.cpp") \
+  X(GDEFCORE_ViewDef_List, "tests/test_viewdef.cpp") \
+  X(GDEFCORE_ViewDef_Sort, "tests/test_viewdef.cpp") \
+  X(GDEFCORE_ViewDef_SortKey, "tests/test_viewdef.cpp") \
+  X(GDEFCORE_ViewDef_Binding, "tests/test_viewdef.cpp") \
+  X(GDEFCORE_ViewDef_Filter, "tests/test_viewdef.cpp") \
+  X(GDEFCORE_ViewDef_Arg, "tests/test_viewdef.cpp") \
   X(GDEFCORE_Module_Language_Method, "tests/test_negotiate.cpp") \
   X(GDEFCORE_Module_Contributor_Handler, "tests/test_layout.cpp") \
   X(GDEFCORE_Module_Widget, "tests/test_layout.cpp") \

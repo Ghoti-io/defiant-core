@@ -1,0 +1,304 @@
+/*
+ * SPDX-License-Identifier: LGPL-3.0-only
+ *
+ * Copyright (C) 2026 Corey Pennycuff
+ *
+ * This file is part of Ghoti.io Defiant Core.
+ *
+ * Ghoti.io Defiant Core is free software: you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public License version
+ * 3 as published by the Free Software Foundation.
+ *
+ * Ghoti.io Defiant Core is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/**
+ * @file viewdef_internal.h
+ *
+ * A resolved view definition: the node tree a run compiles, and what the
+ * resolver that builds it offers to the rest of this directory.
+ *
+ * A **node** is one move of the tree: into the items of a list, across a
+ * reference, backwards across one, or across a relation. Node 0 is the base
+ * record. A **leaf** is a value read at a node: a field of the node's record,
+ * the node's own plain item, or a record fact. Every path of a definition,
+ * shown, sorted or in a condition, becomes a leaf; conditions keep their
+ * text, with the leaf of each path they read beside it.
+ */
+
+#ifndef GHOTI_IO_GDEFCORE_SRC_VIEW_VIEWDEF_INTERNAL_H
+#define GHOTI_IO_GDEFCORE_SRC_VIEW_VIEWDEF_INTERNAL_H
+
+#include <ghoti.io/defiant-core/condition.h>
+#include <ghoti.io/defiant-core/viewdef.h>
+#include <ghoti.io/defiant-storage/model.h>
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- the path text ------------------------------------------------------ */
+
+enum {
+  kStepField = 1, /* a field name */
+  kStepFact,      /* @id, @creator, @created, @published, @value */
+  kStepReverse,   /* <type> or <type:field.path> */
+  kStepNamed      /* {module.name} */
+};
+
+enum {
+  kFactNone = 0,
+  kFactId,
+  kFactCreator,
+  kFactCreated,
+  kFactPublished,
+  kFactValue
+};
+
+/* One step, pointing into the path's text. */
+typedef struct VdStep {
+  int kind;
+  int fact;
+  const char * text; /* the field, the type of a reverse step, or the name */
+  size_t len;
+  const char * field; /* a reverse step's field, NULL when left out */
+  size_t field_len;
+} VdStep;
+
+/* Split @p path into @p steps (at most GDEFCORE_VIEWDEF_MAX_STEPS). 0, or
+ * nonzero with a static @p why. Pure. */
+int gdefcore_viewdef_path_parse(const char * path, size_t len,
+    VdStep * steps, size_t * out_count, const char ** why);
+
+/* ---- the resolved view -------------------------------------------------- */
+
+enum {
+  kNodeRoot = 0,
+  kNodeItems,    /* the items of a field or group that holds many */
+  kNodeRef,      /* the record a reference names */
+  kNodeReverse,  /* the records whose reference names this one */
+  kNodeRelation, /* the records a relation links this one to */
+  kNodeCreator   /* the account of the record's creator */
+};
+
+#define GDEFCORE_VD_TARGETS GDEFSTOR_FIELD_MAX_TARGETS
+
+/* A constant another column of a relation must hold. */
+typedef struct VdWhere {
+  const char * column;
+  const char * value;
+} VdWhere;
+
+typedef struct VdCond VdCond;
+
+typedef struct VdNode {
+  int kind;
+  size_t parent; /* SIZE_MAX for the root */
+  /* ITEMS and REF: the field's path within the record ("" for a REF of a
+   * plain item's own value). REVERSE: the referring field. RELATION: the
+   * relation's name. */
+  const char * field;
+  const char * type; /* REVERSE: the referring type */
+  const char * near; /* RELATION: the column matched to this record */
+  const char * far;  /* RELATION: the column that names the records reached */
+  VdWhere * where;   /* RELATION */
+  size_t where_count;
+  VdCond * cond;     /* a named path's condition on the record reached */
+  int list;          /* a list: many items per parent */
+  int per_language;
+  int shown;         /* a shown path goes through it */
+  int group;         /* ITEMS of a group */
+  /* The record types the node's context is: of the record itself, or for
+   * ITEMS of the record that holds the items. */
+  const char * types[GDEFCORE_VD_TARGETS];
+  size_t type_count;
+  /* ITEMS of plain values: what one value is. */
+  int value_type;
+  int value_scale;
+  int value_personal;
+  int value_governed;
+  int value_translatable;
+  const char * targets[GDEFCORE_VD_TARGETS];
+  size_t target_count;
+} VdNode;
+
+typedef struct VdLeaf {
+  size_t node;
+  const char * field; /* the field within the node's record; "" for its item */
+  int fact;           /* kFactNone for a field */
+  int type;
+  int scale;
+  int personal;
+  int governed;       /* it, or a step to it, is governed by a callback */
+  int translatable;
+} VdLeaf;
+
+/* One `(path ...)` or `field.x` of a condition, by the text as it stands. */
+typedef struct VdUse {
+  const char * text;
+  const char * full; /* the text a saved condition holds */
+  VdLeaf leaf;
+} VdUse;
+
+struct VdCond {
+  size_t scope;           /* the node its paths start at */
+  const char * text;      /* canonical, paths in full */
+  GDEFCORE_Condition * parsed; /* of @ref text */
+  VdUse * uses;
+  size_t use_count;
+  size_t use_cap;
+  uint32_t args;          /* bit per view argument it reads */
+};
+
+typedef struct VdShown {
+  const char * path;
+  const char * label;
+  VdLeaf leaf;
+} VdShown;
+
+typedef struct VdKey {
+  const char * path;
+  VdLeaf leaf;
+  int descending;
+} VdKey;
+
+typedef struct VdList {
+  size_t node;
+  const char * path;
+  uint64_t cap;
+  VdKey keys[GDEFCORE_VIEWDEF_MAX_SORT_KEYS];
+  size_t key_count;
+  VdCond * trim;
+  int optional;
+} VdList;
+
+typedef struct VdSort {
+  const char * name;
+  const char * label;
+  VdKey keys[GDEFCORE_VIEWDEF_MAX_SORT_KEYS];
+  size_t key_count;
+} VdSort;
+
+typedef struct VdBinding {
+  const char * param;
+  int arg;               /* the view argument's index, or -1 */
+  const char * constant; /* when arg is -1 */
+  int type;
+  int scale;
+} VdBinding;
+
+typedef struct VdFilter {
+  int optional;
+  const char * name; /* a named filter, or NULL */
+  VdCond * cond;     /* the condition, or the named filter's */
+  VdBinding * bindings;
+  size_t binding_count;
+  uint32_t args;     /* bit per view argument the entry reads */
+} VdFilter;
+
+typedef struct VdArg {
+  const char * name;
+  int source;
+  const char * value;
+  int type; /* a GDEFSTOR_FieldType; 0 until something uses it */
+  int scale;
+} VdArg;
+
+typedef struct VdBlock {
+  struct VdBlock * next;
+} VdBlock;
+
+struct GDEFCORE_ViewDef_Resolved {
+  const GDEFCORE_Allocator * alloc;
+  VdBlock * blocks; /* everything below */
+  GDEFCORE_Condition ** parsed;
+  size_t parsed_count;
+  size_t parsed_cap;
+  const char * name;
+  const char * base;
+  const char * permission;
+  uint64_t page_size;
+  VdNode * nodes;
+  size_t node_count;
+  size_t node_cap;
+  VdShown * fields;
+  size_t field_count;
+  VdList * lists;
+  size_t list_count;
+  VdSort * sorts;
+  size_t sort_count;
+  VdFilter * filters;
+  size_t filter_count;
+  VdArg * args;
+  size_t arg_count;
+};
+
+/* What the schema is read from: the committed types and enabled modules, and
+ * what @ref changeset would add to them. */
+typedef struct VdSource {
+  /* The changeset whose module operations hold, and, with @ref define, whose
+   * type definitions do. May be NULL. */
+  const GDEFCORE_Changeset * changeset;
+  int define;
+} VdSource;
+
+/* Resolve @p def against @p source (NULL: what is committed). ::GDEFCORE_ERR_INVALID with @p why on a refusal. Free with
+ * gdefcore_viewdef_resolved_destroy(). */
+GDEFCORE_Result gdefcore_viewdef_resolve_from(GDEFCORE_Catalog * catalog,
+    const VdSource * source, const GDEFCORE_ViewDef * def,
+    GDEFCORE_ViewDef_Resolved ** out, char * why, size_t why_cap);
+
+/* Free a resolved view. NULL is ignored. */
+void gdefcore_viewdef_resolved_destroy(GDEFCORE_ViewDef_Resolved * resolved);
+
+/* The explain text of a resolved view. */
+GDEFCORE_Result gdefcore_viewdef_explain_of(
+    const GDEFCORE_ViewDef_Resolved * resolved, char ** out_text,
+    size_t * out_len);
+
+/* ---- values for the arguments ------------------------------------------- */
+
+enum {
+  kEntryApply = 0, /* every value it needs is there */
+  kEntrySkip,      /* optional, and one is missing: not applied */
+  kEntryEmpty      /* required, and one is missing: no rows, or no items */
+};
+
+typedef struct VdValue {
+  const char * name;
+  size_t name_len;
+  const char * value;
+  size_t value_len;
+} VdValue;
+
+typedef struct VdBound {
+  const char * value[GDEFCORE_VIEWDEF_MAX_ARGS]; /* NULL: no value */
+  size_t len[GDEFCORE_VIEWDEF_MAX_ARGS];
+  int filter[GDEFCORE_VIEWDEF_MAX_FILTERS];
+  int list[GDEFCORE_VIEWDEF_MAX_LISTS]; /* each list's trim */
+  int no_rows;
+} VdBound;
+
+/* The value of each argument for one request: the caller's @p values for url
+ * and exposed ones, else the default, and @p principal (may be NULL). An
+ * empty text is no value. ::GDEFCORE_ERR_INVALID for a value that does not
+ * read as its argument's type. @p out borrows from @p resolved and
+ * @p values. */
+GDEFCORE_Result gdefcore_viewdef_bind(
+    const GDEFCORE_ViewDef_Resolved * resolved, const VdValue * values,
+    size_t count, const char * principal, size_t principal_len, VdBound * out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GHOTI_IO_GDEFCORE_SRC_VIEW_VIEWDEF_INTERNAL_H */

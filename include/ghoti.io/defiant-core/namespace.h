@@ -34,6 +34,15 @@
 /// @cond HIDDEN_SYMBOLS
 
 #define GDEFCORE_Access_List GHOTIIO_DEFCORE(GDEFCORE_Access_List)
+#define GDEFCORE_ViewDef_Resolved GHOTIIO_DEFCORE(GDEFCORE_ViewDef_Resolved)
+#define GDEFCORE_ViewDef GHOTIIO_DEFCORE(GDEFCORE_ViewDef)
+#define GDEFCORE_ViewDef_Arg GHOTIIO_DEFCORE(GDEFCORE_ViewDef_Arg)
+#define GDEFCORE_ViewDef_Filter GHOTIIO_DEFCORE(GDEFCORE_ViewDef_Filter)
+#define GDEFCORE_ViewDef_Binding GHOTIIO_DEFCORE(GDEFCORE_ViewDef_Binding)
+#define GDEFCORE_ViewDef_Sort GHOTIIO_DEFCORE(GDEFCORE_ViewDef_Sort)
+#define GDEFCORE_ViewDef_List GHOTIIO_DEFCORE(GDEFCORE_ViewDef_List)
+#define GDEFCORE_ViewDef_Field GHOTIIO_DEFCORE(GDEFCORE_ViewDef_Field)
+#define GDEFCORE_ViewDef_SortKey GHOTIIO_DEFCORE(GDEFCORE_ViewDef_SortKey)
 #define GDEFCORE_Allocator GHOTIIO_DEFCORE(GDEFCORE_Allocator)
 #define GDEFCORE_Alter GHOTIIO_DEFCORE(GDEFCORE_Alter)
 #define GDEFCORE_Catalog GHOTIIO_DEFCORE(GDEFCORE_Catalog)
@@ -1008,6 +1017,30 @@
 #define gdefcore_plan_read_source GHOTIIO_DEFCORE(gdefcore_plan_read_source)
 #define gdefcore_condition_validate_view \
   GHOTIIO_DEFCORE(gdefcore_condition_validate_view)
+#define gdefcore_condition_canonical_mapped \
+  GHOTIIO_DEFCORE(gdefcore_condition_canonical_mapped)
+#define gdefcore_condition_view_word \
+  GHOTIIO_DEFCORE(gdefcore_condition_view_word)
+#define gdefcore_access_action_declared \
+  GHOTIIO_DEFCORE(gdefcore_access_action_declared)
+#define gdefcore_viewdef_init \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_init)
+#define gdefcore_viewdef_validate \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_validate)
+#define gdefcore_viewdef_explain \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_explain)
+#define gdefcore_viewdef_may_run \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_may_run)
+#define gdefcore_viewdef_path_parse \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_path_parse)
+#define gdefcore_viewdef_resolve_from \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_resolve_from)
+#define gdefcore_viewdef_resolved_destroy \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_resolved_destroy)
+#define gdefcore_viewdef_explain_of \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_explain_of)
+#define gdefcore_viewdef_bind \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_bind)
 #define gdefcore_condition_narrowing_uses \
   GHOTIIO_DEFCORE(gdefcore_condition_narrowing_uses)
 #define GDEFCORE_Chain GHOTIIO_DEFCORE(GDEFCORE_Chain)
