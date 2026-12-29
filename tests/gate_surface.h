@@ -542,6 +542,7 @@ static const Surface kSurface[] = {
     {"gdefcore_viewdef_explain", "RA"},
     {"gdefcore_viewdef_may_run", "RF"},
     {"gdefcore_module_paths", "RA"},
+    {"gdefcore_module_paths_each", "RA"},
     {"gdefcore_module_filters", "RA"},
     {"gdefcore_viewdef_resolved_destroy", "P"},
     {"gdefcore_viewdef_explain_of", "P"},

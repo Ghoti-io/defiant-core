@@ -36,8 +36,8 @@
 extern "C" {
 #endif
 
-/* Whether @p action is that of a declared permission: a stored one, or one
- * @p changeset (may be NULL) writes. */
+/* Whether @p action is that of a declared permission: one @p changeset (may be
+ * NULL) writes, or a stored one it leaves alone. */
 GDEFCORE_Result gdefcore_access_action_declared(GDEFCORE_Catalog * catalog,
     const GDEFCORE_Changeset * changeset, const char * action, size_t len,
     int * out_declared);

@@ -115,6 +115,7 @@ typedef struct VdNode {
   VdCond * cond;     /* a named path's condition on the record reached */
   const char * cond_key; /* the text of that condition, on the nodes its hop
                           * made; NULL elsewhere */
+  int governed;      /* a step to it is governed by a callback */
   int list;          /* a list: many items per parent */
   int per_language;
   int shown;         /* a shown path goes through it */
@@ -127,7 +128,6 @@ typedef struct VdNode {
   int value_type;
   int value_scale;
   int value_personal;
-  int value_governed;
   int value_translatable;
   const char * targets[GDEFCORE_VD_TARGETS];
   size_t target_count;

@@ -2092,6 +2092,28 @@ GDEFCORE_API GDEFCORE_Result gdefcore_module_paths(GDEFCORE_Host * host,
     const GDEFCORE_Changeset * projection,
     const GDEFCORE_Module_Path *** out_items, size_t * out_count);
 
+/**
+ * @brief Every path the enabled modules' path providers give, for whoever
+ * offers paths to choose from.
+ *
+ * Asks each provider's `each`, in module order, and hands @p emit the paths
+ * that hold as a declared one must and are named in the module's namespace;
+ * the others are left out, as a definition naming one is refused. A path is
+ * borrowed for the call of @p emit.
+ *
+ * @param catalog The tenant's catalog; it is what a provider is given.
+ * @param projection The changeset whose modules count, or NULL for those
+ *   enabled.
+ * @param emit Called once for each path; a result other than ::GDEFCORE_OK
+ *   ends the listing.
+ * @param ctx Passed back to @p emit.
+ * @return ::GDEFCORE_OK, ::GDEFCORE_ERR_INVALID (no catalog, host or
+ *   @p emit), ::GDEFCORE_ERR_OOM, or what a provider or @p emit returned.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_module_paths_each(
+    GDEFCORE_Catalog * catalog, const GDEFCORE_Changeset * projection,
+    GDEFCORE_Module_Path_Emit_Fn emit, void * ctx);
+
 /** @brief The named filters of the enabled modules, likewise. */
 GDEFCORE_API GDEFCORE_Result gdefcore_module_filters(GDEFCORE_Host * host,
     const uint8_t * tenant, size_t tenant_len,

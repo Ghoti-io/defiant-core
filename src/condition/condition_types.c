@@ -97,29 +97,20 @@ int cond_types_meet(int ta, int sa, int tb, int sb) {
   return ta == tb && (ta != GDEFSTOR_FIELD_DECIMAL || sa == sb);
 }
 
-int cond_text_holds(int op, const char * hay, size_t hay_len,
-    const char * needle, size_t needle_len) {
+int cond_text_holds(const GDEFSTOR_Allocator * alloc, int op,
+    const char * hay, size_t hay_len, const uint8_t * folded,
+    size_t folded_len) {
   uint8_t * h = NULL;
-  uint8_t * n = NULL;
   size_t hn = 0;
-  size_t nn = 0;
   int result = -1;
-  if (gdefstor_text_fold(NULL, (const uint8_t *)hay, hay_len, &h, &hn) ==
-          GDEFSTOR_OK &&
-      gdefstor_text_fold(NULL, (const uint8_t *)needle, needle_len, &n, &nn) ==
-          GDEFSTOR_OK) {
-    size_t i;
-    size_t last = 0;
-    result = nn == 0;
-    if (nn > 0 && nn <= hn) {
-      last = op == kStartsWith ? 0 : hn - nn;
-      for (i = 0; i <= last && !result; i++) {
-        result = memcmp(h + i, n, nn) == 0;
-      }
-    }
+  if (gdefstor_text_fold(alloc, (const uint8_t *)hay, hay_len, &h, &hn) ==
+      GDEFSTOR_OK) {
+    result = gdefstor_text_holds(op == kStartsWith
+            ? GDEFSTOR_QUERY_STARTS_WITH
+            : GDEFSTOR_QUERY_CONTAINS,
+        h, hn, folded, folded_len);
   }
-  gcu_allocator_free(NULL, h);
-  gcu_allocator_free(NULL, n);
+  gcu_allocator_free(alloc, h);
   return result;
 }
 

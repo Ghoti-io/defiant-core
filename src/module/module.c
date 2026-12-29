@@ -1546,7 +1546,7 @@ static GDEFCORE_Result check_views(GDEFCORE_Host * host,
   GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(changeset);
   GDEFCORE_Changeset * projected = NULL;
   GDEFCORE_Result rc;
-  char why[kErrorMax / 2];
+  char why[kErrorMax];
   size_t i;
   if (d == NULL || (d->npaths == 0 && d->nfilters == 0)) {
     return GDEFCORE_OK;
@@ -1581,7 +1581,7 @@ static GDEFCORE_Result check_views(GDEFCORE_Host * host,
   }
   gdefcore_changeset_destroy(projected);
   if (rc == GDEFCORE_ERR_INVALID) {
-    char text[kErrorMax];
+    char text[2 * kErrorMax]; /* the host keeps what it has room for */
     snprintf(text, sizeof text, "Module %s: %s", mod->name, why);
     set_error(host, text);
   }
@@ -2352,6 +2352,59 @@ GDEFCORE_Result gdefcore_module_paths(GDEFCORE_Host * host,
     return rc;
   }
   rc = gdefcore_decl_paths(host->alloc, refs, n, out_items, out_count);
+  gcu_allocator_free(host->alloc, refs);
+  return rc;
+}
+
+/* What a provider's `each` gives, on its way to whoever asked. */
+typedef struct Offered {
+  const char * module;
+  size_t module_len;
+  GDEFCORE_Module_Path_Emit_Fn emit;
+  void * ctx;
+} Offered;
+
+static GDEFCORE_Result offer_path(void * ctx,
+    const GDEFCORE_Module_Path * path) {
+  const Offered * o = (const Offered *)ctx;
+  const char * why = NULL;
+  if (gdefcore_decl_path_check(path, o->module, o->module_len, &why) != 0) {
+    return GDEFCORE_OK;
+  }
+  return o->emit(o->ctx, path);
+}
+
+GDEFCORE_Result gdefcore_module_paths_each(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_Changeset * projection, GDEFCORE_Module_Path_Emit_Fn emit,
+    void * ctx) {
+  GDEFCORE_Host * host = gdefcore_catalog_host(catalog);
+  const uint8_t * tenant;
+  size_t tenant_len = 0;
+  DeclRef * refs;
+  size_t n;
+  size_t i;
+  GDEFCORE_Result rc;
+  if (catalog == NULL || host == NULL || emit == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  tenant = gdefcore_catalog_tenant(catalog, &tenant_len);
+  rc = enumerate_refs(host, tenant, tenant_len, projection, &refs, &n);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < n; i++) {
+    const Decl * d = refs[i].decl;
+    Offered o;
+    if (d->path_provider == NULL || d->provider_resolved != kDeclResolved ||
+        d->provider.each == NULL) {
+      continue;
+    }
+    o.module = d->module;
+    o.module_len = d->module_len;
+    o.emit = emit;
+    o.ctx = ctx;
+    rc = d->provider.each(catalog, offer_path, &o, d->provider.user);
+  }
   gcu_allocator_free(host->alloc, refs);
   return rc;
 }

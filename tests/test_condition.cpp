@@ -2589,19 +2589,34 @@ bool Searches(const std::string & op) {
   return op == "contains" || op == "starts-with";
 }
 
-/* The fold of the texts this sweep writes: ASCII letters, and the one capital
- * beyond them it holds (E with an acute). */
+/* The fold of the texts this sweep writes: ASCII letters, and by table the
+ * ones beyond them it holds. */
 std::string Fold(const std::string & s) {
+  static const char * const kFolds[][2] = {
+      {"e\xCC\x81", "\xC3\xA9"},   /* e and a combining acute */
+      {"E\xCC\x81", "\xC3\xA9"},
+      {"\xC3\x89", "\xC3\xA9"},    /* E acute */
+      {"\xC3\x9F", "ss"},            /* sharp s */
+      {"\xCE\x9F", "\xCE\xBF"},    /* omicron */
+      {"\xCE\x94", "\xCE\xB4"},    /* delta */
+      {"\xCE\xA3", "\xCF\x83"},    /* capital sigma */
+      {"\xCF\x82", "\xCF\x83"}};   /* final sigma */
   std::string out;
-  for (size_t i = 0; i < s.size(); i++) {
-    char c = s[i];
-    if (c >= 'A' && c <= 'Z') {
-      c = (char)(c - 'A' + 'a');
-    } else if ((unsigned char)c == 0x89 && i > 0 &&
-               (unsigned char)s[i - 1] == 0xC3) {
-      c = (char)0xA9;
+  for (size_t i = 0; i < s.size();) {
+    size_t used = 0;
+    for (const auto & f : kFolds) {
+      if (s.compare(i, strlen(f[0]), f[0]) == 0) {
+        out += f[1];
+        used = strlen(f[0]);
+        break;
+      }
     }
-    out += c;
+    if (used == 0) {
+      char c = s[i];
+      out += c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
+      used = 1;
+    }
+    i += used;
   }
   return out;
 }
@@ -2787,7 +2802,9 @@ bool Ref(const T & t, const Facts & f, bool * failed) {
 const char * const kFields[] = {"title", "group", "rank", "embargo", "tags"};
 const char * const kTexts[] = {"a", "x", "T", "published", "draft", "t.blog",
     "t.vault", "", "7", "1000", "abc", "x y", "q\"uote", "back\\slash",
-    "line\nbreak", "caf\xC3\xA9", "CAF\xC3\x89", "X", "Bc"};
+    "line\nbreak", "caf\xC3\xA9", "CAF\xC3\x89", "X", "Bc",
+    "Stra\xC3\x9F" "e", "STRASSE", "\xCE\x9F\xCE\x94\xCE\x9F\xCE\xA3",
+    "\xCF\x83", "cafe\xCC\x81"};
 
 T GenOperand(Rng & r) {
   T t;

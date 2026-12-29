@@ -53,6 +53,12 @@ namespace {
 
 class ViewDefs : public ViewDefFixture {};
 
+extern "C" GDEFCORE_Result NoAnswer(GDEFCORE_Callback_Call *,
+    GDEFCORE_Request *, const GDEFCORE_Callback_Question *,
+    GDEFCORE_Callback_Answer *, void *) {
+  return GDEFCORE_OK;
+}
+
 TEST_F(ViewDefs, AViewOverReferencesAndAReverseStepResolves) {
   V v = Example();
   EXPECT_EQ("", Why(v));
@@ -409,12 +415,6 @@ TEST_F(ViewDefs, APermissionIsADeclaredAction) {
   EXPECT_EQ(1, gdefcore_viewdef_may_run(catalog_, Req(), &e.def));
 }
 
-extern "C" GDEFCORE_Result NoAnswer(GDEFCORE_Callback_Call *,
-    GDEFCORE_Request *, const GDEFCORE_Callback_Question *,
-    GDEFCORE_Callback_Answer *, void *) {
-  return GDEFCORE_OK;
-}
-
 TEST_F(ViewDefs, AGovernedFieldIsShownButNeverFilteredOrSorted) {
   ModDef * m = NewMod("billing");
   m->Perm("billing.score", "read", GDEFCORE_ACCESS_ANY, kPost, "score");
@@ -438,6 +438,96 @@ TEST_F(ViewDefs, AGovernedFieldIsShownButNeverFilteredOrSorted) {
     w.fields = {"title"};
     w.Filter(f);
     EXPECT_NE(std::string::npos, Why(w).find("Filter 2")) << f;
+  }
+}
+
+TEST_F(ViewDefs, AnOptionalConditionNeverHoldsTheRestrictionToThePrincipal) {
+  V v;
+  v.fields = {"title"};
+  v.Filter("(= (path \"author.principal\") principal)");
+  EXPECT_EQ("", Why(v));
+  v.filters.back().optional = 1;
+  EXPECT_NE(std::string::npos, Why(v).find("is required"));
+  V w;
+  w.fields = {"tags.label"};
+  w.lists = {{"tags", 0, {}, "(= (path \"label\") principal)", 0}};
+  EXPECT_EQ("", Why(w));
+  w.lists[0].optional = 1;
+  EXPECT_NE(std::string::npos, Why(w).find("is required"));
+}
+
+TEST_F(ViewDefs, ALostPathIsRefusedNotRead) {
+  V v;
+  v.fields = {"title"};
+  v.sorts = {{"by", "By", {{"title", 0}}}};
+  v.lists = {};
+  Built b(v);
+  char why[200] = "";
+  b.fields[0].path = NULL;
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_viewdef_validate(catalog_, &b.def, why, sizeof why));
+  EXPECT_STREQ("A path is not there.", why);
+  b.fields[0].path = v.fields[0].data();
+  b.sort_keys.back()[0].path = NULL;
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_viewdef_validate(catalog_, &b.def, why, sizeof why));
+  EXPECT_STREQ("A path is not there.", why);
+}
+
+TEST_F(ViewDefs, AReasonFillsTheRoomGivenToIt) {
+  const std::string name(240, 'a');
+  V v;
+  v.fields = {"title"};
+  v.Filter("(= (path \"" + name + "\") \"x\")");
+  Built b(v);
+  char why[1024] = "";
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_viewdef_validate(catalog_, &b.def, why, sizeof why));
+  EXPECT_EQ("Filter 2: Path `" + name + "`: there is no field `" + name +
+                "`.",
+      std::string(why));
+}
+
+TEST_F(ViewDefs, TheAccountEpochIsClosed) {
+  Define("core.account_epoch", {gfx::Field("epoch")}, GDEFCORE_TYPE_CONFIG);
+  V v;
+  v.base = "core.account_epoch";
+  v.fields = {"epoch"};
+  EXPECT_EQ("There is no type `core.account_epoch`.", Why(v));
+}
+
+TEST_F(ViewDefs, AGovernedMarkReachesTheItemsOfAGroupAndOfAReverseStep) {
+  ModDef * m = NewMod("billing");
+  m->Perm("billing.lines", "read", GDEFCORE_ACCESS_ANY, kPost, "lines");
+  m->Perm("billing.related", "read", GDEFCORE_ACCESS_ANY, kPost, "related");
+  m->Callback("lines", GDEFCORE_CALLBACK_FIELD, "billing.lines", kPost,
+      "lines", NoAnswer, NULL);
+  m->Callback("related", GDEFCORE_CALLBACK_FIELD, "billing.related", kPost,
+      "related", NoAnswer, NULL);
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK,
+      Enable("billing",
+          {"Module billing decides billing.lines per entity with its callback "
+           "lines (field scope, high risk): its breadth cannot be judged.",
+              "Module billing decides billing.related per entity with its "
+              "callback related (field scope, high risk): its breadth cannot "
+              "be judged."}))
+      << last_error_;
+  V v;
+  v.fields = {"lines.qty", "<site.post:related>.title"};
+  EXPECT_EQ("", Why(v));
+  const struct {
+    const char * list;
+    const char * key;
+  } rows[] = {{"lines", "qty"}, {"<site.post:related>", "title"}};
+  for (const auto & row : rows) {
+    v.lists = {{row.list, 0, {{row.key, 0}}, "", 0}};
+    EXPECT_NE(std::string::npos, Why(v).find("is governed")) << row.list;
+    v.lists = {{row.list, 0, {},
+        std::string("(= (path \"") + row.key + "\") \"1\")", 0}};
+    EXPECT_NE(std::string::npos,
+        Why(v).find("decided by an access callback"))
+        << row.list << ": " << Why(v);
   }
 }
 
@@ -1043,6 +1133,68 @@ TEST_F(ViewModules, AStructOfAnotherSizeIsRefused) {
   size_structs::Run("tests/test_viewdef.cpp", probes);
 }
 
+TEST_F(ViewModules, AnOptionalFilterThroughAPrincipalsPathIsRefused) {
+  ModDef * m = NewMod("blog");
+  m->Path("mine", kPost,
+      {ModDef::Field_("author", "(= (path \"principal\") principal)")});
+  On(m);
+  V v;
+  v.fields = {"title"};
+  v.args = {{"q", GDEFCORE_VIEW_SOURCE_URL, ""}};
+  v.Filter("(= (path \"{blog.mine}.username\") $q)");
+  EXPECT_EQ("", Why(v));
+  v.filters.back().optional = 1;
+  EXPECT_NE(std::string::npos, Why(v).find("is required"));
+}
+
+TEST_F(ViewModules, AMissingOwnTypeDefersOnlyItsOwnRefusal) {
+  const char * const conditions[] = {
+      "(and (= (path \"<shop.line:post>.@id\") \"x\") "
+      "(= (path \"nope\") \"x\"))",
+      "(and (= (path \"nope\") \"x\") "
+      "(= (path \"<shop.line:post>.@id\") \"x\"))"};
+  for (const char * c : conditions) {
+    Restart();
+    ModDef * m = NewMod("shop");
+    m->Filter("f", kPost, c);
+    ASSERT_EQ(GDEFCORE_OK, Install(m));
+    EXPECT_NE(GDEFCORE_OK, Enable("shop", {})) << c;
+    EXPECT_NE(std::string::npos, last_error_.find("there is no field `nope`"))
+        << last_error_;
+  }
+  Restart();
+  ModDef * m = NewMod("shop");
+  m->Filter("f", kPost, "(= (path \"<shop.line:post>.@id\") \"x\")");
+  On(m);
+}
+
+TEST_F(ViewModules, EveryPathAProviderGivesCanBeListed) {
+  static Given given;
+  given = Given();
+  ModDef * m = NewMod("blog");
+  given.path = m->MakePath("blog.extra", kPost, {ModDef::Field_("author")});
+  m->Provider(GivePath, EachPath, &given);
+  On(m);
+  std::vector<std::string> names;
+  auto take = [](void * ctx, const GDEFCORE_Module_Path * p) {
+    static_cast<std::vector<std::string> *>(ctx)->emplace_back(
+        p->name, p->name_len);
+    return GDEFCORE_OK;
+  };
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_module_paths_each(catalog_, NULL, take, &names));
+  EXPECT_EQ(std::vector<std::string>{"blog.extra"}, names);
+  /* One named in another module's namespace is left out. */
+  given.path.name = "other.extra";
+  given.path.name_len = 11;
+  names.clear();
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_module_paths_each(catalog_, NULL, take, &names));
+  EXPECT_TRUE(names.empty());
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_module_paths_each(catalog_, NULL, NULL, NULL));
+}
+
 /* ---- stored definitions ------------------------------------------------- */
 
 const char kViewDef[] = "core.viewdef";
@@ -1326,6 +1478,178 @@ TEST_F(StoredViews, AViewThatIsAlreadyBrokenBlocksNothing) {
       gdefcore_changeset_define(cs, "site.tag", 8, GDEFCORE_TYPE_CONTENT, f,
           2));
   EXPECT_EQ("", Apply(cs, "site.tag"));
+}
+
+/* The id of the permission whose action is @p action. */
+static std::string PermissionId(GDEFCORE_Catalog * catalog,
+    const std::string & action) {
+  char ** ids = NULL;
+  size_t count = 0;
+  std::string out;
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_entity_ids(catalog, "core.permission", 15, &ids, &count));
+  for (size_t i = 0; i < count; i++) {
+    char ** texts = NULL;
+    size_t * lens = NULL;
+    size_t n = 0;
+    if (gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_CURRENT, ids[i],
+            strlen(ids[i]), "en", 2, "action", 6, &texts, &lens,
+            &n) == GDEFCORE_OK &&
+        n == 1 && action == std::string(texts[0], lens[0])) {
+      out = ids[i];
+    }
+    gdefcore_values_free(catalog, texts, lens, n);
+  }
+  gdefcore_ids_free(catalog, ids, count);
+  return out;
+}
+
+const char kBoth[] = "core.permission\ncore.viewdef";
+
+TEST_F(StoredViews, APermissionAndTheFiltersBindingsAreKept) {
+  ModDef * m = NewMod("blog");
+  m->Filter("min", kPost,
+      "(and (= (path \"score\") $a) (= (path \"title\") $b))",
+      {{"a", GDEFSTOR_FIELD_INTEGER}, {"b", GDEFSTOR_FIELD_TEXT}});
+  On(m);
+  Declare(Perm("Run reports", "report", GDEFCORE_ACCESS_ANY));
+  Role("reporters");
+  Grant("reporters", "Run reports");
+  V v = Named_("bound");
+  v.args.push_back({"n", GDEFCORE_VIEW_SOURCE_URL, ""});
+  v.Named("blog.min", {{"a", "n", ""}, {"b", "", "hello"}});
+  v.permission = "report";
+  ASSERT_EQ("", Store(v));
+  EXPECT_EQ(Explain(v), ExplainStored("bound"));
+  GDEFCORE_ViewDef * got = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_viewdef_get(catalog_, "bound", 5, &got));
+  const GDEFCORE_ViewDef_Filter & f = got->filters[got->filter_count - 1];
+  ASSERT_EQ(2u, f.binding_count);
+  EXPECT_EQ("n", std::string(f.bindings[0].arg, f.bindings[0].arg_len));
+  EXPECT_EQ("hello",
+      std::string(f.bindings[1].constant, f.bindings[1].constant_len));
+  EXPECT_EQ(1,
+      gdefcore_viewdef_may_run(catalog_, Req(Principal("reporters")), got));
+  EXPECT_EQ(0, gdefcore_viewdef_may_run(catalog_, Req(Principal()), got));
+  gdefcore_viewdef_def_free(got);
+}
+
+TEST_F(StoredViews, PublishingADraftThatNoLongerResolvesIsRefused) {
+  Declare(Perm("Run reports", "report", GDEFCORE_ACCESS_ANY));
+  ASSERT_EQ("", Store(Named_("a")));
+  ASSERT_EQ("", Rewrite("a", "permission", "report", true));
+  const std::string perm = PermissionId(catalog_, "report");
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_clear(cs, perm.data(), perm.size()));
+  ASSERT_EQ("", Apply(cs, "core.permission"));
+  const std::string id = IdOf("a");
+  cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_publish(cs, id.data(), id.size()));
+  EXPECT_NE(std::string::npos,
+      Apply(cs).find("No declared permission has the action `report`"));
+}
+
+TEST_F(StoredViews, TwoWrittenViewsOfOneNameAreRefused) {
+  ASSERT_EQ("", Store(Named_("a")));
+  ASSERT_EQ("", Store(Named_("b")));
+  GDEFCORE_Changeset * cs = Changeset();
+  for (const char * from : {"a", "b"}) {
+    const std::string id = IdOf(from);
+    GDEFCORE_Tree * tree = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_tree(catalog_, NULL, GDEFCORE_VIEW_CURRENT, id.data(),
+            id.size(), "en", 2, &tree));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_set(tree, 0, "name", 4, "c", 1));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_tree_save(cs, id.data(), id.size(), "en", 2, tree));
+    gdefcore_tree_free(tree);
+  }
+  EXPECT_NE(std::string::npos,
+      Apply(cs).find("already a view of that name"));
+}
+
+TEST_F(StoredViews, DeletingAViewAndStagingItsNameMakesANewOne) {
+  ASSERT_EQ("", Store(Named_("a")));
+  const std::string old = IdOf("a");
+  const V same = Named_("a");
+  Built again(same);
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_clear(cs, old.data(), old.size()));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &again.def))
+      << Refusal(cs);
+  ASSERT_EQ("", Apply(cs));
+  EXPECT_EQ(std::vector<std::string>{"a"}, Names());
+  EXPECT_NE(old, IdOf("a"));
+  EXPECT_EQ(Explain(Named_("a")), ExplainStored("a"));
+}
+
+TEST_F(StoredViews, AViewThatNoLongerResolvesCanBeUnpublished) {
+  On(Blog());
+  ASSERT_EQ("", Store(Named_("a", Coauthored())));
+  ASSERT_EQ(GDEFCORE_OK, Disable("blog"));
+  const std::string id = IdOf("a");
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_unpublish(cs, id.data(), id.size()));
+  EXPECT_EQ("", Apply(cs));
+}
+
+TEST_F(StoredViews, APermissionWrittenWithAViewCountsAndOneTakenAwayDoesNot) {
+  Declare(Perm("Run reports", "report", GDEFCORE_ACCESS_ANY));
+  const std::string perm = PermissionId(catalog_, "report");
+  V v = Named_("a");
+  v.permission = "report";
+  Built built(v);
+  /* Deleted in the changeset that writes the view. */
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_clear(cs, perm.data(), perm.size()));
+  EXPECT_NE(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &built.def));
+  EXPECT_NE(std::string::npos, Refusal(cs).find("No declared permission"));
+  gdefcore_changeset_destroy(cs);
+  /* Renamed in it: the old action is gone, the new one is there. */
+  V w = Named_("b");
+  w.permission = "audit";
+  Built renamed(w);
+  cs = Changeset();
+  GDEFCORE_Tree * tree = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_tree(catalog_, NULL, GDEFCORE_VIEW_CURRENT, perm.data(),
+          perm.size(), "en", 2, &tree));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_tree_set(tree, 0, "action", 6, "audit", 5));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_tree_save(cs, perm.data(), perm.size(), "en", 2, tree));
+  gdefcore_tree_free(tree);
+  EXPECT_NE(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &built.def));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &renamed.def))
+      << Refusal(cs);
+  EXPECT_EQ("", Apply(cs, kBoth));
+}
+
+TEST_F(StoredViews, AModuleChangesetThatBreaksAViewStillApplies) {
+  On(Blog());
+  V v;
+  v.name = "reviews";
+  v.base = "site.review";
+  v.fields = {"note"};
+  v.filters.clear();
+  ASSERT_EQ("", Store(v));
+  static const char * const account[] = {"core.account"};
+  static const size_t account_len[] = {12};
+  const GDEFCORE_Field f[] = {Ref("by", account, account_len, 1),
+      Ref("about", account, account_len, 1)};
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_module_disable(host_, cs, "blog", 4));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_define(cs, "site.review", 11, GDEFCORE_TYPE_CONTENT,
+          f, 2));
+  EXPECT_EQ("", Apply(cs, "blog\nsite.review"));
+  EXPECT_NE(std::string::npos, ExplainStored("reviews").find("note"));
 }
 
 }  // namespace

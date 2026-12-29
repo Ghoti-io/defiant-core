@@ -340,7 +340,8 @@ constant.
 Paths may also be given by a **provider**: the service named by
 `path_provider`, whose table is a `GDEFCORE_Module_Path_Provider` of version
 `GDEFCORE_MODULE_PATH_PROVIDER_VERSION`. `get` answers one name; `each` lists
-them. What a provider answers is checked like a declaration every time a
+them, and `gdefcore_module_paths_each()` asks every enabled module's for
+whoever offers paths to choose from. What a provider answers is checked like a declaration every time a
 definition is resolved.
 
 Enabling a module refuses a path or filter that does not hold against the site

@@ -2541,6 +2541,26 @@ static int action_is(const GDEFCORE_Field_Values * f, const char * action,
          memcmp(f->texts[0], action, len) == 0;
 }
 
+static int touched_by(const GDEFCORE_Changeset * changeset,
+    const char * id) {
+  size_t i;
+  for (i = 0; changeset != NULL &&
+              i < gdefcore_changeset_touched_count(changeset);
+       i++) {
+    const char * at = NULL;
+    const char * type = NULL;
+    size_t at_len = 0;
+    size_t type_len = 0;
+    int op = 0;
+    if (gdefcore_changeset_touched_at(changeset, i, &at, &at_len, &type,
+            &type_len, &op) == GDEFCORE_OK &&
+        at_len == strlen(id) && memcmp(at, id, at_len) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 GDEFCORE_Result gdefcore_access_action_declared(GDEFCORE_Catalog * catalog,
     const GDEFCORE_Changeset * changeset, const char * action, size_t len,
     int * out_declared) {
@@ -2549,6 +2569,7 @@ GDEFCORE_Result gdefcore_access_action_declared(GDEFCORE_Catalog * catalog,
   size_t i;
   GDEFCORE_Result rc;
   *out_declared = 0;
+  /* What the changeset writes is read as it will be, and only so. */
   for (i = 0; !*out_declared && changeset != NULL &&
               i < gdefcore_changeset_touched_count(changeset);
        i++) {
@@ -2561,7 +2582,8 @@ GDEFCORE_Result gdefcore_access_action_declared(GDEFCORE_Catalog * catalog,
     if (gdefcore_changeset_touched_at(changeset, i, &id, &id_len, &type,
             &type_len, &op) != GDEFCORE_OK ||
         type == NULL || type_len != strlen(kPermissionType) ||
-        memcmp(type, kPermissionType, type_len) != 0) {
+        memcmp(type, kPermissionType, type_len) != 0 ||
+        op == GDEFCORE_TOUCH_CLEAR) {
       continue;
     }
     perm_fields_init(f);
@@ -2584,7 +2606,8 @@ GDEFCORE_Result gdefcore_access_action_declared(GDEFCORE_Catalog * catalog,
   for (i = 0; !*out_declared && i < count; i++) {
     GDEFCORE_Field_Values f[kPermFields];
     perm_fields_init(f);
-    if (read_many(catalog, ids[i], f, kPermFields) != GDEFCORE_OK) {
+    if (touched_by(changeset, ids[i]) ||
+        read_many(catalog, ids[i], f, kPermFields) != GDEFCORE_OK) {
       continue;
     }
     *out_declared = action_is(&f[kPermAction], action, len);

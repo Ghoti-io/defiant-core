@@ -419,6 +419,26 @@ class Menus : public GrantsFixture {
 
 /* ---- what a menu is --------------------------------------------------------- */
 
+TEST_F(Menus, TheKitDeclaresTheViewDefinitionType) {
+  uint8_t * bytes = NULL;
+  size_t n = 0;
+  int kind = 0;
+  GDEFCORE_Catalog * fresh = NULL;
+  GDEFSTOR_Store * store = NULL;
+  ASSERT_EQ(GDEFSMEMORY_OK, gdefsmemory_store_create(NULL, NULL, &store));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(store,
+      (const uint8_t *)"fresh", 5, NULL, NULL, &fresh));
+  ASSERT_NE(GDEFCORE_OK,
+      gdefcore_type_kind(fresh, "core.viewdef", 12, &kind));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_render_kit(fresh, &bytes, &n));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_render_install(fresh, bytes, n));
+  gdefcore_text_free(fresh, (char *)bytes);
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_type_kind(fresh, "core.viewdef", 12, &kind));
+  gdefcore_catalog_destroy(fresh);
+  gdefstor_store_destroy(store);
+}
+
 TEST_F(Menus, AMenuIsATreeOfTheEntriesDeclaredAndTheSitesOwn) {
   InstallWiki();
   EnableWiki();

@@ -139,11 +139,12 @@ int cond_numeric_type(int type);
 int cond_texty_type(int type);
 /* Two fields' types can be compared with `=` (and, numeric, ordered). */
 int cond_types_meet(int ta, int sa, int tb, int sb);
-/* Whether the needle stands in the hay as @p op (kContains or kStartsWith)
- * asks, both folded by gdefstor_text_fold(). 1, 0, or -1 when a text cannot
- * be folded. */
-int cond_text_holds(int op, const char * hay, size_t hay_len,
-    const char * needle, size_t needle_len);
+/* Whether the needle, @p folded already by gdefstor_text_fold(), stands in
+ * the hay as @p op (kContains or kStartsWith) asks. 1, 0, or -1 when the hay
+ * cannot be folded. */
+int cond_text_holds(const GDEFSTOR_Allocator * alloc, int op,
+    const char * hay, size_t hay_len, const uint8_t * folded,
+    size_t folded_len);
 /* `now` (seconds) as a value of a field of @p type: 0 when it is none. */
 int cond_now_as(int type, int scale, int64_t now, GDEFSTOR_Value * out);
 

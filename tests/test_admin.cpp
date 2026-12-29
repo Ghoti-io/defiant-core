@@ -127,6 +127,15 @@ TEST_F(AdminArea, TheMatrixIsForWhoHoldsTheGrantWhateverTheirRole) {
   EXPECT_EQ(GDEFCORE_OK, MatrixRc(auditor, auditor));
 }
 
+TEST_F(AdminArea, TheViewDefinitionTypeIsDeclaredByTheSeed) {
+  int kind = 0;
+  ASSERT_NE(GDEFCORE_OK,
+      gdefcore_type_kind(catalog_, "core.viewdef", 12, &kind));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_admin_seed(catalog_));
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_type_kind(catalog_, "core.viewdef", 12, &kind));
+}
+
 TEST_F(AdminArea, ARevokedGrantOfTheAdminRoleTakesEffect) {
   std::string admin = Admin();
   ASSERT_EQ(GDEFCORE_OK, gdefcore_admin_seed(catalog_));

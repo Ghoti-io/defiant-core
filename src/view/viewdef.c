@@ -714,6 +714,27 @@ static GDEFCORE_Result staged_id(GDEFCORE_Catalog * catalog,
   return rc;
 }
 
+/* Whether the changeset deletes the entity @p id. */
+static int cleared_in(const GDEFCORE_Changeset * changeset,
+    const char * id) {
+  size_t touched = gdefcore_changeset_touched_count(changeset);
+  size_t i;
+  for (i = 0; i < touched; i++) {
+    const char * at = NULL;
+    const char * type = NULL;
+    size_t at_len = 0;
+    size_t type_len = 0;
+    int op = 0;
+    if (gdefcore_changeset_touched_at(changeset, i, &at, &at_len, &type,
+            &type_len, &op) == GDEFCORE_OK &&
+        op == GDEFCORE_TOUCH_CLEAR &&
+        gdefcore_ent_span_eq(at, at_len, id, strlen(id))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 GDEFCORE_Result gdefcore_viewdef_stage(GDEFCORE_Changeset * changeset,
     const GDEFCORE_ViewDef * def) {
   static const char kNotAllowed[] = "That edit is not allowed.";
@@ -756,7 +777,9 @@ GDEFCORE_Result gdefcore_viewdef_stage(GDEFCORE_Changeset * changeset,
   }
   if (rc == GDEFCORE_OK && !found) {
     rc = find(catalog, def->name, def->name_len, id);
-    if (rc == GDEFCORE_ERR_INVALID) {
+    /* A view this changeset deletes is gone: the name is a new one's. */
+    if (rc == GDEFCORE_ERR_INVALID ||
+        (rc == GDEFCORE_OK && cleared_in(changeset, id))) {
       rc = gdefcore_entity_create(catalog, kType, sizeof kType - 1, id, NULL);
     }
   }
@@ -899,6 +922,8 @@ GDEFCORE_Result gdefcore_viewdef_vet(GDEFCORE_Changeset * changeset) {
             &type_len, &op) != GDEFCORE_OK ||
         type == NULL ||
         !gdefcore_ent_span_eq(type, type_len, kType, sizeof kType - 1) ||
+        /* Taking a view down writes none, broken or not. */
+        op == GDEFCORE_TOUCH_UNPUBLISH ||
         gdefcore_id_canonical(id, id_len, w->id) != GDEFCORE_OK) {
       continue;
     }

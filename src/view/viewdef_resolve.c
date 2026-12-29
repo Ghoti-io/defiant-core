@@ -323,6 +323,23 @@ static void refuse(R * r, const char * format, ...) {
   }
 }
 
+/* `what: ` before the reason already written, within the caller's room. */
+static void prefix_why(R * r, const char * what) {
+  size_t room = r->why_cap - 1;
+  size_t at = strlen(what);
+  size_t said = strlen(r->why);
+  if (at + 2 > room) {
+    return;
+  }
+  if (said > room - at - 2) {
+    said = room - at - 2;
+  }
+  memmove(r->why + at + 2, r->why, said);
+  memcpy(r->why, what, at);
+  memcpy(r->why + at, ": ", 2);
+  r->why[at + 2 + said] = '\0';
+}
+
 static void fail(R * r, GDEFCORE_Result rc) {
   if (r->rc == GDEFCORE_OK && rc != GDEFCORE_OK) {
     r->rc = rc;
@@ -334,6 +351,7 @@ static void fail(R * r, GDEFCORE_Result rc) {
 /* Types no definition reaches. */
 static int closed_type(const char * name) {
   return strcmp(name, "core.changeset") == 0 ||
+         strcmp(name, "core.account_epoch") == 0 ||
          strcmp(name, "core.entity_type") == 0 ||
          strcmp(name, "core.relation_row") == 0 ||
          strcmp(name, "core.relation") == 0;
@@ -421,14 +439,25 @@ static const VType * type_of(R * r, const char * name) {
   if (r->rc != GDEFCORE_OK) {
     return NULL;
   }
-  if (!t->exists && r->own_module != NULL) {
+  r->type_count += 1;
+  return t;
+}
+
+/* A refusal about to be made rests on @p types: when one is of the checked
+ * module's namespace and is not defined yet, that refusal is left for later. */
+static void defer_for(R * r, const char * const * types, size_t count) {
+  size_t i;
+  if (r->own_module == NULL || r->rc != GDEFCORE_OK) {
+    return;
+  }
+  for (i = 0; i < count; i++) {
     size_t n = strlen(r->own_module);
-    if (len > n && name[n] == '.' && memcmp(name, r->own_module, n) == 0) {
+    const VType * t = type_of(r, types[i]);
+    if (t != NULL && !t->exists && strlen(types[i]) > n &&
+        types[i][n] == '.' && memcmp(types[i], r->own_module, n) == 0) {
       r->deferred = 1;
     }
   }
-  r->type_count += 1;
-  return t;
 }
 
 static const VField * field_at(const VType * t, const char * path) {
@@ -580,7 +609,7 @@ static int node_is_list(const VdNode * n) {
 
 /* Enter the items of the list field @p f at @p path of @p c. */
 static void enter_items(R * r, Ctx * c, const char * path, const VField * f,
-    int hidden, size_t * last_list) {
+    size_t * last_list) {
   VdNode want;
   size_t i;
   memset(&want, 0, sizeof want);
@@ -590,12 +619,12 @@ static void enter_items(R * r, Ctx * c, const char * path, const VField * f,
   want.list = 1;
   want.per_language = f->per_language;
   want.group = f->type == GDEFSTOR_FIELD_GROUP;
+  want.governed = c->governed;
   node_types(&want, c);
   if (!want.group) {
     want.value_type = f->type;
     want.value_scale = f->scale;
     want.value_personal = f->personal;
-    want.value_governed = hidden;
     want.value_translatable = f->translatable;
     for (i = 0; i < f->target_count; i++) {
       want.targets[i] = f->targets[i];
@@ -627,6 +656,7 @@ static void follow(R * r, Ctx * c, const char * path) {
   want.kind = kNodeRef;
   want.parent = c->node;
   want.field = c->field;
+  want.governed = c->governed;
   for (i = 0; i < c->value.target_count; i++) {
     want.types[i] = c->value.targets[i];
     c->types[i] = c->value.targets[i];
@@ -648,13 +678,14 @@ static void walk_field(R * r, Ctx * c, const VdStep * step, const char * path,
     return;
   }
   if (!field_in(r, c, at, path, &f, &hidden)) {
+    defer_for(r, c->types, c->type_count);
     refuse(r, "Path `%s`: there is no field `%.*s`.", path, (int)step->len,
         step->text);
     return;
   }
   c->governed |= hidden;
   if (f.many || f.per_language) {
-    enter_items(r, c, at, &f, hidden, last_list);
+    enter_items(r, c, at, &f, last_list);
   }
   if (f.type == GDEFSTOR_FIELD_GROUP) {
     c->prefix = at;
@@ -698,6 +729,7 @@ static void walk_reverse(R * r, Ctx * c, const VdStep * step,
     return;
   }
   if (closed_type(type) || !t->exists) {
+    defer_for(r, &type, 1);
     refuse(r, "Path `%s`: there is no type `%s`.", path, type);
     return;
   }
@@ -734,6 +766,7 @@ static void walk_reverse(R * r, Ctx * c, const VdStep * step,
   memset(&want, 0, sizeof want);
   want.kind = kNodeReverse;
   want.parent = c->node;
+  want.governed = c->governed;
   want.field = found->path;
   want.type = type;
   want.list = 1;
@@ -975,6 +1008,7 @@ static void hop_relation(R * r, Ctx * c, const GDEFCORE_Module_Hop * hop,
   if (r->rc == GDEFCORE_OK) {
     want.kind = kNodeRelation;
     want.parent = c->node;
+    want.governed = c->governed;
     want.field = vd_dup(r, hop->relation, hop->relation_len);
     want.near = hop->near;
     want.far = hop->far;
@@ -1116,6 +1150,10 @@ static int walk(R * r, Ctx * c, const char * path, size_t len, char * full,
   full[0] = '\0';
   *last_list = SIZE_MAX;
   memset(leaf, 0, sizeof *leaf);
+  if (path == NULL && len > 0) {
+    refuse(r, "A path is not there.");
+    return 0;
+  }
   text = vd_dup(r, path, len);
   if (r->rc != GDEFCORE_OK) {
     return 0;
@@ -1145,6 +1183,7 @@ static int walk(R * r, Ctx * c, const char * path, size_t len, char * full,
         memset(&want, 0, sizeof want);
         want.kind = kNodeCreator;
         want.parent = c->node;
+        want.governed = c->governed;
         want.types[0] = kAccount;
         want.type_count = 1;
         c->node = node_for(r, &want);
@@ -1238,6 +1277,7 @@ static void at_node(const R * r, size_t node, Ctx * c) {
     c->types[i] = n->types[i];
   }
   c->type_count = n->type_count;
+  c->governed = n->governed;
   if (n->kind != kNodeItems) {
     return;
   }
@@ -1254,7 +1294,6 @@ static void at_node(const R * r, size_t node, Ctx * c) {
     c->value.targets[i] = n->targets[i];
   }
   c->value.target_count = n->target_count;
-  c->governed = n->value_governed;
 }
 
 /* Records moved between to reach @p node, and the lists on the way. */
@@ -1461,6 +1500,40 @@ static int keep_parsed(R * r, GDEFCORE_Condition * parsed) {
   return 1;
 }
 
+/* A module's check stops at a condition's first refusal, and one that rests
+ * on a type not defined yet is left for later: so each of its paths is walked
+ * on its own first, that no other fault hides behind such a one. */
+static void check_each_path(R * r, const VdCond * cond,
+    const GDEFCORE_Condition * parsed) {
+  const char * text = NULL;
+  size_t len = 0;
+  size_t i;
+  int is_arg = 0;
+  for (i = 0; r->rc == GDEFCORE_OK &&
+              gdefcore_condition_view_word(parsed, i, &is_arg, &text, &len);
+       i++) {
+    char full[GDEFCORE_VIEWDEF_MAX_PATH + 1];
+    VdLeaf leaf;
+    Ctx start;
+    int deferred = r->deferred;
+    /* A hop's condition names no path, which is refused as it is read. */
+    if (is_arg || (r->hop_cond && memchr(text, '{', len) != NULL)) {
+      continue;
+    }
+    if (cond->scope == 0) {
+      at_base(r, &start);
+    } else {
+      at_node(r, cond->scope, &start);
+    }
+    r->deferred = 0;
+    (void)value_path(r, &start, text, len, full, &leaf);
+    if (r->rc == GDEFCORE_ERR_INVALID && r->deferred) {
+      r->rc = GDEFCORE_OK;
+    }
+    r->deferred = deferred;
+  }
+}
+
 /* Check a condition whose paths start at @p scope, a record of @p type (the
  * scope's). @p what names it in a refusal. NULL on a failure. */
 static VdCond * condition(R * r, size_t scope, const char * type,
@@ -1492,14 +1565,23 @@ static VdCond * condition(R * r, size_t scope, const char * type,
     return NULL;
   }
   r->cond = cond;
+  if (r->own_module != NULL) {
+    check_each_path(r, cond, parsed);
+    if (r->rc != GDEFCORE_OK) {
+      r->cond = outer;
+      if (r->rc == GDEFCORE_ERR_INVALID && r->why != NULL && r->why_cap > 0) {
+        prefix_why(r, what);
+      }
+      gdefcore_condition_free(parsed);
+      return NULL;
+    }
+  }
   rc = gdefcore_condition_validate_view(r->catalog, parsed, type, strlen(type),
       r->source != NULL ? r->source->changeset : NULL, &lookup, &error);
   r->cond = outer;
   /* A path's own refusal is already said; say which condition read it. */
   if (r->rc == GDEFCORE_ERR_INVALID && r->why != NULL && r->why_cap > 0) {
-    char said[kWhy];
-    (void)snprintf(said, sizeof said, "%s", r->why);
-    (void)snprintf(r->why, r->why_cap, "%s: %s", what, said);
+    prefix_why(r, what);
   } else if (rc == GDEFCORE_ERR_INVALID) {
     refuse(r, "%s: %s.", what, error.message);
   }
@@ -1661,6 +1743,29 @@ static int reads_principal(const R * r, uint32_t args) {
   return 0;
 }
 
+/* Whether @p cond restricts by the principal: by the word, by an argument
+ * that is the principal, or through a path whose own condition does. */
+static int cond_principal(const R * r, const VdCond * cond) {
+  size_t i;
+  size_t node;
+  if (cond == NULL) {
+    return 0;
+  }
+  if (gdefcore_condition_view_principal(cond->parsed) ||
+      reads_principal(r, cond->args)) {
+    return 1;
+  }
+  for (i = 0; i < cond->use_count; i++) {
+    for (node = cond->uses[i].leaf.node; node != cond->scope && node != 0;
+        node = r->out->nodes[node].parent) {
+      if (cond_principal(r, r->out->nodes[node].cond)) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
 static int same_leaf(const VdLeaf * a, const VdLeaf * b) {
   return a->node == b->node && a->fact == b->fact &&
          same_text(a->field, b->field);
@@ -1807,7 +1912,7 @@ static uint32_t resolve_lists(R * r, const GDEFCORE_ViewDef * def) {
           what);
       if (out->trim != NULL) {
         used |= out->trim->args;
-        if (out->optional && reads_principal(r, out->trim->args)) {
+        if (out->optional && cond_principal(r, out->trim)) {
           refuse(r, "%s: a condition that reads the principal is required.",
               what);
         }
@@ -1932,7 +2037,7 @@ static void named_filter(R * r, const GDEFCORE_ViewDef_Filter * f,
     const GDEFCORE_Module_Filter_Param * q = NULL;
     VdBinding * to;
     for (k = 0; k < found->nparams; k++) {
-      if (gdefcore_ent_span_eq(found->params[k].name,
+      if (b->param != NULL && gdefcore_ent_span_eq(found->params[k].name,
               found->params[k].name_len, b->param, b->param_len)) {
         q = &found->params[k];
         break;
@@ -2029,7 +2134,8 @@ static uint32_t resolve_filters(R * r, const GDEFCORE_ViewDef * def) {
     if (r->rc != GDEFCORE_OK) {
       return 0;
     }
-    if (out->optional && reads_principal(r, out->args)) {
+    if (out->optional &&
+        (reads_principal(r, out->args) || cond_principal(r, out->cond))) {
       refuse(r, "%s: one that reads the principal is required.", what);
       return 0;
     }
@@ -2072,6 +2178,7 @@ static void resolve_base(R * r, const GDEFCORE_ViewDef * def) {
     return;
   }
   if (closed_type(o->base) || !t->exists) {
+    defer_for(r, &o->base, 1);
     refuse(r, "There is no type `%s`.", o->base);
     return;
   }

@@ -63,10 +63,14 @@
  *
  * **No value.** An argument with no value and no default (an empty text
  * included) has no value: a required filter that uses it gives no rows, an
- * optional one is not applied; a required list condition shows no items.
+ * optional one is not applied; a required list condition shows no items. A
+ * filter or list condition that restricts by the principal (the word
+ * `principal`, an argument that is the principal, or a path whose own
+ * condition has one) cannot be optional.
  *
- * **Closed to every definition:** the types `core.changeset`,
- * `core.entity_type`, `core.relation_row` and `core.relation`, and the fields
+ * **Closed to every definition:** the types `core.account_epoch`,
+ * `core.changeset`, `core.entity_type`, `core.relation_row` and
+ * `core.relation`, and the fields
  * `password` and `epoch_id` of `core.account` and `value` of `core.setting`.
  * A personal field may be shown, and compared with `=`, `!=` and `in` against
  * constants and arguments only. A field an access callback governs is shown

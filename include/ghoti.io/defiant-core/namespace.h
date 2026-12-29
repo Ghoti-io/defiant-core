@@ -1026,6 +1026,8 @@
   GHOTIIO_DEFCORE(gdefcore_condition_validate_view)
 #define gdefcore_condition_canonical_mapped \
   GHOTIIO_DEFCORE(gdefcore_condition_canonical_mapped)
+#define gdefcore_condition_view_principal \
+  GHOTIIO_DEFCORE(gdefcore_condition_view_principal)
 #define gdefcore_condition_view_word \
   GHOTIIO_DEFCORE(gdefcore_condition_view_word)
 #define gdefcore_access_action_declared \
@@ -1034,6 +1036,8 @@
 #define gdefcore_decl_paths GHOTIIO_DEFCORE(gdefcore_decl_paths)
 #define gdefcore_decl_filters GHOTIIO_DEFCORE(gdefcore_decl_filters)
 #define gdefcore_module_paths GHOTIIO_DEFCORE(gdefcore_module_paths)
+#define gdefcore_module_paths_each \
+  GHOTIIO_DEFCORE(gdefcore_module_paths_each)
 #define gdefcore_module_filters GHOTIIO_DEFCORE(gdefcore_module_filters)
 #define gdefcore_module_path_provider \
   GHOTIIO_DEFCORE(gdefcore_module_path_provider)

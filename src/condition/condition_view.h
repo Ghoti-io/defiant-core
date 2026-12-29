@@ -99,6 +99,9 @@ GDEFCORE_Result gdefcore_condition_canonical_mapped(
 int gdefcore_condition_view_word(const GDEFCORE_Condition * condition,
     size_t index, int * out_is_arg, const char ** out_text, size_t * out_len);
 
+/* Whether @p condition writes `principal`. */
+int gdefcore_condition_view_principal(const GDEFCORE_Condition * condition);
+
 #ifdef __cplusplus
 }
 #endif

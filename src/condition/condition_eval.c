@@ -453,15 +453,26 @@ static int eval_cmp(Ctx * ctx, const CNode * node) {
   if (cond_op_searches(node->op)) {
     size_t i;
     size_t j;
-    for (i = 0; i < a.n && !r; i++) {
-      for (j = 0; j < b.n && !r; j++) {
-        r = cond_text_holds(node->op, a.v[i].p, a.v[i].n, b.v[j].p, b.v[j].n);
-        if (r < 0) {
-          vals_free(ctx, &a);
-          vals_free(ctx, &b);
-          return ctx_fail(ctx);
-        }
+    const GDEFSTOR_Allocator * alloc =
+        ctx->catalog != NULL ? ctx->catalog->alloc : NULL;
+    /* Each needle is folded once, for every text it is looked for in. */
+    for (j = 0; j < b.n && r == 0; j++) {
+      uint8_t * needle = NULL;
+      size_t needle_len = 0;
+      if (gdefstor_text_fold(alloc, (const uint8_t *)b.v[j].p, b.v[j].n,
+              &needle, &needle_len) != GDEFSTOR_OK) {
+        r = -1;
       }
+      for (i = 0; i < a.n && r == 0; i++) {
+        r = cond_text_holds(alloc, node->op, a.v[i].p, a.v[i].n, needle,
+            needle_len);
+      }
+      gcu_allocator_free(alloc, needle);
+    }
+    if (r < 0) {
+      vals_free(ctx, &a);
+      vals_free(ctx, &b);
+      return ctx_fail(ctx);
     }
   } else if (typed(&a) != 0 || typed(&b) != 0) {
     const CondField * f = typed(&a) != 0 ? &a.f : &b.f;

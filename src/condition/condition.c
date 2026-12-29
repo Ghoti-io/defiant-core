@@ -1965,6 +1965,16 @@ GDEFCORE_Result gdefcore_condition_canonical_mapped(
   return canonical_of(condition, map, ctx, out_text, out_len);
 }
 
+int gdefcore_condition_view_principal(const GDEFCORE_Condition * condition) {
+  size_t i;
+  for (i = 0; condition != NULL && i < condition->nnodes; i++) {
+    if (condition->nodes[i].kind == kPrincipal) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 int gdefcore_condition_view_word(const GDEFCORE_Condition * condition,
     size_t index, int * out_is_arg, const char ** out_text, size_t * out_len) {
   size_t i;

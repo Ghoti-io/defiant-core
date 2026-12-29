@@ -151,5 +151,6 @@ draft, by an undo or by an import:
   view and the path. A view that does not resolve already blocks nothing, and
   a changeset that enables, disables or updates a module is not refused for a
   stored view. A type defined by `gdefcore_type_define()`, outside a
-  changeset, checks no view.
+  changeset, checks no view. Unpublishing a view checks nothing, so one that
+  no longer resolves can be taken down.
 

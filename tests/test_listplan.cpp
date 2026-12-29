@@ -448,7 +448,9 @@ std::string Titles(Site & site, const std::vector<std::string> & ids) {
 /* ---- a random world ------------------------------------------------------ */
 
 static const char * kTexts[] = {"", "a", "b", "g", "h", "7", "07", "abc", "-3", "10",
-    "9", "100", "published", "draft", "t.blog", "x'y", "%", "_", "5000", "4999", "6000"};
+    "9", "100", "published", "draft", "t.blog", "x'y", "%", "_", "5000", "4999", "6000",
+    "Stra\xC3\x9F" "e", "STRASSE", "\xCE\x9F\xCE\x94\xCE\x9F\xCE\xA3",
+    "\xCF\x83", "cafe\xCC\x81", "CAF\xC3\x89"};
 static const size_t kNTexts = sizeof kTexts / sizeof kTexts[0];
 
 struct World {
@@ -585,7 +587,11 @@ struct CondGen {
         c = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
       }
     }
-    return Quote(text.substr(0, rng.below(4) == 0 ? 1 : text.size()));
+    size_t first = 1; /* the bytes of the first code point */
+    while (first < text.size() && (text[first] & 0xC0) == 0x80) {
+      first++;
+    }
+    return Quote(text.substr(0, rng.below(4) == 0 ? first : text.size()));
   }
 
   std::string Operand() {
