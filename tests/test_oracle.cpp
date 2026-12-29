@@ -464,6 +464,24 @@ TEST(Oracle, ModuleGrant) {
     hidden.Close();
     absent.Close();
   }
+  {
+    /* And with a condition that searches the title, in another case. */
+    World hidden;
+    World absent;
+    BuildS(&hidden, true);
+    BuildS(&absent, false);
+    EnableGranting(&hidden, "(contains field.title \"HIDDEN NOTE ONE\")");
+    EnableGranting(&absent, "(contains field.title \"HIDDEN NOTE ONE\")");
+    Ask ask = AskEverything(false, {"note1", "note2", "missing"});
+    Obs a = Observe(hidden, hidden.principal["none"], ask);
+    Obs b = Observe(absent, absent.principal["none"], ask);
+    std::vector<std::string> diffs = Differences(a, b);
+    EXPECT_TRUE(HasKey(diffs, "t:note1:read.title")) << Join(diffs);
+    EXPECT_TRUE(HasKey(diffs, "g:list.notes")) << Join(diffs);
+    EXPECT_FALSE(HasKey(diffs, "t:note2:read.title")) << Join(diffs);
+    hidden.Close();
+    absent.Close();
+  }
 }
 
 TEST(Oracle, MatrixIsForAdministrators) {

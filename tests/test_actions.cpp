@@ -252,6 +252,24 @@ TEST_F(Actions, EveryActionCanBeDeclaredAndGranted) {
   }
 }
 
+TEST(ActionRating, AnEmptyNeedleNarrowsNothing) {
+  /* It holds for every text, so the grant is as broad as the type. */
+  const char * all = "(contains field.group \"\")";
+  const char * some = "(contains field.group \"a\")";
+  const char * starts = "(starts-with field.group \"\")";
+  EXPECT_EQ(GDEFCORE_ACCESS_RISK_HIGH,
+      gdefcore_access_grant_risk("read", 4, 0, all, strlen(all), 0));
+  EXPECT_EQ(GDEFCORE_ACCESS_RISK_HIGH,
+      gdefcore_access_grant_risk("read", 4, 0, starts, strlen(starts), 0));
+  EXPECT_EQ(GDEFCORE_ACCESS_RISK_LOW,
+      gdefcore_access_grant_risk("read", 4, 0, some, strlen(some), 0));
+  /* Something else that narrows still does. */
+  const char * both =
+      "(and (contains field.group \"\") (= creator principal))";
+  EXPECT_EQ(GDEFCORE_ACCESS_RISK_LOW,
+      gdefcore_access_grant_risk("read", 4, 0, both, strlen(both), 0));
+}
+
 TEST(ActionRating, RevisionsActionsAreAtLeastAnEdit) {
   /* A condition that reads the entity and not the principal rates a read low
    * and an edit medium. `revisions.read` shows drafts that nobody published,

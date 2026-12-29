@@ -30,11 +30,14 @@
  *     (and (= type "site.blog") (in field.group ("a" "b")))
  *
  * Operands: `type`, `state`, `creator`, `revision.creator`, `principal`,
- * `now`, `field.<name>`, text constants and integer constants. `creator` is
+ * `now`, `created`, `field.<name>`, text constants and integer constants. `creator` is
  * who created the entity (immutable, and what `own` means);
  * `revision.creator` is who wrote its newest revision; the word `actor` is
  * refused with a message naming the two. Operators: `=`, `!=`, `<`,
- * `<=`, `>`, `>=`, `in`, `and`, `or`, `not`, and the words `true` and `false`.
+ * `<=`, `>`, `>=`, `contains`, `starts-with`, `in`, `and`, `or`, `not`, and the
+ * words `true` and `false`. `contains` and `starts-with` take text fields and
+ * text constants and ignore case (gdefstor_text_fold()); `created` is when the
+ * entity was made, a date-time.
  *
  * Fields are typed (entity.h). A text or reference field compares by bytes,
  * as every operand did before fields had types. A field of any other type
@@ -91,8 +94,8 @@ extern "C" {
 /** The condition reads the request principal (`principal`, `creator` or
  * `revision.creator`). */
 #define GDEFCORE_CONDITION_USES_PRINCIPAL 1
-/** The condition reads the entity (`state`, `creator`, `revision.creator` or
- * a field). */
+/** The condition reads the entity (`state`, `creator`, `revision.creator`,
+ * `created` or a field). */
 #define GDEFCORE_CONDITION_USES_ENTITY 2
 /** The condition reads the request time (`now`). */
 #define GDEFCORE_CONDITION_USES_TIME 4

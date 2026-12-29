@@ -89,6 +89,8 @@ static const char kMsgNoType[] = "no such type";
 static const char kMsgNoState[] = "no such state";
 static const char kMsgOrderType[] =
     "only a number, a date or a date-time field can be compared by order";
+static const char kMsgSearched[] =
+    "contains and starts-with take text fields and text constants";
 static const char kMsgFieldTypes[] =
     "these two fields have different types and cannot be compared";
 static const char kMsgInternal[] = "the condition could not be written";
@@ -458,6 +460,13 @@ static int parse_operand(Parser * p) {
     }
     return idx;
   }
+  if (word_is(p->s + start, n, "created")) {
+    idx = new_node(p, kCreated, start);
+    if (idx >= 0) {
+      p->c->uses |= GDEFCORE_CONDITION_USES_ENTITY;
+    }
+    return idx;
+  }
   if (word_is(p->s + start, n, "now")) {
     idx = new_node(p, kNow, start);
     if (idx >= 0) {
@@ -546,7 +555,19 @@ static int cmp_op(const char * s, size_t n) {
   if (word_is(s, n, ">=")) {
     return kGe;
   }
+  if (word_is(s, n, "contains")) {
+    return kContains;
+  }
+  if (word_is(s, n, "starts-with")) {
+    return kStartsWith;
+  }
   return 0;
+}
+
+/* Whether an operand of this kind can be a text that is searched or looked
+ * for. A field's type is the validator's to check. */
+static int searchable(int kind) {
+  return kind == kText || kind == kField;
 }
 
 static int parse_expr(Parser * p, int depth) {
@@ -715,6 +736,14 @@ static int parse_expr(Parser * p, int depth) {
       if (b < 0) {
         return -1;
       }
+      if (cond_op_searches(op)) {
+        if (!searchable(p->c->nodes[a].kind)) {
+          return fail(p, p->c->nodes[a].pos, kMsgSearched);
+        }
+        if (!searchable(p->c->nodes[b].kind)) {
+          return fail(p, p->c->nodes[b].pos, kMsgSearched);
+        }
+      }
       kids[0] = (uint16_t)a;
       kids[1] = (uint16_t)b;
       if (expect_close(p) < 0 || set_kids(p, idx, kids, 2) < 0) {
@@ -841,6 +870,53 @@ unsigned gdefcore_condition_uses(const GDEFCORE_Condition * condition) {
   return condition == NULL ? 0u : condition->uses;
 }
 
+unsigned gdefcore_condition_narrowing_uses(
+    const GDEFCORE_Condition * condition) {
+  uint8_t idle[kMaxNodes];
+  unsigned uses = 0;
+  size_t i;
+  if (condition == NULL) {
+    return 0u;
+  }
+  memset(idle, 0, sizeof idle);
+  for (i = 0; i < condition->nnodes; i++) {
+    const CNode * node = &condition->nodes[i];
+    if (node->kind == kCmp && cond_op_searches(node->op)) {
+      const CNode * needle =
+          &condition->nodes[condition->kids[node->first + 1]];
+      if (needle->kind == kText && needle->str_len == 0) {
+        idle[condition->kids[node->first]] = 1;
+      }
+    }
+  }
+  for (i = 0; i < condition->nnodes; i++) {
+    switch (idle[i] ? 0 : condition->nodes[i].kind) {
+      case kState:
+      case kField:
+      case kCreated:
+        uses |= GDEFCORE_CONDITION_USES_ENTITY;
+        break;
+      case kCreator:
+      case kRevCreator:
+        uses |= GDEFCORE_CONDITION_USES_ENTITY |
+                GDEFCORE_CONDITION_USES_PRINCIPAL;
+        break;
+      case kPrincipal:
+        uses |= GDEFCORE_CONDITION_USES_PRINCIPAL;
+        break;
+      case kNow:
+        uses |= GDEFCORE_CONDITION_USES_TIME;
+        break;
+      case kRelated:
+        uses |= GDEFCORE_CONDITION_USES_RELATION;
+        break;
+      default:
+        break;
+    }
+  }
+  return uses;
+}
+
 /* Whether the node holds only for entities of some stated type. A comparison
  * or a list that has `type` as an operand does; `and` does when any operand
  * does; `or` only when every operand does. `not` never does: excluding one
@@ -959,6 +1035,22 @@ static int field_usable(GDEFCORE_Catalog * catalog, const char * type,
     return 0;
   }
   return out->found && !out->personal && !out->governed;
+}
+
+/* 1 when the operand is typed as a field is: a usable field, or `created`.
+ * Its type in @p out. */
+static int operand_typed(GDEFCORE_Catalog * catalog, const char * type,
+    size_t type_len, const GDEFCORE_Condition * c, const CNode * node,
+    CondField * out) {
+  if (node->kind == kCreated) {
+    memset(out, 0, sizeof *out);
+    out->found = 1;
+    out->type = GDEFSTOR_FIELD_DATETIME;
+    return 1;
+  }
+  return node->kind == kField &&
+         field_usable(catalog, type, type_len, c->pool + node->str,
+             node->str_len, out);
 }
 
 static int state_name_ok(const char * s, size_t n) {
@@ -1118,13 +1210,21 @@ GDEFCORE_Result gdefcore_condition_validate_in(GDEFCORE_Catalog * catalog,
       const CNode * b = &condition->nodes[condition->kids[node->first + 1]];
       CondField fa;
       CondField fb;
-      int ha = a->kind == kField &&
-               field_usable(catalog, type_name, type_name_len,
-                   condition->pool + a->str, a->str_len, &fa);
-      int hb = b->kind == kField &&
-               field_usable(catalog, type_name, type_name_len,
-                   condition->pool + b->str, b->str_len, &fb);
-      int ordered = node->op != kEq && node->op != kNe;
+      int ha = operand_typed(catalog, type_name, type_name_len, condition, a,
+          &fa);
+      int hb = operand_typed(catalog, type_name, type_name_len, condition, b,
+          &fb);
+      int ordered = cond_op_orders(node->op);
+      if (cond_op_searches(node->op)) {
+        if (ha && fa.type != GDEFSTOR_FIELD_TEXT) {
+          set_error(out_error, a->pos, kMsgSearched);
+          return GDEFCORE_ERR_INVALID;
+        }
+        if (hb && fb.type != GDEFSTOR_FIELD_TEXT) {
+          set_error(out_error, b->pos, kMsgSearched);
+          return GDEFCORE_ERR_INVALID;
+        }
+      }
       if (ordered && ha && !cond_numeric_type(fa.type)) {
         set_error(out_error, a->pos, kMsgOrderType);
         return GDEFCORE_ERR_INVALID;
@@ -1370,6 +1470,9 @@ static void render(const GDEFCORE_Condition * c, int idx, Buf * out) {
     case kNow:
       buf_str(out, "now");
       break;
+    case kCreated:
+      buf_str(out, "created");
+      break;
     case kField:
       buf_str(out, "field.");
       buf_add(out, c->pool + node->str, node->str_len);
@@ -1403,7 +1506,8 @@ static void render(const GDEFCORE_Condition * c, int idx, Buf * out) {
       buf_str(out, ")");
       break;
     case kCmp: {
-      static const char * const names[] = {"", "=", "!=", "<", "<=", ">", ">="};
+      static const char * const names[] = {"", "=", "!=", "<", "<=", ">", ">=",
+          "contains", "starts-with"};
       buf_str(out, "(");
       buf_str(out, names[node->op]);
       buf_str(out, " ");
@@ -1640,6 +1744,9 @@ static void say_operand(const GDEFCORE_Condition * c, int idx, Buf * out) {
     case kNow:
       buf_str(out, "the current time");
       break;
+    case kCreated:
+      buf_str(out, "the creation time");
+      break;
     case kField:
       buf_str(out, "the ");
       buf_add(out, c->pool + node->str, node->str_len);
@@ -1696,7 +1803,8 @@ static void say(const GDEFCORE_Condition * c, int idx, Buf * out, int parent) {
     case kCmp: {
       static const char * const verbs[] = {"", " is ", " is not ",
           " is less than ", " is at most ", " is greater than ",
-          " is at least "};
+          " is at least ", " contains, ignoring case, ",
+          " starts, ignoring case, with "};
       say_operand(c, c->kids[node->first], out);
       buf_str(out, verbs[node->op]);
       say_operand(c, c->kids[node->first + 1], out);

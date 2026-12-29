@@ -6415,7 +6415,7 @@ static int risk_base(const char * action, size_t action_len, int has_field,
     /* A condition that cannot be read has a breadth nobody can state. */
     return GDEFCORE_ACCESS_RISK_HIGH;
   }
-  uses = gdefcore_condition_uses(cond);
+  uses = gdefcore_condition_narrowing_uses(cond);
   constrains = gdefcore_condition_constrains_type(cond);
   if (out_self != NULL) {
     *out_self = has_field && field_len == 0

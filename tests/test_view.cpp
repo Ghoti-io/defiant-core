@@ -508,7 +508,8 @@ TEST_F(Views, TheOperatorAndFormatterTablesAreWhatTheSaveAccepts) {
       {"at", GDEFSTOR_FIELD_DATETIME, 0, "\"2025-10-09T08:53:20Z\""},
       {"who", GDEFSTOR_FIELD_REFERENCE, 0, "\"x\""},
   };
-  const char * all_ops[] = {"=", "!=", "<", "<=", ">", ">=", "in"};
+  const char * all_ops[] = {"=", "!=", "<", "<=", ">", ">=", "in", "contains",
+      "starts-with"};
   for (const auto & k : kinds) {
     size_t n = 0;
     const char * const * ops = gdefcore_view_operators(k.type, &n);

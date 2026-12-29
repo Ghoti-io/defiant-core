@@ -44,7 +44,9 @@ static const char kLang[] = "en";
 
 /* ---- the tables ----------------------------------------------------------- */
 
-static const char * const kOpsText[] = {"=", "!=", "in", NULL};
+static const char * const kOpsText[] = {"=", "!=", "in", "contains",
+    "starts-with", NULL};
+static const char * const kOpsReference[] = {"=", "!=", "in", NULL};
 static const char * const kOpsBool[] = {"=", "!=", "in", NULL};
 static const char * const kOpsOrdered[] = {"=", "!=", "<", "<=", ">", ">=", "in",
     NULL};
@@ -70,8 +72,10 @@ const char * const * gdefcore_view_operators(int field_type, size_t * out_count)
   const char * const * t = kOpsNone;
   switch (field_type) {
   case GDEFSTOR_FIELD_TEXT:
-  case GDEFSTOR_FIELD_REFERENCE:
     t = kOpsText;
+    break;
+  case GDEFSTOR_FIELD_REFERENCE:
+    t = kOpsReference;
     break;
   case GDEFSTOR_FIELD_BOOLEAN:
     t = kOpsBool;

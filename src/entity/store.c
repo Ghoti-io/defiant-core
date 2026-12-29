@@ -1532,6 +1532,7 @@ GDEFCORE_Result gdefcore_ent_lookup(GDEFCORE_Catalog * cat, const char * canon,
     out->source_len = info.source_language_len;
     out->published = info.published != 0;
     out->deleted = info.deleted != 0;
+    out->created_ms = info.created_ms;
     gdefstor_entity_free(e);
   } else if (src != GDEFSTOR_ERR_INVALID) {
     return gdefcore_ent_map(src);

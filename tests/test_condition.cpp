@@ -750,6 +750,96 @@ TEST(Cond, FieldEquality) {
   EXPECT_EQ((Answer{0, 0}), Eval(env, "(= field.embargo \"x\")", x));
 }
 
+TEST(Cond, SearchesTextIgnoringCaseAndNormalForm) {
+  Env env;
+  std::string x = env.Make(kBlog, "", V({{"title", "Stra\xC3\x9F" "e"},
+      {"group", "Cafe\xCC\x81"}}));
+  std::string none = env.Make(kBlog, "", V({{"title", "T"}}));
+  std::string many = env.Make(kBlog, "",
+      {{"title", {"T"}}, {"tags", {"Alpha", "Beta"}}});
+  const Answer yes = {1, 0};
+  const Answer no = {0, 0};
+  EXPECT_EQ(yes, Eval(env, "(contains field.title \"STRASSE\")", x));
+  EXPECT_EQ(yes, Eval(env, "(starts-with field.title \"strass\")", x));
+  EXPECT_EQ(no, Eval(env, "(starts-with field.title \"asse\")", x));
+  EXPECT_EQ(yes, Eval(env, "(contains field.title \"asse\")", x));
+  EXPECT_EQ(yes, Eval(env, "(contains field.group \"CAF\xC3\x89\")", x));
+  EXPECT_EQ(no, Eval(env, "(contains field.group \"cafe\")", x));
+  /* Equality still compares bytes. */
+  EXPECT_EQ(no, Eval(env, "(= field.title \"stra\xC3\x9F" "e\")", x));
+  EXPECT_EQ(yes, Eval(env, "(contains field.tags \"eta\")", many));
+  EXPECT_EQ(yes, Eval(env, "(contains \"ALPHABET\" field.tags)", many));
+  EXPECT_EQ(no, Eval(env, "(contains field.tags \"gamma\")", many));
+  /* An empty needle holds for any text, that of an absent field included. */
+  EXPECT_EQ(yes, Eval(env, "(contains field.group \"\")", x));
+  EXPECT_EQ(yes, Eval(env, "(contains field.group \"\")", none));
+  EXPECT_EQ(yes, Eval(env, "(starts-with field.group \"\")", none));
+  EXPECT_EQ(no, Eval(env, "(contains field.group \"a\")", none));
+  EXPECT_EQ(yes, Eval(env, "(contains \"a\" field.group)", none));
+  EXPECT_EQ(yes, Eval(env, "(not (contains field.group \"a\"))", none));
+  /* Only texts: another type fails, under not too. */
+  EXPECT_EQ((Answer{0, 1}), Eval(env, "(not (contains field.rank \"1\"))", x));
+  EXPECT_EQ("", Validate(env, "(contains field.title \"a\")", kBlog));
+  EXPECT_EQ("", Validate(env, "(starts-with field.title field.group)", kBlog));
+  const std::string only =
+      "contains and starts-with take text fields and text constants";
+  EXPECT_EQ(only + "@10", Validate(env, "(contains field.rank \"1\")", kBlog));
+  EXPECT_EQ(only + "@10", Validate(env, "(contains field.who \"1\")", kVault));
+  EXPECT_EQ("no such field@10",
+      Validate(env, "(contains field.ssn \"1\")", kVault));
+  /* Refused as text, with the operand's offset. */
+  const char * const refused[] = {"1", "type", "state", "principal", "creator",
+      "revision.creator", "now", "created"};
+  for (const char * word : refused) {
+    EXPECT_EQ("<refused: " + only + " @10>",
+        Canon(std::string("(contains ") + word + " \"a\")"));
+    EXPECT_EQ("<refused: " + only + " @16>",
+        Canon(std::string("(contains \"abc\" ") + word + ")"));
+  }
+  EXPECT_EQ("(contains field.title \"a b\")",
+      Canon("( contains  field.title\n\"a b\" )"));
+  EXPECT_EQ("the title field contains, ignoring case, a",
+      Explain("(contains field.title \"a\")"));
+  EXPECT_EQ("the title field starts, ignoring case, with a",
+      Explain("(starts-with field.title \"a\")"));
+}
+
+TEST(Cond, CreatedIsWhenTheEntityWasMade) {
+  Env env;
+  std::string x = env.Make(kBlog, "", V({{"title", "T"}}));
+  /* The request's clock is in 2100, after anything this test made. */
+  GDEFCORE_Request * later = env.Req("", 4102444800);
+  const Answer yes = {1, 0};
+  const Answer no = {0, 0};
+  const std::string after = "(> created \"2000-01-01T00:00:00Z\")";
+  EXPECT_EQ(yes, Eval(env, after, x));
+  EXPECT_EQ(no, Eval(env, "(<= created \"2000-01-01T00:00:00Z\")", x));
+  EXPECT_EQ(yes, Eval(env, "(< created now)", x, later));
+  EXPECT_EQ(no, Eval(env, "(< created now)", x));
+  EXPECT_EQ(yes, Eval(env, "(= created created)", x));
+  EXPECT_EQ(no, Eval(env, "(= created \"\")", x));
+  EXPECT_EQ(no, Eval(env, "(= created creator)", x));
+  EXPECT_EQ(yes, Eval(env, "(!= created \"2000-01-01T00:00:00Z\")", x));
+  /* A subject with no record has none. */
+  GDEFCORE_Condition * c = P(after);
+  GDEFCORE_Condition_Subject hypothetical;
+  int failed = 7;
+  memset(&hypothetical, 0, sizeof hypothetical);
+  hypothetical.size = sizeof hypothetical;
+  hypothetical.type_name = kBlog;
+  hypothetical.type_name_len = strlen(kBlog);
+  EXPECT_EQ(0, gdefcore_condition_eval(env.catalog, env.req, c, &hypothetical,
+      &failed));
+  EXPECT_EQ(0, failed);
+  EXPECT_EQ(GDEFCORE_CONDITION_USES_ENTITY, gdefcore_condition_uses(c));
+  gdefcore_condition_free(c);
+  EXPECT_EQ("", Validate(env, after, kBlog));
+  EXPECT_EQ("these two fields have different types and cannot be compared@11",
+      Validate(env, "(= created field.rank)", kBlog));
+  EXPECT_EQ("the creation time is greater than 1", Explain("(> created 1)"));
+  EXPECT_EQ("(< created now)", Canon("(<  created   now)"));
+}
+
 TEST(Cond, NotEqual) {
   Env env;
   std::string x = env.Make(kBlog, "", V({{"title", "T"}, {"group", "x"}}));
@@ -2320,6 +2410,27 @@ int AsInteger(const T & side, const std::string & text, int64_t * out) {
   return ToInt(text, out) ? 1 : 0;
 }
 
+bool Searches(const std::string & op) {
+  return op == "contains" || op == "starts-with";
+}
+
+/* The fold of the texts this sweep writes: ASCII letters, and the one capital
+ * beyond them it holds (E with an acute). */
+std::string Fold(const std::string & s) {
+  std::string out;
+  for (size_t i = 0; i < s.size(); i++) {
+    char c = s[i];
+    if (c >= 'A' && c <= 'Z') {
+      c = (char)(c - 'A' + 'a');
+    } else if ((unsigned char)c == 0x89 && i > 0 &&
+               (unsigned char)s[i - 1] == 0xC3) {
+      c = (char)0xA9;
+    }
+    out += c;
+  }
+  return out;
+}
+
 /* Whether the tree holds a comparison the type rules refuse anywhere,
  * reached or not: an ordering with a text field, or two fields of different
  * types. Such a condition is refused when it is checked. */
@@ -2327,11 +2438,14 @@ bool TypeRefuses(const T & t) {
   if (t.k == T::Cmp) {
     const T & l = t.kids[0];
     const T & r = t.kids[1];
-    bool ordered = t.op != "=" && t.op != "!=";
     bool lf = l.k == T::Field;
     bool rf = r.k == T::Field;
     bool li = lf && IntegerField(l.s);
     bool ri = rf && IntegerField(r.s);
+    if (Searches(t.op)) {
+      return li || ri;
+    }
+    bool ordered = t.op != "=" && t.op != "!=";
     return (lf && rf && li != ri) || (ordered && ((lf && !li) || (rf && !ri)));
   }
   for (const T & k : t.kids) {
@@ -2388,6 +2502,21 @@ bool Ref(const T & t, const Facts & f, bool * failed) {
       bool rf = r.k == T::Field;
       bool li = lf && IntegerField(l.s);
       bool ri = rf && IntegerField(r.s);
+      if (Searches(t.op)) {
+        if (li || ri) {
+          *failed = true;
+          return false;
+        }
+        for (const std::string & hay : Operand(l, f)) {
+          for (const std::string & needle : Operand(r, f)) {
+            size_t at = Fold(hay).find(Fold(needle));
+            if (t.op == "contains" ? at != std::string::npos : at == 0) {
+              return true;
+            }
+          }
+        }
+        return false;
+      }
       if ((lf && rf && li != ri) || (ordered && ((lf && !li) || (rf && !ri)))) {
         *failed = true;
         return false;
@@ -2483,7 +2612,7 @@ bool Ref(const T & t, const Facts & f, bool * failed) {
 const char * const kFields[] = {"title", "group", "rank", "embargo", "tags"};
 const char * const kTexts[] = {"a", "x", "T", "published", "draft", "t.blog",
     "t.vault", "", "7", "1000", "abc", "x y", "q\"uote", "back\\slash",
-    "line\nbreak", "caf\xC3\xA9"};
+    "line\nbreak", "caf\xC3\xA9", "CAF\xC3\x89", "X", "Bc"};
 
 T GenOperand(Rng & r) {
   T t;
@@ -2535,6 +2664,19 @@ T GenConst(Rng & r) {
   return t;
 }
 
+/* An operand the parser lets contains and starts-with take. */
+T GenSearched(Rng & r) {
+  T t;
+  if (r.Coin()) {
+    t.k = T::Field;
+    t.s = kFields[r.Below(5)];
+  } else {
+    t.k = T::Text;
+    t.s = kTexts[r.Below(sizeof kTexts / sizeof kTexts[0])];
+  }
+  return t;
+}
+
 T GenBool(Rng & r, int depth, int * budget) {
   T t;
   size_t pick = r.Below(depth <= 0 || *budget <= 4 ? 4 : 9);
@@ -2548,11 +2690,12 @@ T GenBool(Rng & r, int depth, int * budget) {
       return t;
     case 2:
     case 3: {
-      static const char * const ops[] = {"=", "!=", "<", "<=", ">", ">="};
+      static const char * const ops[] = {"=", "!=", "<", "<=", ">", ">=",
+          "contains", "starts-with"};
       t.k = T::Cmp;
-      t.op = ops[r.Below(6)];
-      t.kids.push_back(GenOperand(r));
-      t.kids.push_back(GenOperand(r));
+      t.op = ops[r.Below(8)];
+      t.kids.push_back(Searches(t.op) ? GenSearched(r) : GenOperand(r));
+      t.kids.push_back(Searches(t.op) ? GenSearched(r) : GenOperand(r));
       *budget -= 2;
       return t;
     }

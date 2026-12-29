@@ -11,7 +11,7 @@ a running site with no deploy (`view.h`).
 | --- | --- |
 | `name` | lower-case letters, digits, `-` and `_`, at most 64; unique among views |
 | `type` | the entity type listed |
-| `condition` | optional, `defiant-condition/1` (conditions.md): the and/or/not tree, comparisons of `field.<name>` with constants, `in`, `principal`, `creator`, `now` |
+| `condition` | optional, `defiant-condition/1` (conditions.md): the and/or/not tree, comparisons of `field.<name>` with constants, `in`, `contains`, `starts-with` (both ignoring case), `principal`, `creator`, `now`, `created` |
 | `sort`, `sort2` | up to two root fields, each ascending or descending |
 | `columns` | one to sixteen: a field, a group or a field inside a group (`lines.price`), a formatter and a heading |
 | `args` | up to eight named arguments the condition may use, each with a source |
@@ -67,7 +67,7 @@ offers, and a test checks them against what the save accepts.
 
 | Kind | Operators | Formatters |
 | --- | --- | --- |
-| text | `=` `!=` `in` | `raw` `upper` `lower` `truncate-N` |
+| text | `=` `!=` `in` `contains` `starts-with` | `raw` `upper` `lower` `truncate-N` |
 | reference | `=` `!=` `in` | `raw` |
 | boolean | `=` `!=` `in` | `raw` `yesno` |
 | integer, decimal, float | `=` `!=` `<` `<=` `>` `>=` `in` | `raw` |

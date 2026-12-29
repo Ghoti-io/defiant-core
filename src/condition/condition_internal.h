@@ -54,11 +54,23 @@ enum {
   kText,
   kInt,
   kRelated,     /* (related "name" (operand ...)): kids[0] is the name, a kText */
-  kAny          /* `_` in a related: this column is free */
+  kAny,         /* `_` in a related: this column is free */
+  kCreated      /* created: when the entity was made, a date-time */
 };
 
 /* A comparison operator, in the node's op member. */
-enum { kEq = 1, kNe, kLt, kLe, kGt, kGe };
+enum { kEq = 1, kNe, kLt, kLe, kGt, kGe, kContains, kStartsWith };
+
+/* Whether @p op is `<`, `<=`, `>` or `>=`. */
+static inline int cond_op_orders(int op) {
+  return op >= kLt && op <= kGe;
+}
+
+/* Whether @p op is `contains` or `starts-with`, which read texts only and
+ * ignore case. */
+static inline int cond_op_searches(int op) {
+  return op == kContains || op == kStartsWith;
+}
 
 enum {
   kMaxNodes = GDEFCORE_CONDITION_MAX_NODES,
@@ -132,6 +144,11 @@ int cond_numeric_type(int type);
 int cond_texty_type(int type);
 /* Two fields' types can be compared with `=` (and, numeric, ordered). */
 int cond_types_meet(int ta, int sa, int tb, int sb);
+/* Whether the needle stands in the hay as @p op (kContains or kStartsWith)
+ * asks, both folded by gdefstor_text_fold(). 1, 0, or -1 when a text cannot
+ * be folded. */
+int cond_text_holds(int op, const char * hay, size_t hay_len,
+    const char * needle, size_t needle_len);
 /* `now` (seconds) as a value of a field of @p type: 0 when it is none. */
 int cond_now_as(int type, int scale, int64_t now, GDEFSTOR_Value * out);
 
@@ -140,9 +157,16 @@ int cond_now_as(int type, int scale, int64_t now, GDEFSTOR_Value * out);
  * own filter, sort and condition). A plan begins following the order. */
 void gdefcore_plan_read_source(GDEFCORE_Plan * plan, int source);
 
+/* The `GDEFCORE_CONDITION_USES_` bits of @p condition that can narrow what
+ * it matches: as gdefcore_condition_uses(), but a `contains` or `starts-with`
+ * of an empty constant holds for every text, so what it reads does not
+ * count. */
+unsigned gdefcore_condition_narrowing_uses(
+    const GDEFCORE_Condition * condition);
+
 /* Whether @p condition reads something only a stored record has: a field, the
- * state or the revision's author. `creator` is not one: it is known for a
- * record about to be made. */
+ * state, the revision's author or the creation time. `creator` is not one: it
+ * is known for a record about to be made. */
 int gdefcore_condition_reads_record(const GDEFCORE_Condition * condition);
 
 /* Whether @p condition holds for a record of @p type_name the request's

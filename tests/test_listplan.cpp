@@ -568,8 +568,31 @@ struct CondGen {
     }
   }
 
+  /* An operand of contains or starts-with: a text field or a constant, in
+   * another case now and then. */
+  std::string Searched() {
+    static const char * fields[] = {"field.title", "field.group", "field.tags"};
+    size_t pick = rng.below(6);
+    if (bad_fields && rng.chance(8)) {
+      return "field.rank";
+    }
+    if (pick < 4) {
+      return fields[pick % 3];
+    }
+    std::string text = kTexts[rng.below(kNTexts)];
+    if (rng.chance(50)) {
+      for (char & c : text) {
+        c = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
+      }
+    }
+    return Quote(text.substr(0, rng.below(4) == 0 ? 1 : text.size()));
+  }
+
   std::string Operand() {
     static const char * fields[] = {"title", "group", "rank", "embargo", "tags"};
+    if (rng.chance(6)) {
+      return "created";
+    }
     switch (rng.below(11)) {
       case 0:
         return "type";
@@ -619,6 +642,12 @@ struct CondGen {
         out += (i ? " " : "") + (rng.chance(80) ? Quote(kTexts[rng.below(kNTexts)]) : Constant());
       }
       return out + "))";
+    }
+    if (pick == 2 || pick == 3) {
+      std::string needle = Searched();
+      std::string hay = Searched();
+      return std::string(pick == 2 ? "(contains " : "(starts-with ") + hay +
+             " " + needle + ")";
     }
     static const char * ops[] = {"=", "!=", "<", "<=", ">", ">="};
     /* One draw per statement: the order of a call's arguments, the operands

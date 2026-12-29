@@ -60,6 +60,7 @@ typedef struct Vals {
   int kind;        /* the operand node's kind */
   CondField f;     /* kField: what the field is */
   int64_t now;     /* kNow: the request time */
+  int64_t created_ms; /* kCreated */
   char ** texts;
   size_t * lens;
   size_t ntexts;
@@ -85,6 +86,9 @@ typedef struct Ctx {
   size_t creator_len;
   int state_loaded;
   int state;
+  int created_loaded;
+  int has_created;        /* an entity with a record */
+  int64_t created_ms;
   int failed;
   const GDEFCORE_Condition_Value * values;  /* read in place of the stored ones */
   size_t nvalues;
@@ -236,6 +240,27 @@ static int operand(Ctx * ctx, int idx, Vals * vals) {
         vals_one(vals, ctx->actor, ctx->actor_len);
       }
       return 1;
+    case kCreated:
+      if (!ctx->created_loaded) {
+        if (ctx->real) {
+          GDEFCORE_EntLook look;
+          if (gdefcore_ent_lookup(ctx->catalog, ctx->id, &look) !=
+              GDEFCORE_OK) {
+            return ctx_fail(ctx);
+          }
+          ctx->has_created = look.exists;
+          ctx->created_ms = look.created_ms;
+        }
+        ctx->created_loaded = 1;
+      }
+      /* None for a subject with no record; else one value, read through
+       * created_ms and never as a text. */
+      vals->f.type = GDEFSTOR_FIELD_DATETIME;
+      vals->created_ms = ctx->created_ms;
+      if (ctx->has_created) {
+        vals_one(vals, kEmpty, 0);
+      }
+      return 1;
     case kState:
       if (!ctx->state_loaded) {
         ctx->state = 0;
@@ -311,10 +336,15 @@ static int any_ordered(int op, const Vals * a, const Vals * b) {
   return 0;
 }
 
+/* Whether a side has a field's type: a field, or `created`. */
+static int has_type(const Vals * s) {
+  return s->kind == kField || s->kind == kCreated;
+}
+
 /* The type a side is read in: a field's of a type other than text and
  * reference, or 0 for bytes. */
 static int typed(const Vals * s) {
-  return s->kind == kField && !cond_texty_type(s->f.type) ? s->f.type : 0;
+  return has_type(s) && !cond_texty_type(s->f.type) ? s->f.type : 0;
 }
 
 /* Text @p k of a side as a value of @p f's type. 1 with *out set, 2 for the
@@ -327,6 +357,15 @@ static int as_type(const Vals * s, size_t k, const CondField * f,
   }
   if (s->kind == kNow) {
     return cond_now_as(f->type, f->scale, s->now, out);
+  }
+  if (s->kind == kCreated) {
+    if (f->type != GDEFSTOR_FIELD_DATETIME) {
+      return 0;
+    }
+    memset(out, 0, sizeof *out);
+    out->type = f->type;
+    out->integer = s->created_ms;
+    return 1;
   }
   if (s->v[k].n == 0) {
     return 2;
@@ -390,7 +429,7 @@ static int eval_cmp(Ctx * ctx, const CNode * node) {
   Vals a;
   Vals b;
   int r = 0;
-  int ordered = node->op != kEq && node->op != kNe;
+  int ordered = cond_op_orders(node->op);
   if (!operand(ctx, ctx->c->kids[node->first], &a)) {
     return 0;
   }
@@ -398,17 +437,33 @@ static int eval_cmp(Ctx * ctx, const CNode * node) {
     vals_free(ctx, &a);
     return 0;
   }
-  if ((a.kind == kField && b.kind == kField &&
+  if ((has_type(&a) && has_type(&b) &&
           !cond_types_meet(a.f.type, a.f.scale, b.f.type, b.f.scale)) ||
-      (ordered && ((a.kind == kField && !cond_numeric_type(a.f.type)) ||
-                      (b.kind == kField && !cond_numeric_type(b.f.type))))) {
+      (ordered && ((has_type(&a) && !cond_numeric_type(a.f.type)) ||
+                      (has_type(&b) && !cond_numeric_type(b.f.type)))) ||
+      (cond_op_searches(node->op) &&
+          ((has_type(&a) && a.f.type != GDEFSTOR_FIELD_TEXT) ||
+              (has_type(&b) && b.f.type != GDEFSTOR_FIELD_TEXT)))) {
     /* Refused at validation; a stored condition that predates a type change
      * fails rather than answering (decision 12). */
     vals_free(ctx, &a);
     vals_free(ctx, &b);
     return ctx_fail(ctx);
   }
-  if (typed(&a) != 0 || typed(&b) != 0) {
+  if (cond_op_searches(node->op)) {
+    size_t i;
+    size_t j;
+    for (i = 0; i < a.n && !r; i++) {
+      for (j = 0; j < b.n && !r; j++) {
+        r = cond_text_holds(node->op, a.v[i].p, a.v[i].n, b.v[j].p, b.v[j].n);
+        if (r < 0) {
+          vals_free(ctx, &a);
+          vals_free(ctx, &b);
+          return ctx_fail(ctx);
+        }
+      }
+    }
+  } else if (typed(&a) != 0 || typed(&b) != 0) {
     const CondField * f = typed(&a) != 0 ? &a.f : &b.f;
     if (node->op == kNe) {
       r = !any_typed(kEq, &a, &b, f);
@@ -768,7 +823,8 @@ int gdefcore_condition_reads_record(const GDEFCORE_Condition * condition) {
   size_t i;
   for (i = 0; i < condition->nnodes; i++) {
     int kind = condition->nodes[i].kind;
-    if (kind == kField || kind == kState || kind == kRevCreator) {
+    if (kind == kField || kind == kState || kind == kRevCreator ||
+        kind == kCreated) {
       return 1;
     }
   }

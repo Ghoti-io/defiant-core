@@ -370,6 +370,7 @@ typedef struct GDEFCORE_EntLook {
   uint64_t revision;
   int published;
   int deleted;
+  int64_t created_ms;  /* when the port entity was made */
   int has_draft;
   uint64_t draft_base;
   char source[36];  /* the source language, once it has a revision */

@@ -618,6 +618,13 @@ static void make_operand(GDEFCORE_Plan * p, const GDEFCORE_Condition * c,
       return;
     case kState:
       return;
+    case kCreated:
+      /* Compared as a date-time field is: every record has one. */
+      out->kind = kField;
+      out->f.found = 1;
+      out->f.type = GDEFSTOR_FIELD_DATETIME;
+      out->op = meta_operand(GDEFSTOR_META_CREATED, flag);
+      return;
     case kField:
       out->fail = field_operand(p, c->pool + node->str, node->str_len, &out->f,
           &out->op);
@@ -692,6 +699,12 @@ static VX plain(const GDEFSTOR_QueryNode * v) {
 }
 
 static int cmp_op(int evaluator_op) {
+  if (evaluator_op == kContains) {
+    return GDEFSTOR_QUERY_CONTAINS;
+  }
+  if (evaluator_op == kStartsWith) {
+    return GDEFSTOR_QUERY_STARTS_WITH;
+  }
   switch (evaluator_op) {
     case kEq:
       return GDEFSTOR_QUERY_EQ;
@@ -799,7 +812,7 @@ static VX compile_cmp(GDEFCORE_Plan * p, const GDEFCORE_Condition * c,
     const CNode * n) {
   Op a;
   Op b;
-  int ordered = n->op != kEq && n->op != kNe;
+  int ordered = cond_op_orders(n->op);
   int op = n->op == kNe ? kEq : n->op;
   const GDEFSTOR_QueryNode * r;
   make_operand(p, c, &c->nodes[c->kids[n->first]], &a, 0);
@@ -810,8 +823,17 @@ static VX compile_cmp(GDEFCORE_Plan * p, const GDEFCORE_Condition * c,
   if ((a.kind == kField && b.kind == kField &&
           !cond_types_meet(a.f.type, a.f.scale, b.f.type, b.f.scale)) ||
       (ordered && ((a.kind == kField && !cond_numeric_type(a.f.type)) ||
-                      (b.kind == kField && !cond_numeric_type(b.f.type))))) {
+                      (b.kind == kField && !cond_numeric_type(b.f.type)))) ||
+      (cond_op_searches(n->op) &&
+          ((a.kind == kField && a.f.type != GDEFSTOR_FIELD_TEXT) ||
+              (b.kind == kField && b.f.type != GDEFSTOR_FIELD_TEXT)))) {
     return failure(p);
+  }
+  if (cond_op_searches(n->op)) {
+    /* The parser admits only fields and text constants; the port folds. */
+    GDEFSTOR_QueryOperand l = as_text(p, &a);
+    GDEFSTOR_QueryOperand rt = as_text(p, &b);
+    return plain(mk_cmp(p, cmp_op(n->op), &l, &rt));
   }
   if (a.kind == kState || b.kind == kState) {
     const Op * other = a.kind == kState ? &b : &a;

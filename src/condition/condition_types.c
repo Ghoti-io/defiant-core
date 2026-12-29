@@ -33,6 +33,9 @@
 
 #include "condition_internal.h"
 
+#include <ghoti.io/cutil/allocator.h>
+#include <ghoti.io/defiant-storage/defiant-storage.h>
+
 #include <string.h>
 
 int cond_field_info(GDEFCORE_Catalog * catalog, const char * type,
@@ -92,6 +95,32 @@ int cond_types_meet(int ta, int sa, int tb, int sb) {
     return 1;
   }
   return ta == tb && (ta != GDEFSTOR_FIELD_DECIMAL || sa == sb);
+}
+
+int cond_text_holds(int op, const char * hay, size_t hay_len,
+    const char * needle, size_t needle_len) {
+  uint8_t * h = NULL;
+  uint8_t * n = NULL;
+  size_t hn = 0;
+  size_t nn = 0;
+  int result = -1;
+  if (gdefstor_text_fold(NULL, (const uint8_t *)hay, hay_len, &h, &hn) ==
+          GDEFSTOR_OK &&
+      gdefstor_text_fold(NULL, (const uint8_t *)needle, needle_len, &n, &nn) ==
+          GDEFSTOR_OK) {
+    size_t i;
+    size_t last = 0;
+    result = nn == 0;
+    if (nn > 0 && nn <= hn) {
+      last = op == kStartsWith ? 0 : hn - nn;
+      for (i = 0; i <= last && !result; i++) {
+        result = memcmp(h + i, n, nn) == 0;
+      }
+    }
+  }
+  gcu_allocator_free(NULL, h);
+  gcu_allocator_free(NULL, n);
+  return result;
 }
 
 int cond_now_as(int type, int scale, int64_t now, GDEFSTOR_Value * out) {

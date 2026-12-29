@@ -28,9 +28,9 @@ condition := "true" | "false"
  | "(" "in" operand "(" constant+ ")" ")"
            | "(" "related" text "(" column+ ")" ")"
 column    := operand | "_"
-cmp       := "=" | "!=" | "<" | "<=" | ">" | ">="
+cmp       := "=" | "!=" | "<" | "<=" | ">" | ">=" | "contains" | "starts-with"
 operand   := "type" | "state" | "creator" | "revision.creator" | "principal"
-           | "now"
+           | "now" | "created"
            | "field." name | constant
 constant  := "text" | integer
 name      := [A-Za-z0-9_]+                  (at most 64 bytes)
@@ -79,6 +79,7 @@ Every operand is a set of texts.
 | `revision.creator` | the author of the newest revision (whoever wrote that revision), or none |
 | `principal` | the request principal's public id, or none (an anonymous request) |
 | `now` | the request clock in seconds since the epoch, as decimal text |
+| `created` | when the entity was made, a date-time, or none for a subject with no record (an id that is only a draft, a hypothetical entity) |
 | `field.f` | the field's values as the language of the call shows them, or the record's source with no language, each the canonical text of the field's logical type (entities.md), or the single empty text when the field has none |
 | a constant | itself |
 
@@ -87,7 +88,12 @@ when absent, so an entity with no creator is nobody's own and an anonymous
 request is nobody: two absences never equal each other. An absent field is the empty text (the spec's
 rule), so `(= field.group "x")` is false on it and `(= field.group "")` is true.
 
-Field values, `creator`, `revision.creator` and `state` are read from the
+`created` is compared as a date-time field is: a constant is read as a
+date-time, `now` is that instant, it can be ordered, and it equals no
+identifier and no empty text. Like a field, it needs the other side of a
+comparison to be a constant, `now`, another date-time or `created`.
+
+Field values, `creator`, `revision.creator`, `created` and `state` are read from the
 entity as it is stored: the **newest revision**, whether or not the entity is
 published, which is always its content (access SPEC decision 13), never from
 its draft and never from data being written (the evaluator has no parameter for values, so a submitted value cannot
@@ -197,6 +203,26 @@ Fields are typed (entities.md), and a comparison reads them in their type
   nothing validated it (a condition parsed and evaluated directly), such a
   comparison fails: the condition does not hold, `not` included.
 
+### Text predicates
+
+`(contains a b)` holds when some text of `b` stands in some text of `a`, and
+`(starts-with a b)` when some text of `a` begins with one of `b`. **Both ignore
+case:** the two texts are folded by `gdefstor_text_fold()` (NFC of the full
+default case folding of the NFD of the text, in every language, never Turkic)
+and the folded texts are compared by bytes. So `strasse` is found in `Straße`,
+composed and decomposed spellings match each other, `e` does not match `é`, and
+a needle may match inside an expansion (`s` in `ß`). An empty needle holds for
+any text, the empty text of an absent field included.
+
+Each operand is a text field or a text constant. Anything else (another field
+type, a reference, an integer, `type`, `state`, `principal`, `creator`,
+`revision.creator`, `now`, `created`) is refused: the words and constants at
+parse, a field of another type by validation, and met where nothing validated
+it, a failure. `=`, `!=`, `in`, order and sorting stay byte exact.
+
+A constant empty needle narrows nothing, so the risk rating of a grant does not
+count what such a predicate reads.
+
 `and`, `or` and `not` are the usual truth tables. `not` is an operator inside
 an expression; it is not a negative grant.
 
@@ -230,7 +256,10 @@ offset and one of these fixed messages:
   the offset of the field (access SPEC decision 12). The message is one of the
   fixed set, so the offset is what names the field.
 - `these two fields have different types and cannot be compared`: two fields
-  of different types, at the offset of the second.
+  of different types (`created` is a date-time field), at the offset of the
+  second.
+- `contains and starts-with take text fields and text constants`: a field of
+  another type as an operand of either, at the offset of the field.
 
 Fields are checked against the permission's own type.
 
@@ -341,6 +370,9 @@ the same way. Everything the evaluator decides, it decides:
   constant compared with a field of another type than text is parsed into
   that type when the plan is built, and one that is no value of it is false;
   a comparison the types refuse is a failure.
+- `created` is the record's creation time, a date-time operand of the port.
+- `contains` and `starts-with` are the port's `CONTAINS` and `STARTS_WITH`,
+  which fold both sides as the evaluator does (query.h).
 - A condition that names a personal field or a field the type lacks fails when
   evaluation reaches it, and then does not hold at all, `not` included. `and`
   and `or` stop at the first operand that decides them, so a failure after that
