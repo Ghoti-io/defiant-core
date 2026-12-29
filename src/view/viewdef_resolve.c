@@ -25,6 +25,7 @@
  * node tree of viewdef_internal.h. Nothing here runs a view.
  */
 
+#include <ghoti.io/defiant-core/relation.h>
 #include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/access.h>
 #include <ghoti.io/defiant-core/module.h>
@@ -929,6 +930,16 @@ static const GDEFCORE_Module_Relation_Column * column_of(
   return NULL;
 }
 
+/* The field of a relation row that holds @p column of @p rel. */
+static const char * row_field_of(
+    const GDEFCORE_Module_Declared_Relation * rel,
+    const GDEFCORE_Module_Relation_Column * column) {
+  size_t i = (size_t)(column - rel->columns);
+  return column->kind == GDEFCORE_RELATION_INTEGER
+             ? gdefcore_relation_number_field(i)
+             : gdefcore_relation_column_field(i);
+}
+
 /* A hop across one of the module's relations. */
 static void hop_relation(R * r, Ctx * c, const GDEFCORE_Module_Hop * hop,
     const char * path, const char * named, size_t * last_list) {
@@ -1004,6 +1015,10 @@ static void hop_relation(R * r, Ctx * c, const GDEFCORE_Module_Hop * hop,
     }
     where[i].column = v->column;
     where[i].value = v->value;
+    where[i].field = row_field_of(rel, col);
+    where[i].type = col->kind == GDEFCORE_RELATION_INTEGER
+                        ? GDEFSTOR_FIELD_INTEGER
+                        : GDEFSTOR_FIELD_TEXT;
   }
   if (r->rc == GDEFCORE_OK) {
     want.kind = kNodeRelation;
@@ -1012,6 +1027,8 @@ static void hop_relation(R * r, Ctx * c, const GDEFCORE_Module_Hop * hop,
     want.field = vd_dup(r, hop->relation, hop->relation_len);
     want.near = hop->near;
     want.far = hop->far;
+    want.near_field = row_field_of(rel, near);
+    want.far_field = row_field_of(rel, far);
     want.where = where;
     want.where_count = hop->where_count;
     want.list = 1;
@@ -1241,7 +1258,8 @@ static int walk(R * r, Ctx * c, const char * path, size_t len, char * full,
     leaf->fact = fact;
     leaf->type = fact == kFactId || fact == kFactCreator
                      ? GDEFSTOR_FIELD_REFERENCE
-                     : GDEFSTOR_FIELD_DATETIME;
+                 : fact == kFactPublished ? GDEFSTOR_FIELD_BOOLEAN
+                                          : GDEFSTOR_FIELD_DATETIME;
     leaf->governed = c->governed;
   } else if (c->is_value) {
     leaf->field = c->field;
@@ -1250,6 +1268,12 @@ static int walk(R * r, Ctx * c, const char * path, size_t len, char * full,
     leaf->personal = c->value.personal;
     leaf->translatable = c->value.translatable;
     leaf->governed = c->governed;
+    if (c->value.type == GDEFSTOR_FIELD_REFERENCE) {
+      for (i = 0; i < c->value.target_count; i++) {
+        leaf->targets[i] = c->value.targets[i];
+      }
+      leaf->target_count = c->value.target_count;
+    }
   } else {
     return 0;
   }

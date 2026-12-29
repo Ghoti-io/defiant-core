@@ -1079,6 +1079,13 @@
   GHOTIIO_DEFCORE(gdefcore_viewdef_explain_of)
 #define gdefcore_viewdef_bind \
   GHOTIIO_DEFCORE(gdefcore_viewdef_bind)
+#define gdefcore_viewdef_lower \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_lower)
+#define gdefcore_viewdef_query_free \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_query_free)
+#define gdefcore_plan_view_condition \
+  GHOTIIO_DEFCORE(gdefcore_plan_view_condition)
+#define gdefcore_plan_memory GHOTIIO_DEFCORE(gdefcore_plan_memory)
 #define gdefcore_condition_narrowing_uses \
   GHOTIIO_DEFCORE(gdefcore_condition_narrowing_uses)
 #define GDEFCORE_Chain GHOTIIO_DEFCORE(GDEFCORE_Chain)

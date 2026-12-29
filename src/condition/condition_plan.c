@@ -94,6 +94,8 @@ struct GDEFCORE_Plan {
   char * rels[GDEFCORE_CONDITION_MAX_RELATIONS * 8];
   size_t rel_lens[GDEFCORE_CONDITION_MAX_RELATIONS * 8];
   size_t nrels;
+  const CondViewPlan * view; /* a view's condition is being compiled */
+  int refused;
 };
 
 static void * plan_mem(GDEFCORE_Plan * p, size_t n) {
@@ -118,6 +120,10 @@ static void * plan_mem(GDEFCORE_Plan * p, size_t n) {
   c->used += n;
   out = c->u.data + at;
   return out;
+}
+
+void * gdefcore_plan_memory(GDEFCORE_Plan * plan, size_t size) {
+  return plan == NULL ? NULL : plan_mem(plan, size);
 }
 
 static char * plan_str(GDEFCORE_Plan * p, const char * s, size_t n) {
@@ -409,11 +415,17 @@ static const GDEFSTOR_QueryNode * pub_node(GDEFCORE_Plan * p, int value,
   const GDEFSTOR_QueryNode ** slot =
       outer ? (value ? &p->outer_pub1 : &p->outer_pub0)
             : (value ? &p->pub1 : &p->pub0);
+  const GDEFSTOR_QueryNode * fresh = NULL;
+  if (p->view != NULL) {
+    /* Each node's published fact is its own. */
+    slot = &fresh;
+  }
   if (*slot == NULL) {
     GDEFSTOR_QueryOperand l = meta_operand(GDEFSTOR_META_PUBLISHED,
         outer ? GDEFSTOR_QUERY_OUTER : 0);
     GDEFSTOR_Value v;
     GDEFSTOR_QueryOperand r;
+    l.node = p->view != NULL ? p->view->node : 0;
     memset(&v, 0, sizeof v);
     v.type = GDEFSTOR_FIELD_BOOLEAN;
     v.integer = value ? 1 : 0;
@@ -481,6 +493,12 @@ static int field_operand(GDEFCORE_Plan * p, const char * name, size_t name_len,
 /* A field with no value: it does not equal itself. */
 static const GDEFSTOR_QueryNode * field_none(GDEFCORE_Plan * p,
     const GDEFSTOR_QueryOperand * f) {
+  if (p->view != NULL) {
+    /* Over instances, "not equal to itself" is not "has no value". */
+    GDEFSTOR_QueryOperand none;
+    memset(&none, 0, sizeof none);
+    return mk_cmp(p, GDEFSTOR_QUERY_MISSING, f, &none);
+  }
   return mk_not(p, mk_cmp(p, GDEFSTOR_QUERY_EQ, f, f));
 }
 
@@ -561,7 +579,24 @@ typedef struct Op {
   int64_t now;         /* kNow */
   CondField f;         /* kField */
   GDEFSTOR_QueryOperand op; /* a field or a META fact */
+  const char * mac_field; /* a view's path: see CondViewOperand */
 } Op;
+
+/* What a path of a view's condition reads; 0, or 1 when it is unknown. */
+static int view_operand(GDEFCORE_Plan * p, const char * path, size_t len,
+    Op * out) {
+  CondViewOperand found;
+  memset(&found, 0, sizeof found);
+  if (p->view->path(p->view->ctx, path, len, &found) != 0 ||
+      !found.field.found || found.field.governed) {
+    return 1;
+  }
+  out->kind = kField;
+  out->f = found.field;
+  out->op = found.operand;
+  out->mac_field = found.mac_field;
+  return 0;
+}
 
 typedef struct VX {
   const GDEFSTOR_QueryNode * v;
@@ -582,10 +617,20 @@ static void make_operand(GDEFCORE_Plan * p, const GDEFCORE_Condition * c,
       out->len = node->str_len;
       return;
     case kType:
+      if (p->view != NULL && p->view->type_count > 1) {
+        /* Which of them the record is, it says. */
+        out->kind = kField;
+        out->f.found = 1;
+        out->f.type = GDEFSTOR_FIELD_TEXT;
+        out->op.kind = GDEFSTOR_QUERY_TYPE;
+        out->op.node = p->view->node;
+        out->op.flags = flag;
+        return;
+      }
       out->known = 1;
       out->has_text = 1;
-      out->text = p->type;
-      out->len = p->type_len;
+      out->text = p->view != NULL ? p->view->type : p->type;
+      out->len = p->view != NULL ? strlen(p->view->type) : p->type_len;
       return;
     case kNow: {
       char buf[32];
@@ -612,9 +657,11 @@ static void make_operand(GDEFCORE_Plan * p, const GDEFCORE_Condition * c,
       return;
     case kCreator:
       out->op = meta_operand(GDEFSTOR_META_CREATOR, flag);
+      out->op.node = p->view != NULL ? p->view->node : 0;
       return;
     case kRevCreator:
       out->op = meta_operand(GDEFSTOR_META_REVISION_WHO, flag);
+      out->op.node = p->view != NULL ? p->view->node : 0;
       return;
     case kState:
       return;
@@ -624,11 +671,31 @@ static void make_operand(GDEFCORE_Plan * p, const GDEFCORE_Condition * c,
       out->f.found = 1;
       out->f.type = GDEFSTOR_FIELD_DATETIME;
       out->op = meta_operand(GDEFSTOR_META_CREATED, flag);
+      out->op.node = p->view != NULL ? p->view->node : 0;
       return;
     case kField:
-      out->fail = field_operand(p, c->pool + node->str, node->str_len, &out->f,
-          &out->op);
+      if (p->view != NULL) {
+        out->fail = view_operand(p, c->pool + node->str, node->str_len, out);
+      } else {
+        out->fail = field_operand(p, c->pool + node->str, node->str_len,
+            &out->f, &out->op);
+      }
       out->op.flags |= flag;
+      return;
+    case kPath:
+      out->fail = p->view == NULL ||
+                  view_operand(p, c->pool + node->str, node->str_len, out);
+      out->op.flags |= flag;
+      return;
+    case kArg:
+      if (p->view == NULL) {
+        out->fail = 1;
+        return;
+      }
+      out->kind = kText;
+      out->known = 1;
+      out->has_text = p->view->arg(p->view->ctx, c->pool + node->str,
+          node->str_len, &out->text, &out->len);
       return;
     default:
       out->fail = 1;
@@ -808,6 +875,47 @@ static const GDEFSTOR_QueryNode * typed_cmp(GDEFCORE_Plan * p, int op,
                     : mk_cmp(p, cmp_op(op), &k, &field->op);
 }
 
+/* The operand's record holds @p plain: blind equality, the one reading of a
+ * personal value. The empty text is no value. */
+static const GDEFSTOR_QueryNode * personal_is(GDEFCORE_Plan * p, const Op * o,
+    const char * plain, size_t len) {
+  GDEFSTOR_QueryNode * n;
+  GDEFSTOR_QueryText * text;
+  uint8_t * mac;
+  GDEFCORE_Result rc;
+  if (len == 0) {
+    return field_none(p, &o->op);
+  }
+  if (p->view->subjects == NULL || o->mac_field == NULL) {
+    p->refused = 1;
+    return gdefcore_plan_constant(p, 0);
+  }
+  mac = (uint8_t *)plan_mem(p, GDEFCORE_SUBJECT_MAC_LEN);
+  text = (GDEFSTOR_QueryText *)plan_mem(p, sizeof *text);
+  if (mac == NULL || text == NULL) {
+    return NULL;
+  }
+  rc = gdefcore_subject_mac(p->view->subjects, o->mac_field,
+      strlen(o->mac_field), plain, len, mac);
+  if (rc != GDEFCORE_OK) {
+    p->refused = 1;
+    p->oom |= rc == GDEFCORE_ERR_OOM;
+    return gdefcore_plan_constant(p, 0);
+  }
+  text->bytes = mac;
+  text->len = GDEFCORE_SUBJECT_MAC_LEN;
+  n = new_node(p, GDEFSTOR_QUERY_BLIND);
+  if (n == NULL) {
+    return NULL;
+  }
+  n->left = o->op;
+  n->left.flags = 0;
+  n->right.kind = GDEFSTOR_QUERY_CONST;
+  n->right.texts = text;
+  n->right.text_count = 1;
+  return n;
+}
+
 static VX compile_cmp(GDEFCORE_Plan * p, const GDEFCORE_Condition * c,
     const CNode * n) {
   Op a;
@@ -819,6 +927,17 @@ static VX compile_cmp(GDEFCORE_Plan * p, const GDEFCORE_Condition * c,
   make_operand(p, c, &c->nodes[c->kids[n->first + 1]], &b, 0);
   if (a.fail || b.fail) {
     return failure(p);
+  }
+  if (p->view != NULL && ((a.kind == kField && a.f.personal) ||
+                             (b.kind == kField && b.f.personal))) {
+    const Op * mine = a.kind == kField && a.f.personal ? &a : &b;
+    const Op * other = mine == &a ? &b : &a;
+    if (op != kEq || !other->known) {
+      return failure(p);
+    }
+    r = other->has_text ? personal_is(p, mine, other->text, other->len)
+                        : gdefcore_plan_constant(p, 0);
+    return plain(n->op == kNe ? mk_not(p, r) : r);
   }
   if ((a.kind == kField && b.kind == kField &&
           !cond_types_meet(a.f.type, a.f.scale, b.f.type, b.f.scale)) ||
@@ -903,6 +1022,15 @@ static VX compile_in(GDEFCORE_Plan * p, const GDEFCORE_Condition * c,
       hit |= span_same(a.text, a.len, c->pool + m->str, m->str_len);
     }
     return plain(gdefcore_plan_constant(p, hit));
+  }
+  if (p->view != NULL && a.kind == kField && a.f.personal) {
+    const GDEFSTOR_QueryNode * some = gdefcore_plan_constant(p, 0);
+    for (k = 0; k < members && some != NULL; k++) {
+      const CNode * m = &c->nodes[c->kids[n->first + 1 + k]];
+      some = mk_or2(p, some,
+          personal_is(p, &a, c->pool + m->str, m->str_len));
+    }
+    return plain(some);
   }
   for (k = 0; k < members; k++) {
     const CNode * m = &c->nodes[c->kids[n->first + 1 + k]];
@@ -1262,4 +1390,29 @@ const GDEFSTOR_QueryNode * gdefcore_plan_condition(GDEFCORE_Plan * plan,
     return r.v;
   }
   return mk_and2(plan, r.v, mk_not(plan, r.x));
+}
+
+const GDEFSTOR_QueryNode * gdefcore_plan_view_condition(GDEFCORE_Plan * plan,
+    const GDEFCORE_Condition * condition, const CondViewPlan * view,
+    int * refused) {
+  VX r;
+  const GDEFSTOR_QueryNode * out = NULL;
+  if (plan == NULL || condition == NULL || view == NULL || refused == NULL) {
+    return NULL;
+  }
+  plan->view = view;
+  plan->refused = 0;
+  r = compile_node(plan, condition, condition->root);
+  if (!plan->oom && !plan->unsupported) {
+    if (r.v == NULL) {
+      plan->unsupported = 1;
+    } else if (r.x == NULL) {
+      out = r.v;
+    } else {
+      out = mk_and2(plan, r.v, mk_not(plan, r.x));
+    }
+  }
+  plan->view = NULL;
+  *refused = plan->refused;
+  return out;
 }

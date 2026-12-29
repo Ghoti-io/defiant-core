@@ -116,6 +116,16 @@ TEST_F(ViewDefs, AShortReverseStepIsSavedInFull) {
   EXPECT_EQ("", Why(v));
 }
 
+TEST_F(ViewDefs, ThePublishedFactIsABoolean) {
+  V v = Example();
+  v.Filter("(= (path \"@published\") \"true\")");
+  EXPECT_EQ("", Why(v));
+  /* It was a date and time, which has an order. */
+  v = Example();
+  v.Filter("(< (path \"@published\") \"2026-01-01T00:00:00Z\")");
+  EXPECT_NE("", Why(v));
+}
+
 TEST_F(ViewDefs, PathsThatAreRefusedNameThePathAndTheReason) {
   const struct {
     const char * path;

@@ -111,8 +111,8 @@ that places one is the web layer's story.
 `viewdef.h` is a second, richer way to say what a view lists: values reached by
 **paths** through references, reverse references, lists and relations, with
 list settings, filters, offered sorts, arguments and a permission. A
-definition is checked and stored; nothing runs one yet. `core.query`, above,
-is unchanged.
+definition is checked and stored; no public call runs one yet. `core.query`,
+above, is unchanged.
 
 The header states the path syntax, the caps, what is closed to every
 definition and what "no value" means.
@@ -154,3 +154,29 @@ draft, by an undo or by an import:
   changeset, checks no view. Unpublishing a view checks nothing, so one that
   no longer resolves can be taken down.
 
+
+### The query a view becomes
+
+A resolved definition is lowered, for one request, to the one nested query of
+the storage port (`nested_query.h` in defiant-storage), so that a page of
+records with their lists is one call of the backend however many records it
+has. The lowering adds no access rule: it compiles the definition and nothing
+else.
+
+- Each step of a path is a node: the items of a list, the record a reference
+  names, the records that refer to this one, the rows of a relation and the
+  record at their other end, and the creator's account. A relation is read
+  from its published rows, matched by its name and the hop's constants.
+- A hop's condition narrows the records that step reaches. Under a list of
+  references, an item whose record is not reached is not an item.
+- A reference read as a value (shown, filtered on, sorted by, or an operand of
+  a trim) is read as the record it names. A record that is deleted or was
+  never saved gives its id to nothing, and a list of references drops it.
+- A required filter whose argument has no value gives no rows; an optional one
+  is left out. A list's trim works the same way on that list's items.
+- The sort is the one named, else the first offered; an unknown name is
+  refused. Records that tie are in creation order.
+- Every list shown is capped, at its own cap or the caller's. A caller's row
+  budget refuses a result larger than it.
+- A condition on a personal value is compared by its blind value, and is
+  refused where no subject keys are given.

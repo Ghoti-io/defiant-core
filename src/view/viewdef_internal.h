@@ -96,6 +96,8 @@ enum {
 typedef struct VdWhere {
   const char * column;
   const char * value;
+  const char * field; /* the row's field that holds the column */
+  int type;           /* and what it holds there */
 } VdWhere;
 
 typedef struct VdCond VdCond;
@@ -110,6 +112,9 @@ typedef struct VdNode {
   const char * type; /* REVERSE: the referring type */
   const char * near; /* RELATION: the column matched to this record */
   const char * far;  /* RELATION: the column that names the records reached */
+  /* RELATION: the row's fields that hold @ref near and @ref far. */
+  const char * near_field;
+  const char * far_field;
   VdWhere * where;   /* RELATION */
   size_t where_count;
   VdCond * cond;     /* a named path's condition on the record reached */
@@ -142,6 +147,9 @@ typedef struct VdLeaf {
   int personal;
   int governed;       /* it, or a step to it, is governed by a callback */
   int translatable;
+  /* A reference: the types it may name. */
+  const char * targets[GDEFCORE_VD_TARGETS];
+  size_t target_count;
 } VdLeaf;
 
 /* One `(path ...)` or `field.x` of a condition, by the text as it stands. */

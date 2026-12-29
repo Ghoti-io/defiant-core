@@ -33,6 +33,8 @@
 #define GHOTI_IO_GDEFCORE_SRC_CONDITION_CONDITION_VIEW_H
 
 #include <ghoti.io/defiant-core/condition.h>
+#include <ghoti.io/defiant-core/plan.h>
+#include <ghoti.io/defiant-core/subject.h>
 
 #include <stddef.h>
 
@@ -101,6 +103,44 @@ int gdefcore_condition_view_word(const GDEFCORE_Condition * condition,
 
 /* Whether @p condition writes `principal`. */
 int gdefcore_condition_view_principal(const GDEFCORE_Condition * condition);
+
+/* ---- compiled for a run -------------------------------------------------- */
+
+/* What a path of a view's condition reads in the nested query. */
+typedef struct CondViewOperand {
+  GDEFSTOR_QueryOperand operand; /* it names its node */
+  CondField field;
+  /* The field a personal value's MAC is made under. */
+  const char * mac_field;
+} CondViewOperand;
+
+/* What a view's condition is compiled against. */
+typedef struct CondViewPlan {
+  void * ctx;
+  /* The operand path @p path reaches: 0, or nonzero for a path unknown. */
+  int (*path)(void * ctx, const char * path, size_t len,
+      CondViewOperand * out);
+  /* The value of `$name` for this request: 1 with it, 0 with none. */
+  int (*arg)(void * ctx, const char * name, size_t len, const char ** out,
+      size_t * out_len);
+  size_t node; /* the scope: the node whose record `state`, `creator` mean */
+  /* The record types of the scope; with one, `type` is a constant. */
+  const char * type;
+  size_t type_count;
+  /* For `=`, `!=` and `in` on personal values; NULL refuses them. */
+  GDEFCORE_Subjects * subjects;
+} CondViewPlan;
+
+/* The condition as a path predicate of nested_query.h, as
+ * gdefcore_plan_condition() compiles a grant's. NULL on a failure the plan
+ * remembers (gdefcore_plan_oom(), _unsupported()) or with @p refused set: a
+ * personal value compared without subjects. */
+const GDEFSTOR_QueryNode * gdefcore_plan_view_condition(GDEFCORE_Plan * plan,
+    const GDEFCORE_Condition * condition, const CondViewPlan * view,
+    int * refused);
+
+/* Memory that lives as long as @p plan; NULL when there is none. */
+void * gdefcore_plan_memory(GDEFCORE_Plan * plan, size_t size);
 
 #ifdef __cplusplus
 }
