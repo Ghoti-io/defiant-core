@@ -32,6 +32,8 @@
 #include "grants_fixture.h"
 #include "size_structs.h"
 
+#include "../src/condition/condition_view.h"
+
 #include <fstream>
 #include <sstream>
 
@@ -467,6 +469,38 @@ TEST_F(Relations, TheValidatorChecksTheRelationTheArityAndTheKinds) {
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];
   ASSERT_EQ(GDEFCORE_OK, gdefcore_id_generate(id));
   EXPECT_EQ("ok", Check(std::string("(related \"t.editor\" (\"") + id + "\" _))"));
+}
+
+/* A view's arguments in a relation's columns stand for what a column holds. */
+TEST_F(Relations, AViewsArgumentsStandForTheColumns) {
+  Boot(false);
+  static std::string told;
+  told.clear();
+  CondViewLookup lookup = {NULL,
+      [](void *, const char *, size_t, size_t, CondField * out,
+          const char **) {
+        out->found = 1;
+        out->type = GDEFSTOR_FIELD_TEXT;
+        return 0;
+      },
+      [](void *, const char * name, size_t len, size_t, int type, int,
+          const char **) {
+        told += std::string(name, len) + ":" + std::to_string(type) + " ";
+        return 0;
+      }};
+  const std::string text = "(related \"t.editor\" ($who $group))";
+  GDEFCORE_Condition * c = NULL;
+  GDEFCORE_Condition_Error err;
+  memset(&err, 0, sizeof err);
+  err.size = sizeof err;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_condition_parse(text.data(), text.size(), &c, NULL));
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_condition_validate_view(catalog_, c, kPost,
+      strlen(kPost), NULL, &lookup, &err)) << (err.message == NULL ? "" : err.message);
+  EXPECT_EQ("who:" + std::to_string(GDEFSTOR_FIELD_REFERENCE) + " group:" +
+                std::to_string(GDEFSTOR_FIELD_TEXT) + " ",
+      told);
+  gdefcore_condition_free(c);
 }
 
 TEST_F(Relations, ParsingHasItsLimitsAndItsOwnMessages) {

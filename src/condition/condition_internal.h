@@ -32,6 +32,8 @@
 #include <ghoti.io/defiant-core/condition.h>
 #include <ghoti.io/defiant-core/entity.h>
 
+#include "condition_view.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -55,7 +57,9 @@ enum {
   kInt,
   kRelated,     /* (related "name" (operand ...)): kids[0] is the name, a kText */
   kAny,         /* `_` in a related: this column is free */
-  kCreated      /* created: when the entity was made, a date-time */
+  kCreated,     /* created: when the entity was made, a date-time */
+  kPath,        /* (path "..."): a value a view reaches from the record */
+  kArg          /* $name: a view's argument */
 };
 
 /* A comparison operator, in the node's op member. */
@@ -97,6 +101,7 @@ struct GDEFCORE_Condition {
   uint16_t root;
   uint32_t pool_len;
   unsigned uses;
+  uint8_t view_only; /* writes a path or an argument */
   CNode nodes[kMaxNodes];
   uint16_t kids[kMaxNodes];
   char pool[kMaxPool];
@@ -125,16 +130,6 @@ int cond_parse_int(const char * p, size_t n, int64_t * out);
  *   fields of different types) fails: it holds for nothing, `not` included,
  *   and gdefcore_condition_validate() refuses it.
  */
-typedef struct CondField {
-  int found;
-  int personal;
-  /* An access callback governs it (story A6): never read by a condition. */
-  int governed;
-  int many;
-  int type;
-  int scale;
-} CondField;
-
 /* What a field of the type is. 0, or 1 when the type cannot be read. */
 int cond_field_info(GDEFCORE_Catalog * catalog, const char * type,
     size_t type_len, const char * name, size_t name_len, CondField * out);

@@ -765,6 +765,14 @@ int gdefcore_condition_eval_with(GDEFCORE_Catalog * catalog,
       return 0;
     }
   }
+  /* A path or an argument means something only to the view that fills it in.
+   * Met anywhere else it grants nothing, whatever stands around it. */
+  if (condition->view_only) {
+    if (out_failed != NULL) {
+      *out_failed = 1;
+    }
+    return 0;
+  }
   local = *subject;
   memset(&ctx, 0, sizeof ctx);
   ctx.values = values;
@@ -823,8 +831,8 @@ int gdefcore_condition_reads_record(const GDEFCORE_Condition * condition) {
   size_t i;
   for (i = 0; i < condition->nnodes; i++) {
     int kind = condition->nodes[i].kind;
-    if (kind == kField || kind == kState || kind == kRevCreator ||
-        kind == kCreated) {
+    if (kind == kField || kind == kPath || kind == kState ||
+        kind == kRevCreator || kind == kCreated) {
       return 1;
     }
   }
@@ -839,6 +847,10 @@ int gdefcore_condition_eval_new(GDEFCORE_Catalog * catalog,
   size_t principal_len = 0;
   int r;
   *out_failed = 0;
+  if (condition->view_only) {
+    *out_failed = 1;
+    return 0;
+  }
   memset(&ctx, 0, sizeof ctx);
   ctx.catalog = catalog;
   ctx.request = request;

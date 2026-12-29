@@ -1243,6 +1243,11 @@ const GDEFSTOR_QueryNode * gdefcore_plan_condition(GDEFCORE_Plan * plan,
   if (plan == NULL || condition == NULL) {
     return NULL;
   }
+  if (condition->view_only) {
+    /* As the evaluator: no record, and the list's caller is told. */
+    plan->failed = 1;
+    return gdefcore_plan_constant(plan, 0);
+  }
   r = compile_node(plan, condition, condition->root);
   if (plan->oom || plan->unsupported) {
     return NULL;

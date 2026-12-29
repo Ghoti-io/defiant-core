@@ -89,6 +89,15 @@ static const char kMsgNoType[] = "no such type";
 static const char kMsgNoState[] = "no such state";
 static const char kMsgOrderType[] =
     "only a number, a date or a date-time field can be compared by order";
+static const char kMsgPathForm[] = "path is written (path \"a.path\")";
+static const char kMsgArgName[] = "an argument name was expected after $";
+static const char kMsgViewOnly[] =
+    "a path and an argument are only for a view's filter";
+static const char kMsgPersonal[] =
+    "a personal field is compared only with = or in, against constants and "
+    "arguments";
+static const char kMsgArgType[] =
+    "an argument is compared with something that says what it is";
 static const char kMsgSearched[] =
     "contains and starts-with take text fields and text constants";
 static const char kMsgFieldTypes[] =
@@ -400,6 +409,70 @@ static int make_int(Parser * p, size_t start, size_t n) {
   return idx;
 }
 
+/* An argument: p->pos is at the `$`. */
+static int parse_arg(Parser * p) {
+  size_t at = p->pos;
+  size_t n;
+  int idx;
+  uint32_t off;
+  p->pos += 1;
+  while (p->pos < p->len &&
+         ((p->s[p->pos] >= 'a' && p->s[p->pos] <= 'z') ||
+             (p->s[p->pos] >= '0' && p->s[p->pos] <= '9') ||
+             p->s[p->pos] == '-' || p->s[p->pos] == '_')) {
+    p->pos += 1;
+  }
+  n = p->pos - at - 1;
+  if (n == 0 || n > kMaxFieldName ||
+      (p->pos < p->len && !is_delim(p->s[p->pos]))) {
+    return fail(p, at, kMsgArgName);
+  }
+  idx = new_node(p, kArg, at);
+  if (idx < 0 || pool_put(p, p->s + at + 1, n, at, &off) < 0) {
+    return -1;
+  }
+  p->c->nodes[idx].str = off;
+  p->c->nodes[idx].str_len = (uint32_t)n;
+  p->c->view_only = 1;
+  return idx;
+}
+
+/* (path "..."): p->pos is at the parenthesis. */
+static int parse_path(Parser * p) {
+  size_t open = p->pos;
+  size_t start;
+  size_t n;
+  int got;
+  int idx;
+  p->pos += 1;
+  got = read_atom(p, &start, &n);
+  if (got < 0) {
+    return -1;
+  }
+  if (got == 0 || !word_is(p->s + start, n, "path")) {
+    return fail(p, open, kMsgOperand);
+  }
+  skip_ws(p);
+  if (p->pos >= p->len || p->s[p->pos] != '"') {
+    return fail(p, p->pos, kMsgPathForm);
+  }
+  idx = parse_text(p);
+  if (idx < 0) {
+    return -1;
+  }
+  skip_ws(p);
+  if (p->c->nodes[idx].str_len == 0 || p->pos >= p->len ||
+      p->s[p->pos] != ')') {
+    return fail(p, p->pos, kMsgPathForm);
+  }
+  p->pos += 1;
+  p->c->nodes[idx].kind = kPath;
+  p->c->nodes[idx].pos = (uint32_t)open;
+  p->c->uses |= GDEFCORE_CONDITION_USES_ENTITY;
+  p->c->view_only = 1;
+  return idx;
+}
+
 static int parse_operand(Parser * p) {
   size_t start;
   size_t n;
@@ -411,6 +484,12 @@ static int parse_operand(Parser * p) {
   }
   if (p->s[p->pos] == '"') {
     return parse_text(p);
+  }
+  if (p->s[p->pos] == '$') {
+    return parse_arg(p);
+  }
+  if (p->s[p->pos] == '(') {
+    return parse_path(p);
   }
   got = read_atom(p, &start, &n);
   if (got < 0) {
@@ -513,6 +592,9 @@ static int parse_const(Parser * p) {
   if (p->s[p->pos] == '"') {
     return parse_text(p);
   }
+  if (p->s[p->pos] == '$') {
+    return parse_arg(p);
+  }
   got = read_atom(p, &start, &n);
   if (got < 0) {
     return -1;
@@ -567,7 +649,7 @@ static int cmp_op(const char * s, size_t n) {
 /* Whether an operand of this kind can be a text that is searched or looked
  * for. A field's type is the validator's to check. */
 static int searchable(int kind) {
-  return kind == kText || kind == kField;
+  return kind == kText || kind == kField || kind == kPath || kind == kArg;
 }
 
 static int parse_expr(Parser * p, int depth) {
@@ -893,6 +975,7 @@ unsigned gdefcore_condition_narrowing_uses(
     switch (idle[i] ? 0 : condition->nodes[i].kind) {
       case kState:
       case kField:
+      case kPath:
       case kCreated:
         uses |= GDEFCORE_CONDITION_USES_ENTITY;
         break;
@@ -1037,20 +1120,161 @@ static int field_usable(GDEFCORE_Catalog * catalog, const char * type,
   return out->found && !out->personal && !out->governed;
 }
 
-/* 1 when the operand is typed as a field is: a usable field, or `created`.
- * Its type in @p out. */
-static int operand_typed(GDEFCORE_Catalog * catalog, const char * type,
-    size_t type_len, const GDEFCORE_Condition * c, const CNode * node,
-    CondField * out) {
+/* What a validation knows: the type a grant's condition reads, or what a
+ * view's caller says its paths and arguments are. */
+typedef struct Typer {
+  GDEFCORE_Catalog * catalog;
+  const char * type;
+  size_t type_len;
+  const CondViewLookup * view; /* NULL for a grant */
+} Typer;
+
+/* 1 when the node is a value of the record that the condition may read, with
+ * what it is in @p out. A view's `field.x` is the path `x`. */
+static int value_of(const Typer * t, const GDEFCORE_Condition * c,
+    const CNode * node, CondField * out) {
+  const char * why = NULL;
+  memset(out, 0, sizeof *out);
+  if (t->view != NULL) {
+    if (node->kind != kField && node->kind != kPath) {
+      return 0;
+    }
+    return t->view->path(t->view->ctx, c->pool + node->str, node->str_len,
+               node->pos, out, &why) == 0 &&
+           out->found && !out->governed;
+  }
+  return node->kind == kField && t->type != NULL &&
+         field_usable(t->catalog, t->type, t->type_len, c->pool + node->str,
+             node->str_len, out);
+}
+
+/* 1 when the operand is typed as a field is: a value of the record, or
+ * `created`. Its type in @p out. */
+static int operand_typed(const Typer * t, const GDEFCORE_Condition * c,
+    const CNode * node, CondField * out) {
   if (node->kind == kCreated) {
     memset(out, 0, sizeof *out);
     out->found = 1;
     out->type = GDEFSTOR_FIELD_DATETIME;
     return 1;
   }
-  return node->kind == kField &&
-         field_usable(catalog, type, type_len, c->pool + node->str,
-             node->str_len, out);
+  return value_of(t, c, node, out);
+}
+
+/* What an argument compared with @p node stands for. 0 when @p node says
+ * nothing about it (another argument, or a value refused elsewhere). */
+static int type_beside(const Typer * t, const GDEFCORE_Condition * c,
+    const CNode * node, int * type, int * scale) {
+  CondField f;
+  *scale = 0;
+  switch (node->kind) {
+    case kText:
+    case kType:
+    case kState:
+      *type = GDEFSTOR_FIELD_TEXT;
+      return 1;
+    case kInt:
+    case kNow:
+      *type = GDEFSTOR_FIELD_INTEGER;
+      return 1;
+    case kPrincipal:
+    case kCreator:
+    case kRevCreator:
+      *type = GDEFSTOR_FIELD_REFERENCE;
+      return 1;
+    default:
+      if (!operand_typed(t, c, node, &f)) {
+        return 0;
+      }
+      *type = f.type;
+      *scale = f.scale;
+      return 1;
+  }
+}
+
+static int tell_arg(const Typer * t, const GDEFCORE_Condition * c,
+    const CNode * node, int type, int scale,
+    GDEFCORE_Condition_Error * out_error) {
+  const char * why = NULL;
+  if (t->view->arg(t->view->ctx, c->pool + node->str, node->str_len, node->pos,
+          type, scale, &why) != 0) {
+    set_error(out_error, node->pos, why != NULL ? why : kMsgArgType);
+    return -1;
+  }
+  return 0;
+}
+
+/* Types the arguments of one `=`, `!=`, ordering, search or `in`. */
+static int type_args(const Typer * t, const GDEFCORE_Condition * c,
+    const CNode * node, GDEFCORE_Condition_Error * out_error) {
+  const CNode * first = &c->nodes[c->kids[node->first]];
+  size_t k;
+  for (k = 0; k < node->count; k++) {
+    const CNode * arg = &c->nodes[c->kids[node->first + k]];
+    int type = GDEFSTOR_FIELD_TEXT;
+    int scale = 0;
+    int known = 0;
+    size_t other;
+    if (arg->kind != kArg) {
+      continue;
+    }
+    if (node->kind == kCmp && cond_op_searches(node->op)) {
+      known = 1; /* a search reads texts */
+    } else if (node->kind == kCmp) {
+      known = type_beside(t, c, &c->nodes[c->kids[node->first + 1 - k]], &type,
+          &scale);
+    } else if (k > 0 && first->kind != kArg) {
+      known = type_beside(t, c, first, &type, &scale);
+    } else {
+      /* The first operand of an `in`, or a member beside one that is an
+       * argument too: the members say. */
+      for (other = 1; other < node->count && !known; other++) {
+        known = type_beside(t, c, &c->nodes[c->kids[node->first + other]],
+            &type, &scale);
+      }
+    }
+    if (!known) {
+      set_error(out_error, arg->pos, kMsgArgType);
+      return -1;
+    }
+    if (node->kind == kCmp && cond_op_orders(node->op) &&
+        !cond_numeric_type(type)) {
+      set_error(out_error, arg->pos, kMsgOrderType);
+      return -1;
+    }
+    if (tell_arg(t, c, arg, type, scale, out_error) != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+/* A view may show a personal value but compares it only with `=`, `!=` and
+ * `in`, against constants and arguments: anything else would tell values
+ * apart one comparison at a time. */
+static int personal_ok(const Typer * t, const GDEFCORE_Condition * c,
+    const CNode * node, GDEFCORE_Condition_Error * out_error) {
+  size_t k;
+  for (k = 0; k < node->count; k++) {
+    const CNode * value = &c->nodes[c->kids[node->first + k]];
+    CondField f;
+    int allowed = 0;
+    if (!value_of(t, c, value, &f) || !f.personal) {
+      continue;
+    }
+    if (node->kind == kIn) {
+      allowed = k == 0;
+    } else if (node->kind == kCmp && (node->op == kEq || node->op == kNe)) {
+      const CNode * other = &c->nodes[c->kids[node->first + 1 - k]];
+      allowed = other->kind == kText || other->kind == kInt ||
+                other->kind == kArg;
+    }
+    if (!allowed) {
+      set_error(out_error, value->pos, kMsgPersonal);
+      return -1;
+    }
+  }
+  return 0;
 }
 
 static int state_name_ok(const char * s, size_t n) {
@@ -1058,9 +1282,8 @@ static int state_name_ok(const char * s, size_t n) {
 }
 
 /* Whether an operand can be what a relation column holds. */
-static int operand_suits(GDEFCORE_Catalog * catalog, const char * type,
-    size_t type_len, const GDEFCORE_Condition * c, const CNode * node,
-    int kind) {
+static int operand_suits(const Typer * t, const GDEFCORE_Condition * c,
+    const CNode * node, int kind) {
   char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
   CondField f;
   int64_t v;
@@ -1068,12 +1291,11 @@ static int operand_suits(GDEFCORE_Catalog * catalog, const char * type,
     case kAny:
       return 1;
     case kField:
+    case kPath:
       /* A relation row keeps its columns as texts and integers: a field
        * meets a column of its own kind. An unusable field is refused as
-       * that, below. */
-      if (type == NULL ||
-          !field_usable(catalog, type, type_len, c->pool + node->str,
-              node->str_len, &f)) {
+       * that, elsewhere. */
+      if (!value_of(t, c, node, &f)) {
         return 1;
       }
       if (kind == GDEFCORE_RELATION_INTEGER) {
@@ -1107,10 +1329,10 @@ static int operand_suits(GDEFCORE_Catalog * catalog, const char * type,
   }
 }
 
-static GDEFCORE_Result check_related(GDEFCORE_Catalog * catalog,
+static GDEFCORE_Result check_related(const Typer * t,
     const GDEFCORE_Condition * condition, const CNode * node,
-    const char * type, size_t type_len,
     const GDEFCORE_Changeset * projection, GDEFCORE_Condition_Error * out_error) {
+  GDEFCORE_Catalog * catalog = t->catalog;
   const CNode * name = &condition->nodes[condition->kids[node->first]];
   GDEFCORE_Host * host = gdefcore_catalog_host(catalog);
   const GDEFCORE_Module_Declared_Relation ** items = NULL;
@@ -1148,8 +1370,18 @@ static GDEFCORE_Result check_related(GDEFCORE_Catalog * catalog,
   } else {
     for (k = 1; k < node->count; k++) {
       const CNode * operand = &condition->nodes[condition->kids[node->first + k]];
-      if (!operand_suits(catalog, type, type_len, condition, operand,
-              found->columns[k - 1].kind)) {
+      int column = found->columns[k - 1].kind;
+      if (operand->kind == kArg) {
+        int type = column == GDEFCORE_RELATION_ENTITY
+                       ? GDEFSTOR_FIELD_REFERENCE
+                   : column == GDEFCORE_RELATION_INTEGER
+                       ? GDEFSTOR_FIELD_INTEGER
+                       : GDEFSTOR_FIELD_TEXT;
+        if (tell_arg(t, condition, operand, type, 0, out_error) != 0) {
+          out = GDEFCORE_ERR_INVALID;
+          break;
+        }
+      } else if (!operand_suits(t, condition, operand, column)) {
         set_error(out_error, operand->pos, kMsgRelOperand);
         out = GDEFCORE_ERR_INVALID;
         break;
@@ -1167,28 +1399,32 @@ GDEFCORE_Result gdefcore_condition_validate(GDEFCORE_Catalog * catalog,
       type_name_len, NULL, out_error);
 }
 
-GDEFCORE_Result gdefcore_condition_validate_in(GDEFCORE_Catalog * catalog,
-    const GDEFCORE_Condition * condition, const char * type_name,
-    size_t type_name_len, const GDEFCORE_Changeset * projection,
+static GDEFCORE_Result validate(const Typer * t,
+    const GDEFCORE_Condition * condition,
+    const GDEFCORE_Changeset * projection,
     GDEFCORE_Condition_Error * out_error) {
+  GDEFCORE_Catalog * catalog = t->catalog;
+  const char * type_name = t->type;
+  size_t type_name_len = t->type_len;
   size_t i;
-  if (catalog == NULL || condition == NULL) {
-    set_error(out_error, 0, kMsgExpr);
-    return GDEFCORE_ERR_INVALID;
-  }
+  /* What each value of the record is, before anything that compares it. */
   for (i = 0; i < condition->nnodes; i++) {
     const CNode * node = &condition->nodes[i];
-    if (node->kind == kRelated) {
-      GDEFCORE_Result rc = check_related(catalog, condition, node, type_name,
-          type_name_len, projection, out_error);
-      if (rc != GDEFCORE_OK) {
-        return rc;
+    const char * why = NULL;
+    CondField f;
+    memset(&f, 0, sizeof f);
+    if (t->view != NULL && (node->kind == kField || node->kind == kPath)) {
+      if (t->view->path(t->view->ctx, condition->pool + node->str,
+              node->str_len, node->pos, &f, &why) != 0) {
+        set_error(out_error, node->pos, why != NULL ? why : kMsgNoField);
+        return GDEFCORE_ERR_INVALID;
       }
-      continue;
-    }
-    if (node->kind == kField) {
-      CondField f;
-      memset(&f, 0, sizeof f);
+      if (!f.found || f.governed) {
+        set_error(out_error, node->pos,
+            f.found ? kMsgGoverned : kMsgNoField);
+        return GDEFCORE_ERR_INVALID;
+      }
+    } else if (t->view == NULL && node->kind == kField) {
       if (type_name == NULL ||
           !field_usable(catalog, type_name, type_name_len,
               condition->pool + node->str, node->str_len, &f)) {
@@ -1202,7 +1438,26 @@ GDEFCORE_Result gdefcore_condition_validate_in(GDEFCORE_Catalog * catalog,
         return GDEFCORE_ERR_INVALID;
       }
     }
-    if (node->kind == kCmp && type_name != NULL) {
+  }
+  for (i = 0; i < condition->nnodes; i++) {
+    const CNode * node = &condition->nodes[i];
+    if (node->kind == kRelated) {
+      GDEFCORE_Result rc = check_related(t, condition, node, projection,
+          out_error);
+      if (rc != GDEFCORE_OK) {
+        return rc;
+      }
+      if (t->view != NULL && personal_ok(t, condition, node, out_error) != 0) {
+        return GDEFCORE_ERR_INVALID;
+      }
+      continue;
+    }
+    if (t->view != NULL && (node->kind == kCmp || node->kind == kIn) &&
+        (personal_ok(t, condition, node, out_error) != 0 ||
+            type_args(t, condition, node, out_error) != 0)) {
+      return GDEFCORE_ERR_INVALID;
+    }
+    if (node->kind == kCmp && (type_name != NULL || t->view != NULL)) {
       /* Typed comparisons (access SPEC decision 12): an ordering needs a
        * number or a time on every field side, two fields one type. A field
        * that is not usable is refused by its own node. */
@@ -1210,10 +1465,8 @@ GDEFCORE_Result gdefcore_condition_validate_in(GDEFCORE_Catalog * catalog,
       const CNode * b = &condition->nodes[condition->kids[node->first + 1]];
       CondField fa;
       CondField fb;
-      int ha = operand_typed(catalog, type_name, type_name_len, condition, a,
-          &fa);
-      int hb = operand_typed(catalog, type_name, type_name_len, condition, b,
-          &fb);
+      int ha = operand_typed(t, condition, a, &fa);
+      int hb = operand_typed(t, condition, b, &fb);
       int ordered = cond_op_orders(node->op);
       if (cond_op_searches(node->op)) {
         if (ha && fa.type != GDEFSTOR_FIELD_TEXT) {
@@ -1273,6 +1526,43 @@ GDEFCORE_Result gdefcore_condition_validate_in(GDEFCORE_Catalog * catalog,
     }
   }
   return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_condition_validate_in(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_Condition * condition, const char * type_name,
+    size_t type_name_len, const GDEFCORE_Changeset * projection,
+    GDEFCORE_Condition_Error * out_error) {
+  Typer t = {catalog, type_name, type_name_len, NULL};
+  size_t i;
+  size_t first = SIZE_MAX;
+  if (catalog == NULL || condition == NULL) {
+    set_error(out_error, 0, kMsgExpr);
+    return GDEFCORE_ERR_INVALID;
+  }
+  for (i = 0; condition->view_only && i < condition->nnodes; i++) {
+    const CNode * node = &condition->nodes[i];
+    if ((node->kind == kPath || node->kind == kArg) && node->pos < first) {
+      first = node->pos;
+    }
+  }
+  if (first != SIZE_MAX) {
+    set_error(out_error, first, kMsgViewOnly);
+    return GDEFCORE_ERR_INVALID;
+  }
+  return validate(&t, condition, projection, out_error);
+}
+
+GDEFCORE_Result gdefcore_condition_validate_view(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_Condition * condition, const char * type_name,
+    size_t type_name_len, const GDEFCORE_Changeset * projection,
+    const CondViewLookup * lookup, GDEFCORE_Condition_Error * out_error) {
+  Typer t = {catalog, type_name, type_name_len, lookup};
+  if (catalog == NULL || condition == NULL || lookup == NULL ||
+      lookup->path == NULL || lookup->arg == NULL) {
+    set_error(out_error, 0, kMsgExpr);
+    return GDEFCORE_ERR_INVALID;
+  }
+  return validate(&t, condition, projection, out_error);
 }
 
 /* ---- text buffers ----------------------------------------------------- */
@@ -1479,6 +1769,15 @@ static void render(const GDEFCORE_Condition * c, int idx, Buf * out) {
       break;
     case kText:
       buf_quoted(out, c->pool + node->str, node->str_len);
+      break;
+    case kPath:
+      buf_str(out, "(path ");
+      buf_quoted(out, c->pool + node->str, node->str_len);
+      buf_str(out, ")");
+      break;
+    case kArg:
+      buf_str(out, "$");
+      buf_add(out, c->pool + node->str, node->str_len);
       break;
     case kInt:
       buf_add(out, c->pool + node->str, node->str_len);
@@ -1751,6 +2050,18 @@ static void say_operand(const GDEFCORE_Condition * c, int idx, Buf * out) {
       buf_str(out, "the ");
       buf_add(out, c->pool + node->str, node->str_len);
       buf_str(out, " field");
+      break;
+    case kPath:
+      buf_str(out, "the path ");
+      if (plain_word(c->pool + node->str, node->str_len)) {
+        buf_add(out, c->pool + node->str, node->str_len);
+      } else {
+        buf_quoted(out, c->pool + node->str, node->str_len);
+      }
+      break;
+    case kArg:
+      buf_str(out, "the argument ");
+      buf_add(out, c->pool + node->str, node->str_len);
       break;
     case kInt:
       buf_add(out, c->pool + node->str, node->str_len);

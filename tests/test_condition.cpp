@@ -38,6 +38,8 @@
 
 #include "size_structs.h"
 
+#include "../src/condition/condition_view.h"
+
 #include <gtest/gtest.h>
 
 #include "declare_languages.h"
@@ -356,6 +358,80 @@ GDEFCORE_Condition * P(const std::string & text) {
   EXPECT_EQ(GDEFCORE_OK,
       gdefcore_condition_parse(text.data(), text.size(), &c, NULL)) << text;
   return c;
+}
+
+/* What a view's resolver would say: the paths it follows, and each
+ * argument's one kind. */
+struct FakeView {
+  std::map<std::string, std::string> args; /* name -> "type/scale" */
+  std::vector<std::string> paths;
+
+  static int Path(void * ctx, const char * path, size_t len, size_t offset,
+      CondField * out, const char ** why) {
+    FakeView * v = static_cast<FakeView *>(ctx);
+    const std::string p(path, len);
+    (void)offset;
+    v->paths.push_back(p);
+    out->found = 1;
+    if (p == "title" || p == "group" || p == "writer.name") {
+      out->type = GDEFSTOR_FIELD_TEXT;
+    } else if (p == "rank") {
+      out->type = GDEFSTOR_FIELD_INTEGER;
+    } else if (p == "@published") {
+      out->type = GDEFSTOR_FIELD_DATETIME;
+    } else if (p == "writer") {
+      out->type = GDEFSTOR_FIELD_REFERENCE;
+    } else if (p == "ssn") {
+      out->type = GDEFSTOR_FIELD_TEXT;
+      out->personal = 1;
+    } else if (p == "gov") {
+      out->type = GDEFSTOR_FIELD_TEXT;
+      out->governed = 1;
+    } else {
+      *why = "no such path";
+      return 1;
+    }
+    return 0;
+  }
+
+  static int Arg(void * ctx, const char * name, size_t len, size_t offset,
+      int type, int scale, const char ** why) {
+    FakeView * v = static_cast<FakeView *>(ctx);
+    const std::string is = std::to_string(type) + "/" + std::to_string(scale);
+    auto put = v->args.emplace(std::string(name, len), is);
+    (void)offset;
+    if (put.first->second != is) {
+      *why = "one argument, two kinds";
+      return 1;
+    }
+    return 0;
+  }
+};
+
+/** Validate as a view's condition: "" then each argument, or
+ * "message@offset". */
+std::string ViewValidate(Env & env, const std::string & text) {
+  FakeView view;
+  CondViewLookup lookup = {&view, FakeView::Path, FakeView::Arg};
+  GDEFCORE_Condition * cond = P(text);
+  GDEFCORE_Condition_Error err;
+  std::string out;
+  memset(&err, 0, sizeof err);
+  err.size = sizeof err;
+  if (cond == NULL) {
+    return "<parse>";
+  }
+  GDEFCORE_Result rc = gdefcore_condition_validate_view(env.catalog, cond,
+      kBlog, strlen(kBlog), NULL, &lookup, &err);
+  gdefcore_condition_free(cond);
+  if (rc != GDEFCORE_OK) {
+    EXPECT_EQ(GDEFCORE_ERR_INVALID, rc);
+    return std::string(err.message) + "@" + std::to_string(err.offset);
+  }
+  for (const auto & a : view.args) {
+    out += "$" + a.first + ":" + a.second + " ";
+  }
+  return out;
 }
 
 std::string FreshId() {
@@ -838,6 +914,101 @@ TEST(Cond, CreatedIsWhenTheEntityWasMade) {
       Validate(env, "(= created field.rank)", kBlog));
   EXPECT_EQ("the creation time is greater than 1", Explain("(> created 1)"));
   EXPECT_EQ("(< created now)", Canon("(<  created   now)"));
+}
+
+TEST(Cond, PathsAndArgumentsAreOnlyAViews) {
+  Env env;
+  std::string x = env.Make(kBlog, "", V({{"title", "T"}}));
+  EXPECT_EQ("(= (path \"writer.name\") $who)",
+      Canon("(=  ( path   \"writer.name\" )  $who )"));
+  EXPECT_EQ("(in $a (\"x\" $b))", Canon("(in $a (\"x\" $b))"));
+  EXPECT_EQ("the path writer.name is the argument who",
+      Explain("(= (path \"writer.name\") $who)"));
+  EXPECT_NE(Hash("(= field.title $a)"), Hash("(= field.title $b)"));
+  EXPECT_EQ("<refused: an argument name was expected after $ @15>",
+      Canon("(= field.title $)"));
+  EXPECT_EQ("<refused: an argument name was expected after $ @15>",
+      Canon("(= field.title $Who)"));
+  EXPECT_EQ("<refused: path is written (path \"a.path\") @9>",
+      Canon("(= (path writer) 1)"));
+  EXPECT_EQ("<refused: path is written (path \"a.path\") @11>",
+      Canon("(= (path \"\") 1)"));
+
+  /* A grant's validation points at the first of the two forms. */
+  const std::string only = "a path and an argument are only for a view's filter";
+  EXPECT_EQ(only + "@15", Validate(env, "(= field.title $t)", kBlog));
+  EXPECT_EQ(only + "@3", Validate(env, "(= (path \"title\") \"T\")", kBlog));
+  EXPECT_EQ(only + "@8",
+      Validate(env, "(and (= $a (path \"title\")) true)", kBlog));
+  EXPECT_EQ("", Validate(env, "(= field.title \"T\")", kBlog));
+
+  /* And the evaluator grants nothing through them, under any operator. */
+  const Answer refused = {0, 1};
+  EXPECT_EQ(refused, Eval(env, "(= field.title $t)", x));
+  EXPECT_EQ(refused, Eval(env, "(not (= field.title $t))", x));
+  EXPECT_EQ(refused, Eval(env, "(or true (= (path \"title\") \"T\"))", x));
+  EXPECT_EQ(refused, Eval(env, "(in $t (\"a\"))", x));
+  EXPECT_EQ((Answer{1, 0}), Eval(env, "(or true (= field.title \"T\"))", x));
+  GDEFCORE_Condition * c = P("(= (path \"title\") \"T\")");
+  EXPECT_EQ(GDEFCORE_CONDITION_USES_ENTITY, gdefcore_condition_uses(c));
+  gdefcore_condition_free(c);
+}
+
+TEST(Cond, AViewsConditionIsTypedByWhatItsPathsReach) {
+  Env env;
+  const std::string text = std::to_string(GDEFSTOR_FIELD_TEXT) + "/0 ";
+  const std::string number = std::to_string(GDEFSTOR_FIELD_INTEGER) + "/0 ";
+  const std::string time = std::to_string(GDEFSTOR_FIELD_DATETIME) + "/0 ";
+  const std::string ref = std::to_string(GDEFSTOR_FIELD_REFERENCE) + "/0 ";
+  EXPECT_EQ("$a:" + text, ViewValidate(env, "(= (path \"writer.name\") $a)"));
+  EXPECT_EQ("$a:" + text, ViewValidate(env, "(= $a field.title)"));
+  EXPECT_EQ("$a:" + number, ViewValidate(env, "(< (path \"rank\") $a)"));
+  EXPECT_EQ("$a:" + time, ViewValidate(env, "(>= (path \"@published\") $a)"));
+  EXPECT_EQ("$a:" + time, ViewValidate(env, "(< created $a)"));
+  EXPECT_EQ("$a:" + ref, ViewValidate(env, "(= (path \"writer\") $a)"));
+  EXPECT_EQ("$a:" + ref, ViewValidate(env, "(= principal $a)"));
+  EXPECT_EQ("$a:" + text, ViewValidate(env, "(= type $a)"));
+  EXPECT_EQ("$a:" + text, ViewValidate(env, "(= \"x\" $a)"));
+  EXPECT_EQ("$a:" + text, ViewValidate(env, "(starts-with field.title $a)"));
+  EXPECT_EQ("$a:" + text + "$b:" + text,
+      ViewValidate(env, "(in field.title (\"x\" $a $b))"));
+  EXPECT_EQ("$a:" + number, ViewValidate(env, "(in $a (1 2))"));
+  EXPECT_EQ("$a:" + number + "$b:" + number,
+      ViewValidate(env, "(in $a ($b 2))"));
+
+  const std::string untyped =
+      "an argument is compared with something that says what it is";
+  EXPECT_EQ(untyped + "@3", ViewValidate(env, "(= $a $b)"));
+  EXPECT_EQ(untyped + "@4", ViewValidate(env, "(in $a ($b))"));
+  EXPECT_EQ("one argument, two kinds@41", ViewValidate(env,
+      "(and (= field.title $a) (= (path \"rank\") $a))"));
+  EXPECT_EQ(
+      "only a number, a date or a date-time field can be compared by order@3",
+      ViewValidate(env, "(< $a \"x\")"));
+
+  EXPECT_EQ("no such path@3", ViewValidate(env, "(= (path \"nope\") 1)"));
+  EXPECT_EQ("no such path@3", ViewValidate(env, "(= field.nope 1)"));
+  EXPECT_EQ("contains and starts-with take text fields and text constants@10",
+      ViewValidate(env, "(contains (path \"rank\") \"1\")"));
+  EXPECT_EQ("these two fields have different types and cannot be compared@17",
+      ViewValidate(env, "(= (path \"rank\") field.title)"));
+
+  /* A personal value: matched, never ordered, searched or set beside another
+   * value. A governed one: not at all. */
+  const std::string personal =
+      "a personal field is compared only with = or in, against constants and "
+      "arguments";
+  EXPECT_EQ("$a:" + text, ViewValidate(env, "(= (path \"ssn\") $a)"));
+  EXPECT_EQ("", ViewValidate(env, "(!= field.ssn \"1\")"));
+  EXPECT_EQ("$a:" + text, ViewValidate(env, "(in field.ssn (\"1\" $a))"));
+  EXPECT_EQ(personal + "@10", ViewValidate(env, "(contains field.ssn \"1\")"));
+  EXPECT_EQ(personal + "@3", ViewValidate(env, "(< field.ssn \"1\")"));
+  EXPECT_EQ(personal + "@3", ViewValidate(env, "(= field.ssn field.title)"));
+  EXPECT_EQ(personal + "@15", ViewValidate(env, "(= field.title field.ssn)"));
+  EXPECT_EQ(personal + "@3", ViewValidate(env, "(= field.ssn principal)"));
+  EXPECT_NE("", ViewValidate(env, "(= (path \"gov\") \"1\")"));
+  EXPECT_NE(std::string::npos,
+      ViewValidate(env, "(= (path \"gov\") \"1\")").find("@3"));
 }
 
 TEST(Cond, NotEqual) {
@@ -1729,6 +1900,10 @@ TEST(CondAccess, DeclareRefusals) {
       env.Declare("rel", "read", 0, "(related field.group)"));
   EXPECT_EQ(GDEFCORE_ERR_INVALID,
       env.Declare("notype", "read", 0, "(= type \"t.nothing\")"));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      env.Declare("path", "read", 0, "(= (path \"group\") \"x\")"));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      env.Declare("argument", "read", 0, "(= field.group $g)"));
   /* Control: the right shape of each is declared. */
   EXPECT_EQ(GDEFCORE_OK,
       env.Declare("ok text", "read", 0, "(= field.group \"x\")"));

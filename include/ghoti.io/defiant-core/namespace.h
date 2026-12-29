@@ -1006,6 +1006,8 @@
   GHOTIIO_DEFCORE(gdefcore_ent_values_resolved)
 #define gdefcore_ent_compose_chain GHOTIIO_DEFCORE(gdefcore_ent_compose_chain)
 #define gdefcore_plan_read_source GHOTIIO_DEFCORE(gdefcore_plan_read_source)
+#define gdefcore_condition_validate_view \
+  GHOTIIO_DEFCORE(gdefcore_condition_validate_view)
 #define gdefcore_condition_narrowing_uses \
   GHOTIIO_DEFCORE(gdefcore_condition_narrowing_uses)
 #define GDEFCORE_Chain GHOTIIO_DEFCORE(GDEFCORE_Chain)

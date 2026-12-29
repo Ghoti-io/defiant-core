@@ -203,6 +203,23 @@ Fields are typed (entities.md), and a comparison reads them in their type
   nothing validated it (a condition parsed and evaluated directly), such a
   comparison fails: the condition does not hold, `not` included.
 
+### Paths and arguments in a view
+
+A view's filter and trim, and the named filters and paths a module declares for
+views, may also write:
+
+* `(path "a.path")` for a value reached from the record. There `field.x` is
+  the path `x`.
+* `$name` for an argument (lowercase letters, digits, `-` and `_`), wherever a
+  constant may stand: an `in` list and `related` included. An argument stands
+  for what it is compared with, and is compared with something that is not an
+  argument.
+
+A personal value reached this way is compared only with `=`, `!=` and `in`,
+against constants and arguments. No grant may write either form: validation
+refuses it, and one that reaches the evaluator or a list's plan anyway selects
+nothing and is reported as a failure.
+
 ### Text predicates
 
 `(contains a b)` holds when some text of `b` stands in some text of `a`, and
