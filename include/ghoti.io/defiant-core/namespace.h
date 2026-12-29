@@ -938,6 +938,11 @@
 #define gdefcore_lang_prefix_list GHOTIIO_DEFCORE(gdefcore_lang_prefix_list)
 #define gdefcore_lang_accept_parse GHOTIIO_DEFCORE(gdefcore_lang_accept_parse)
 #define gdefcore_lang_switch GHOTIIO_DEFCORE(gdefcore_lang_switch)
+#define gdefcore_module_language_visit \
+  GHOTIIO_DEFCORE(gdefcore_module_language_visit)
+#define gdefcore_host_add_language_method \
+  GHOTIIO_DEFCORE(gdefcore_host_add_language_method)
+#define gdefcore_language_methods GHOTIIO_DEFCORE(gdefcore_language_methods)
 #define gdefcore_lang_host_list GHOTIIO_DEFCORE(gdefcore_lang_host_list)
 #define gdefcore_lang_hosts_rule GHOTIIO_DEFCORE(gdefcore_lang_hosts_rule)
 #define gdefcore_language_reference_set_host \

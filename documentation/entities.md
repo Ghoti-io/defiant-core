@@ -137,6 +137,18 @@ the text it sent. The built-in methods are:
 | `core.account` | the signed-in person's preference |
 | `core.subdomain` | the host, `fr.example.com` |
 
+A module adds methods in its manifest (modules.md), and the host program adds
+its own, named `host.<name>`, with `gdefcore_host_add_language_method()` before
+it serves. They are the same struct as the built-in ones and are listed by the
+same names; `gdefcore_language_methods()` gives all that may be listed. Such a
+method is given the request through the call's accessors, which never hand it
+the session cookie or the `Cookie`, `Authorization` or `Proxy-Authorization`
+headers. What it answers is checked: the `Vary` names it reports are HTTP
+tokens of at most 64 bytes, and a prefix it takes ends on a segment boundary
+and leaves a page's path. A detection that fails or answers otherwise names
+nothing, a `link()` that fails leaves the reference as it was, and either way
+what was rendered is not cached.
+
 By default a prefix wins and otherwise the browser's setting does. A method in
 the URL (the prefix, the query) always runs, so that a prefix is taken off the
 path even when a method above it wins. The choice reports what was consulted,

@@ -558,6 +558,8 @@ typedef GDEFCORE_Result (*GDEFCORE_Contribution_Fn)(GDEFCORE_Request * request,
 #define GDEFCORE_MODULE_CONTRIBUTORS_MAX 32
 /** Most widget types one manifest declares. */
 #define GDEFCORE_MODULE_WIDGETS_MAX 32
+/** Most language methods one manifest, or the host program, declares. */
+#define GDEFCORE_MODULE_LANGUAGE_METHODS_MAX 8
 /** Most assets one manifest declares. */
 #define GDEFCORE_MODULE_ASSETS_MAX 64
 /** The most region descriptors one module may ship. */
@@ -597,6 +599,9 @@ typedef GDEFCORE_Result (*GDEFCORE_Contribution_Fn)(GDEFCORE_Request * request,
 #define GDEFCORE_MODULE_CONTRIBUTOR_HANDLER_VERSION 1
 /** The version of a widget provider service table. */
 #define GDEFCORE_MODULE_WIDGET_PROVIDER_VERSION 1
+/** The version of a language method service table, which is a
+ * GDEFCORE_Language_Method (negotiate.h). */
+#define GDEFCORE_MODULE_LANGUAGE_HANDLER_VERSION 1
 /** Most variables one widget draw binds. */
 #define GDEFCORE_WIDGET_BINDS_MAX 16
 /** Longest value one widget variable carries, in bytes. */
@@ -745,6 +750,28 @@ typedef struct GDEFCORE_Module_Widget_Provider {
   GDEFCORE_Widget_Fn fn;          ///< The provider. Required.
   void * user;                    ///< Passed back to @ref fn.
 } GDEFCORE_Module_Widget_Provider;
+
+/**
+ * @brief A way of choosing a visitor's language that a module adds
+ * (negotiate.h). Begins with @ref size.
+ *
+ * While the module is enabled it may be listed in `core.language_methods`
+ * beside the built-in ones; it is not listed until somebody lists it, and a
+ * listed one of a disabled module is passed over.
+ */
+typedef struct GDEFCORE_Module_Language_Method {
+  size_t size;              ///< `sizeof(GDEFCORE_Module_Language_Method)`.
+  const char * name;        ///< `<module>.<name>`.
+  size_t name_len;          ///< Length of @ref name.
+  const char * label;       ///< For the administrator. Required.
+  size_t label_len;         ///< Length of @ref label.
+  const char * description; ///< May be NULL.
+  size_t description_len;   ///< Length of @ref description.
+  /** Name of the module's service whose table is a GDEFCORE_Language_Method,
+   * of which `size`, `detect`, `link` and `user` are read. */
+  const char * handler;
+  size_t handler_len;       ///< Length of @ref handler.
+} GDEFCORE_Module_Language_Method;
 
 /**
  * @brief Bind a text variable for the widget's template. The bytes are copied.
@@ -1130,6 +1157,9 @@ typedef struct GDEFCORE_Module_Manifest {
   size_t nregions;                          ///< How many region descriptors.
   const GDEFCORE_Module_Type * types;       ///< Tang value types. May be NULL.
   size_t ntypes;                            ///< How many types.
+  /** Language methods. May be NULL. */
+  const GDEFCORE_Module_Language_Method * language_methods;
+  size_t nlanguage_methods;                 ///< How many language methods.
 } GDEFCORE_Module_Manifest;
 
 /**

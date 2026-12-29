@@ -1105,6 +1105,23 @@ TEST_F(Negotiate, EveryStructTheNegotiationApiTakesIsCheckedAtItsOwnSize) {
     return gdefcore_language_method_builtin(GDEFCORE_LANGUAGE_METHOD_BROWSER,
                strlen(GDEFCORE_LANGUAGE_METHOD_BROWSER), &m) == GDEFCORE_OK;
   };
+  probes["GDEFCORE_Module_Language_Method"] = [this](size_t size) {
+    ModDef * def = NewMod("geo");
+    def->LanguageMethod("region",
+        [](GDEFCORE_Language_Call *, void *) { return GDEFCORE_OK; });
+    def->language_methods[0].size = size;
+    bool taken = Install(def) == GDEFCORE_OK;
+    if (taken) {
+      /* Installed once; the next probe is another host's. */
+      Close();
+      gfx::Defs().clear();
+      Open();
+      EXPECT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr pt-BR"));
+    } else {
+      gfx::Defs().clear();
+    }
+    return taken;
+  };
   size_structs::Run("tests/test_negotiate.cpp", probes);
 }
 
@@ -1135,4 +1152,265 @@ TEST(NegotiateMethods, EveryBuiltInIsFoundByItsNameAndSaysWhetherItIsInTheUrl) {
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
+}
+
+/* ---- methods of modules and of the host program ------------------------------- */
+
+namespace {
+
+/* What the test's methods are told to report. */
+struct Says {
+  std::string tag;
+  std::string vary;
+  size_t prefix = 0;
+  GDEFCORE_Result detect = GDEFCORE_OK;
+  GDEFCORE_Result link = GDEFCORE_OK;
+  /* What the accessors gave. */
+  std::string seen;
+  /* A host link() asks for. */
+  std::string link_host;
+};
+
+GDEFCORE_Result DetectSays(GDEFCORE_Language_Call * call, void * user) {
+  Says * s = static_cast<Says *>(user);
+  if (!s->tag.empty()) {
+    gdefcore_language_report_tag(call, s->tag.data(), s->tag.size());
+  }
+  if (!s->vary.empty()) {
+    gdefcore_language_report_vary(call, s->vary.data(), s->vary.size());
+  }
+  if (s->prefix != 0) {
+    gdefcore_language_report_prefix(call, s->prefix);
+  }
+  return s->detect;
+}
+
+/* A region header names the language. */
+GDEFCORE_Result DetectRegion(GDEFCORE_Language_Call * call, void * user) {
+  const char * v = NULL;
+  size_t n = 0;
+  (void)user;
+  gdefcore_language_report_vary(call, "X-Region", 8);
+  if (gdefcore_language_call_header(call, "x-region", 8, &v, &n)) {
+    gdefcore_language_report_tag(call, v, n);
+  }
+  return GDEFCORE_OK;
+}
+
+/* Marks a link with `?region=<tag>`, or edits and then fails. */
+GDEFCORE_Result LinkSays(const GDEFCORE_Language_Call * call, const char * tag,
+    size_t tag_len, GDEFCORE_Language_Reference * reference, void * user) {
+  Says * s = static_cast<Says *>(user);
+  (void)call;
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_language_reference_set_parameter(reference, "region", 6, tag,
+          tag_len));
+  if (!s->link_host.empty()) {
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_language_reference_set_host(reference, s->link_host.data(),
+            s->link_host.size()));
+  }
+  return s->link;
+}
+
+GDEFCORE_Result DetectSecrets(GDEFCORE_Language_Call * call, void * user) {
+  Says * s = static_cast<Says *>(user);
+  const char * v = NULL;
+  size_t n = 0;
+  for (const char * h : {"Cookie", "Authorization", "Proxy-Authorization"}) {
+    if (gdefcore_language_call_header(call, h, strlen(h), &v, &n)) {
+      s->seen += h;
+    }
+  }
+  for (const char * c : {"session", "other"}) {
+    if (gdefcore_language_call_cookie(call, c, strlen(c), &v, &n)) {
+      s->seen += std::string(c) + "=" + std::string(v, n) + ";";
+    }
+  }
+  return GDEFCORE_OK;
+}
+
+GDEFCORE_Language_Method HostMethod(const char * name,
+    decltype(GDEFCORE_Language_Method::detect) detect, decltype(GDEFCORE_Language_Method::link) link,
+    void * user) {
+  GDEFCORE_Language_Method m;
+  memset(&m, 0, sizeof m);
+  m.size = sizeof m;
+  m.name = name;
+  m.name_len = strlen(name);
+  m.label = "A host method";
+  m.detect = detect;
+  m.link = link;
+  m.user = user;
+  return m;
+}
+
+} /* namespace */
+
+TEST_F(NegotiateLinks, AHostProgramsMethodTakesItsPlaceInTheList) {
+  Says says;
+  GDEFCORE_Language_Method m =
+      HostMethod("host.says", DetectSays, LinkSays, &says);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_host_add_language_method(host_, &m));
+  /* Once, under `host.`, with something to run and to show. */
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_host_add_language_method(host_, &m));
+  GDEFCORE_Language_Method bad =
+      HostMethod("core.says", DetectSays, NULL, &says);
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_host_add_language_method(host_, &bad));
+  bad = HostMethod("host.other", NULL, NULL, &says);
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_host_add_language_method(host_, &bad));
+
+  /* It may be listed, and is not until somebody does. */
+  says.tag = "FR";
+  EXPECT_EQ("en", Choose(Ask("/about")).tag);
+  Methods("host.says core.browser");
+  Got g = Choose(Ask("/about", Accept("pt-BR")));
+  EXPECT_EQ("fr", g.tag);
+  EXPECT_EQ("host.says", g.method);
+  Methods("core.browser host.says");
+  EXPECT_EQ("pt-BR", Choose(Ask("/about", Accept("pt-BR"))).tag);
+
+  Methods("host.says");
+  GDEFCORE_Request * r = Visit(Ask("/about"));
+  EXPECT_EQ("/x?region=pt-BR", Link(r, "/x", "pt-BR"));
+  /* A host nobody configured is not linked to: the reference is left as it
+   * was. */
+  says.link_host = "evil.example";
+  EXPECT_EQ("/x", Link(r, "/x", "pt-BR"));
+  says.link_host.clear();
+  /* A failed link() leaves the reference as it was, and nothing of the page
+   * is kept. */
+  says.link = GDEFCORE_ERR_IO;
+  r = Visit(Ask("/about"));
+  EXPECT_EQ("/x", Link(r, "/x", "pt-BR"));
+  EXPECT_EQ(0, gdefcore_request_cacheable(r));
+}
+
+TEST_F(Negotiate, AMethodsBadAnswerChangesNothingAndKeepsNothing) {
+  Says says;
+  /* In the URL, so that it may take a prefix. */
+  GDEFCORE_Language_Method m =
+      HostMethod("host.says", DetectSays, LinkSays, &says);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_host_add_language_method(host_, &m));
+  Methods("host.says core.browser");
+  const auto expect_passed_over = [&](const char * what) {
+    Got g = Choose(Ask("/abc/about", Accept("pt-BR")));
+    EXPECT_EQ("pt-BR", g.tag) << what;
+    EXPECT_EQ("/abc/about", g.path) << what;
+    EXPECT_TRUE(g.uncacheable) << what;
+    EXPECT_EQ("Accept-Language", g.vary) << what;
+  };
+  says.tag = "fr";
+  says.detect = GDEFCORE_ERR_IO;
+  expect_passed_over("a failed detect");
+  says.detect = GDEFCORE_OK;
+  says.vary = "Not A Token";
+  expect_passed_over("a Vary name that is not a token");
+  says.vary = std::string(65, 'a');
+  expect_passed_over("a Vary name too long");
+  says.vary.clear();
+  says.prefix = 2;
+  expect_passed_over("a prefix inside a segment");
+  says.prefix = 4096;
+  expect_passed_over("a prefix past the path");
+
+  /* A prefix that ends on a boundary and leaves a page is taken. */
+  says.prefix = 4;
+  Got g = Choose(Ask("/abc/about"));
+  EXPECT_EQ("fr", g.tag);
+  EXPECT_EQ("/about", g.path);
+  EXPECT_FALSE(g.uncacheable);
+}
+
+TEST_F(Negotiate, AMethodIsNeverGivenTheSessionOrACredential) {
+  Says says;
+  GDEFCORE_Language_Method m =
+      HostMethod("host.secrets", DetectSecrets, NULL, &says);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_host_add_language_method(host_, &m));
+  Methods("host.secrets");
+  Ask a("/about", Headers{{"cookie", "session=s3cret; other=1"},
+                      {"authorization", "Bearer x"},
+                      {"proxy-authorization", "Basic y"}});
+  GDEFCORE_Language_Choice c;
+  memset(&c, 0, sizeof c);
+  c.size = sizeof c;
+  a.Input();
+  a.in.session_cookie = "session";
+  a.in.session_cookie_len = 7;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_language_choose(catalog_, &a.in, &c));
+  EXPECT_EQ("other=1;", says.seen);
+}
+
+TEST_F(NegotiateLinks, AModulesMethodRunsWhileTheModuleIsEnabled) {
+  static Says says;
+  says = Says();
+  ModDef * def = NewMod("geo");
+  def->LanguageMethod("region", DetectRegion, LinkSays, &says);
+  ASSERT_EQ(GDEFCORE_OK, Install(def));
+  Methods("geo.region core.browser");
+  const Headers region{{"x-region", "fr"}, {"accept-language", "pt-BR"}};
+
+  /* Listed, and passed over while its module is not enabled. */
+  EXPECT_EQ("pt-BR", Choose(Ask("/about", region)).tag);
+  ASSERT_EQ(GDEFCORE_OK, Enable("geo", {})) << last_error_;
+  Got g = Choose(Ask("/about", region));
+  EXPECT_EQ("fr", g.tag);
+  EXPECT_EQ("geo.region", g.method);
+  EXPECT_EQ("X-Region", g.vary);
+  /* Consulted and silent: the answer still varies on it. */
+  g = Choose(Ask("/about", Accept("pt-BR")));
+  EXPECT_EQ("core.browser", g.method);
+  EXPECT_EQ("X-Region, Accept-Language", g.vary);
+
+  GDEFCORE_Request * r = Visit(Ask("/about", region));
+  EXPECT_EQ("/x?region=fr", Link(r, "/x"));
+  /* What is rendered and kept names the module and its data's version. */
+  char * key = NULL;
+  size_t n = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_access_render_key(catalog_, r, NULL, 0, NULL, 0, &key, &n));
+  EXPECT_NE(std::string::npos, std::string(key, n).find(";geo.region@"));
+  gdefcore_text_free(catalog_, key);
+
+  GDEFCORE_Language_Method all[16];
+  size_t count = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_language_methods(catalog_, all, 16, &count));
+  ASSERT_LE(count, 16u);
+  EXPECT_EQ("geo.region", std::string(all[count - 1].name));
+  EXPECT_EQ("Method region", std::string(all[count - 1].label));
+
+  /* Disabling succeeds, and the listed name is passed over. */
+  ASSERT_EQ(GDEFCORE_OK, Disable("geo")) << last_error_;
+  EXPECT_EQ("pt-BR", Choose(Ask("/about", region)).tag);
+  EXPECT_EQ("/x", Link(Visit(Ask("/about", region)), "/x"));
+  size_t after = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_language_methods(catalog_, NULL, 0, &after));
+  EXPECT_EQ(count - 1, after);
+
+  /* The administrator's page keeps the listed one, and says it cannot run. */
+  ASSERT_EQ("", Hosts(""));
+  char * html = NULL;
+  size_t html_n = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_settings_form_html(catalog_, Req(editor_), "core.language", 13,
+          "/x", "t", &html, &html_n));
+  const std::string page(html, html_n);
+  gdefcore_text_free(catalog_, html);
+  const size_t gone = page.find("name=\"m.on.geo.region\"");
+  ASSERT_NE(std::string::npos, gone) << page;
+  EXPECT_NE(std::string::npos, page.find("Unavailable")) << page;
+  EXPECT_NE(std::string::npos,
+      page.find("name=\"m.rows\" value=\"geo.region core.browser "))
+      << page;
+}
+
+TEST_F(Negotiate, AModuleWhoseMethodHasNoHandlerIsRefused) {
+  ModDef * def = NewMod("geo");
+  def->LanguageMethod("region", NULL);
+  ASSERT_EQ(GDEFCORE_OK, Install(def));
+  EXPECT_NE(GDEFCORE_OK, Enable("geo", {}));
+  EXPECT_NE(std::string::npos, last_error_.find("geo.region")) << last_error_;
 }

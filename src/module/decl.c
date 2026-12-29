@@ -314,6 +314,7 @@ void gdefcore_decl_free(Decl * d) {
   gcu_allocator_free(d->alloc, d->assets);
   gcu_allocator_free(d->alloc, d->regions);
   gcu_allocator_free(d->alloc, d->types);
+  gcu_allocator_free(d->alloc, d->languages);
   gltang_type_registry_release(d->registry);
   gcu_allocator_free(d->alloc, d);
 }
@@ -613,6 +614,54 @@ static void build_contributors(Build * b, const GDEFCORE_Module_Manifest * m,
   if (b->rc == GDEFCORE_OK && d->ncontributors > 1) {
     qsort(d->contributors, d->ncontributors, sizeof *d->contributors,
         cmp_contributor);
+  }
+}
+
+static void build_languages(Build * b, const GDEFCORE_Module_Manifest * m,
+    const DeclSvc * svcs, size_t nsvcs) {
+  Decl * d = b->d;
+  size_t i;
+  d->languages = (DeclLanguage *)gcu_allocator_calloc(d->alloc,
+      m->nlanguage_methods, sizeof *d->languages);
+  if (d->languages == NULL) {
+    build_fail(b, GDEFCORE_ERR_OOM, "language method", 0);
+    return;
+  }
+  for (i = 0; i < m->nlanguage_methods && b->rc == GDEFCORE_OK; i++) {
+    GDEFCORE_Module_Language_Method c;
+    DeclLanguage * dl = &d->languages[i];
+    const void * table = NULL;
+    if (!TAKE_EXACT(b, GDEFCORE_Module_Language_Method, c,
+            &m->language_methods[i], i)) {
+      break;
+    }
+    dl->index = i;
+    dl->pub.size = sizeof dl->pub;
+    dl->pub.name = dup_str(b, c.name, c.name_len, "language method", i);
+    dl->pub.name_len = c.name_len;
+    dl->pub.label = dup_str(b, c.label, c.label_len, "language method", i);
+    dl->pub.description =
+        dup_str(b, c.description, c.description_len, "language method", i);
+    dl->handler = dup_str(b, c.handler, c.handler_len, "language method", i);
+    dl->handler_len = c.handler_len;
+    if (b->rc != GDEFCORE_OK) {
+      break;
+    }
+    dl->resolved = resolve(svcs, nsvcs, dl->handler, dl->handler_len,
+        GDEFCORE_MODULE_LANGUAGE_HANDLER_VERSION,
+        sizeof(GDEFCORE_Language_Method), &table);
+    if (dl->resolved == kDeclResolved) {
+      GDEFCORE_Language_Method h;
+      memcpy(&h, table, sizeof h);
+      if (h.detect == NULL) {
+        dl->resolved = kDeclBadTable;
+      } else {
+        dl->pub.detect = h.detect;
+        dl->pub.link = h.link;
+        dl->pub.user = h.user;
+      }
+    }
+    d->nlanguages = i + 1;
   }
 }
 
@@ -1201,6 +1250,7 @@ GDEFCORE_Result gdefcore_decl_build(const GDEFCORE_Allocator * alloc,
   if (man->nroutes == 0 && man->nlinks == 0 && man->nsettings == 0 &&
       man->nvariables == 0 && man->ngrants == 0 && man->nrelations == 0 &&
       man->ncallbacks == 0 && man->ncontributors == 0 && man->nwidgets == 0 &&
+      man->nlanguage_methods == 0 &&
       man->nassets == 0 && man->nregions == 0 && man->ntypes == 0) {
     return GDEFCORE_OK;
   }
@@ -1245,6 +1295,12 @@ GDEFCORE_Result gdefcore_decl_build(const GDEFCORE_Allocator * alloc,
           GDEFCORE_MODULE_WIDGETS_MAX, GDEFCORE_MODULE_ASSETS_MAX,
           GDEFCORE_MODULE_REGIONS_MAX, GDEFCORE_MODULE_TYPES_MAX);
     }
+  } else if (man->nlanguage_methods > GDEFCORE_MODULE_LANGUAGE_METHODS_MAX) {
+    b.rc = GDEFCORE_ERR_LIMIT;
+    if (err != NULL && cap > 0) {
+      snprintf(err, cap, "Module %s declares more than %d language methods.",
+          d->module, GDEFCORE_MODULE_LANGUAGE_METHODS_MAX);
+    }
   } else if ((man->nroutes > 0 && man->routes == NULL) ||
              (man->nlinks > 0 && man->links == NULL) ||
              (man->nsettings > 0 && man->settings == NULL) ||
@@ -1256,7 +1312,8 @@ GDEFCORE_Result gdefcore_decl_build(const GDEFCORE_Allocator * alloc,
              (man->nwidgets > 0 && man->widgets == NULL) ||
              (man->nassets > 0 && man->assets == NULL) ||
              (man->nregions > 0 && man->regions == NULL) ||
-             (man->ntypes > 0 && man->types == NULL)) {
+             (man->ntypes > 0 && man->types == NULL) ||
+             (man->nlanguage_methods > 0 && man->language_methods == NULL)) {
     b.rc = GDEFCORE_ERR_INVALID;
     if (err != NULL && cap > 0) {
       snprintf(err, cap, "Module %s: a declared table has a count and no data.",
@@ -1298,6 +1355,9 @@ GDEFCORE_Result gdefcore_decl_build(const GDEFCORE_Allocator * alloc,
   }
   if (b.rc == GDEFCORE_OK && man->ntypes > 0) {
     build_types(&b, man);
+  }
+  if (b.rc == GDEFCORE_OK && man->nlanguage_methods > 0) {
+    build_languages(&b, man, svcs, nsvcs);
   }
   if (b.rc != GDEFCORE_OK) {
     gdefcore_decl_free(d);
@@ -2147,6 +2207,59 @@ static int check_widgets(const DeclRef * refs, size_t n, Say * say) {
   return 0;
 }
 
+static int check_languages(const DeclRef * refs, size_t n, Say * say) {
+  size_t m;
+  size_t i;
+  size_t j;
+  for (m = 0; m < n; m++) {
+    const Decl * d = refs[m].decl;
+    for (i = 0; i < d->nlanguages; i++) {
+      const DeclLanguage * l = &d->languages[i];
+      const GDEFCORE_Language_Method * p = &l->pub;
+      char a[kShow + 8];
+      char b[kShow + 8];
+      /* Those two prefixes are the kernel's and the host program's. */
+      if (strcmp(d->module, "core") == 0 || strcmp(d->module, "host") == 0) {
+        SAY(say, "Module %s: a module of that name declares no language method.",
+            d->module);
+        return 1;
+      }
+      if (p->name_len == 0 ||
+          machine_check(p->name, p->name_len, d->module, d->module_len) != 0) {
+        SAY(say, "Module %s: language method '%s' is not named %s.<name> in "
+                 "a-z, 0-9, '.', '_' and '-'.",
+            d->module, show(a, p->name, p->name_len), d->module);
+        return 1;
+      }
+      for (j = 0; j < i; j++) {
+        if (span_is(p->name, p->name_len, d->languages[j].pub.name,
+                d->languages[j].pub.name_len)) {
+          SAY(say, "Module %s: language method '%s' is declared twice.",
+              d->module, show(a, p->name, p->name_len));
+          return 1;
+        }
+      }
+      if (p->label[0] == '\0' ||
+          strlen(p->label) > GDEFCORE_MODULE_DECL_LABEL_MAX ||
+          !text_ok(p->label, strlen(p->label), 0) ||
+          strlen(p->description) > GDEFCORE_MODULE_DECL_TEXT_MAX ||
+          !text_ok(p->description, strlen(p->description), 1)) {
+        SAY(say, "Module %s: language method '%s' needs a label, and a label "
+                 "and description that are UTF-8 text of no great length.",
+            d->module, show(a, p->name, p->name_len));
+        return 1;
+      }
+      if (l->resolved != kDeclResolved) {
+        SAY(say, "Module %s: language method '%s' handler %s ('%s').",
+            d->module, show(a, p->name, p->name_len), why_service(l->resolved),
+            show(b, l->handler, l->handler_len));
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
 #define asset_name_ok gdefcore_asset_name_ok
 
 static const char * const kImageTypes[] = {"image/png", "image/jpeg",
@@ -2413,6 +2526,7 @@ int gdefcore_decl_validate(const DeclRef * refs, size_t n, int local,
         check_relations(refs, n, &say) || check_contributors(refs, n, &say) ||
         check_widgets(refs, n, &say) || check_assets(refs, n, &say) ||
         check_regions(refs, n, &say) || check_types(refs, n, &say) ||
+        check_languages(refs, n, &say) ||
         duplicates(routes, nroutes, refs, "route", &say) ||
         duplicates(links, nlinks, refs, "menu link", &say) ||
         duplicates(settings, nsettings, refs, "setting", &say) ||

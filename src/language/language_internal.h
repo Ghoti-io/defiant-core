@@ -108,6 +108,15 @@ int gdefcore_lang_prefix_list(const char * in, size_t len,
 #define GDEFCORE_LANGUAGE_HOSTS_SIZE 1025
 #define GDEFCORE_LANGUAGE_HOST_SIZE 262
 
+/* Call @p fn for each language method the host program added, then for each
+ * one of the modules enabled for the tenant, in AD-10 order. @p schema is the
+ * module's stored-data schema version, 0 for the host program's. */
+typedef void (*GDEFCORE_Module_Language_Visit_Fn)(void * user,
+    const GDEFCORE_Language_Method * method, uint32_t schema);
+GDEFCORE_Result gdefcore_module_language_visit(GDEFCORE_Host * host,
+    const uint8_t * tenant, size_t tenant_len,
+    GDEFCORE_Module_Language_Visit_Fn fn, void * user);
+
 int gdefcore_lang_host_list(const char * in, size_t len,
     char out[GDEFCORE_LANGUAGE_HOSTS_SIZE], size_t * out_len, char * why,
     size_t why_cap);
@@ -115,13 +124,16 @@ int gdefcore_lang_host_list(const char * in, size_t len,
  * The rule that makes every language expressible once hosts are set, over the
  * canonical lists: @p why is empty when they keep it.
  */
-void gdefcore_lang_hosts_rule(const char * declared, size_t declared_len,
-    const char * methods, size_t methods_len, const char * hosts,
-    size_t hosts_len, char * why, size_t why_cap);
+GDEFCORE_Result gdefcore_lang_hosts_rule(GDEFCORE_Catalog * catalog,
+    const char * declared, size_t declared_len, const char * methods,
+    size_t methods_len, const char * hosts, size_t hosts_len, char * why,
+    size_t why_cap);
 
 /* The bytes of a link state's render-key text. */
 #define GDEFCORE_LANGUAGE_LINKS_KEY_SIZE                                       \
-  (512 + GDEFCORE_LANGUAGE_HOSTS_SIZE + GDEFCORE_LANGUAGE_METHODS_MAX *                                       \
+  (512 + GDEFCORE_LANGUAGE_HOSTS_SIZE +                                       \
+      GDEFCORE_LANGUAGE_METHODS_MAX *                                          \
+          (GDEFCORE_LANGUAGE_METHOD_NAME_MAX + 14) + GDEFCORE_LANGUAGE_METHODS_MAX *                                       \
              (GDEFCORE_LANGUAGE_METHOD_NAME_MAX + GDEFCORE_LANGUAGE_TAG_SIZE + \
                  4))
 

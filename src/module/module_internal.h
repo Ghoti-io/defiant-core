@@ -30,6 +30,7 @@
 #include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/allocator.h>
 #include <ghoti.io/defiant-core/module.h>
+#include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-storage/model.h>
 
 #include <stddef.h>
@@ -117,6 +118,14 @@ typedef struct DeclWidget {
   size_t index;
 } DeclWidget;
 
+typedef struct DeclLanguage {
+  GDEFCORE_Language_Method pub;
+  const char * handler;
+  size_t handler_len;
+  int resolved;
+  size_t index;
+} DeclLanguage;
+
 typedef struct DeclRegion {
   GDEFCORE_Module_Declared_Region pub;
   size_t index;
@@ -193,6 +202,8 @@ struct Decl {
   size_t nregions;
   DeclType * types;
   size_t ntypes;
+  DeclLanguage * languages;
+  size_t nlanguages;
   /* The module's own registry of its types, made at install, sealed by the
    * first render that attaches it and shared by every render after; NULL
    * when the module declares none. Released with the Decl; a render that

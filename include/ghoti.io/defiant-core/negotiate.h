@@ -60,6 +60,7 @@
 #include <ghoti.io/defiant-core/core.h>
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/language.h>
+#include <ghoti.io/defiant-core/module.h>
 #include <ghoti.io/defiant-core/request.h>
 
 #include <stddef.h>
@@ -412,6 +413,34 @@ GDEFCORE_API GDEFCORE_Result gdefcore_language_switcher_bind(
 GDEFCORE_API GDEFCORE_Result gdefcore_language_switcher_vary(
     const GDEFCORE_Request * request,
     char names[GDEFCORE_LANGUAGE_VARY_MAX][GDEFCORE_LANGUAGE_VARY_NAME_MAX + 1],
+    size_t * out_count);
+
+/**
+ * @brief Add a language method of the host program's own, named
+ * `host.<name>`, which every tenant may then list.
+ *
+ * The struct and its text are copied; @p method's functions and `user` must
+ * live as long as @p host. Add before the host serves requests.
+ *
+ * @return ::GDEFCORE_OK; ::GDEFCORE_ERR_INVALID for a name that is not
+ *   `host.<name>`, one already added, or a method without a `detect` or a
+ *   label; ::GDEFCORE_ERR_LIMIT past ::GDEFCORE_MODULE_LANGUAGE_METHODS_MAX.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_host_add_language_method(
+    GDEFCORE_Host * host, const GDEFCORE_Language_Method * method);
+
+/**
+ * @brief The methods that may be listed for this tenant: the built-in ones,
+ * the host program's, then those of the enabled modules.
+ *
+ * Their strings live while the host and its modules do.
+ *
+ * @param out Receives up to @p cap of them.
+ * @param out_count Receives how many there are, which may be more than
+ *   @p cap.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_language_methods(
+    GDEFCORE_Catalog * catalog, GDEFCORE_Language_Method * out, size_t cap,
     size_t * out_count);
 
 /**

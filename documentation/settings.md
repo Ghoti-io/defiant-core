@@ -13,8 +13,11 @@ The kernel declares `core.site_title` (default `My site`), `core.tagline`
   separated by spaces; [entities.md](entities.md) says what they decide.
 - `core.language_methods` (default `core.url_prefix core.browser`): the enabled
   ways of choosing a visitor's language, in the order they are asked. Empty
-  shows every visitor the default. A name is one of the built-in methods or a
-  module's `<module>.<name>`; none may be listed twice.
+  shows every visitor the default. A name is one of the built-in methods, a
+  module's `<module>.<name>` or the host program's `host.<name>`; none may be
+  listed twice. Its form field is a table of the methods there are, each with a
+  box and an order number (`m.rows`, `m.on.<name>`, `m.order.<name>`), which
+  the application composes into the list.
 - `core.language_prefixes` (default empty): `tag=prefix` pairs for a language
   whose path prefix is not its tag in lower case. A prefix is 1 to 35 of
   `a`-`z`, `0`-`9` and `-`, and two languages may not share one.

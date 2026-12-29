@@ -1807,8 +1807,8 @@ static GDEFCORE_Result hosts_check(GDEFCORE_Catalog * catalog,
     gdefcore_text_free(catalog, now);
   }
   if (rc == GDEFCORE_OK) {
-    gdefcore_lang_hosts_rule(canon[0], n[0], canon[1], n[1], canon[2], n[2],
-        why, why_cap);
+    rc = gdefcore_lang_hosts_rule(catalog, canon[0], n[0], canon[1], n[1],
+        canon[2], n[2], why, why_cap);
   }
   free(canon);
   return rc;
@@ -2089,6 +2089,128 @@ static void buf_esc_plain(Buf * b, const char * s, size_t n) {
   buf_esc_with(b, s, n, 0);
 }
 
+/* One row of the table of language methods. @p place is its place in the
+ * list, 0 when it is not listed; @p m is NULL for a listed method that nothing
+ * answers to. */
+static void method_row(Buf * b, const char * name, size_t name_len,
+    const GDEFCORE_Language_Method * m, size_t place, const char * dis) {
+  const char * label = m != NULL ? m->label : name;
+  size_t label_len = m != NULL ? strlen(m->label) : name_len;
+  char number[24];
+  number[0] = '\0';
+  if (place > 0) {
+    snprintf(number, sizeof number, "%zu", place);
+  }
+  buf_str(b, "<tr><td>");
+  buf_esc(b, label, label_len);
+  if (m == NULL) {
+    buf_str(b, " <span class=\"state\">Unavailable: its module is not "
+               "enabled.</span>");
+  } else if (m->description != NULL && m->description[0] != '\0') {
+    buf_str(b, " <span class=\"hint\">");
+    buf_esc(b, m->description, strlen(m->description));
+    buf_str(b, "</span>");
+  }
+  buf_str(b, "</td><td><input type=\"checkbox\" value=\"on\" name=\"m.on.");
+  buf_esc(b, name, name_len);
+  buf_str(b, "\" aria-label=\"Use ");
+  buf_esc(b, label, label_len);
+  buf_str(b, "\"");
+  buf_str(b, place > 0 ? " checked" : "");
+  buf_str(b, dis);
+  buf_str(b, "></td><td><input type=\"text\" inputmode=\"numeric\" "
+             "name=\"m.order.");
+  buf_esc(b, name, name_len);
+  buf_str(b, "\" aria-label=\"Order of ");
+  buf_esc(b, label, label_len);
+  buf_str(b, "\" value=\"");
+  buf_esc(b, number, strlen(number));
+  buf_str(b, "\"");
+  buf_str(b, dis);
+  buf_str(b, "></td></tr>");
+}
+
+/* The language methods as a table, the listed ones first and in order. The
+ * form posts `m.rows`, the names in the order shown, with `m.on.<name>` and
+ * `m.order.<name>` for each, from which the list is composed. */
+static void methods_html(Buf * b, GDEFCORE_Catalog * catalog,
+    const GDEFCORE_Setting * s, const char * listed, size_t listed_len,
+    const char * dis) {
+  GDEFCORE_Language_Method * all;
+  unsigned char * used;
+  size_t count = 0;
+  size_t got = 0;
+  size_t at = 0;
+  size_t place = 0;
+  size_t i;
+  Buf rows;
+  memset(&rows, 0, sizeof rows);
+  if (gdefcore_language_methods(catalog, NULL, 0, &count) != GDEFCORE_OK) {
+    b->bad = 1;
+    return;
+  }
+  all = (GDEFCORE_Language_Method *)calloc(count + 1, sizeof *all);
+  used = (unsigned char *)calloc(count + 1, 1);
+  if (all == NULL || used == NULL ||
+      gdefcore_language_methods(catalog, all, count, &got) != GDEFCORE_OK) {
+    b->bad = 1;
+    free(all);
+    free(used);
+    return;
+  }
+  count = got < count ? got : count;
+  buf_str(b, "<fieldset class=\"setting language-methods\"><legend>");
+  buf_esc(b, s->label, s->label_len);
+  buf_str(b, "</legend><table><thead><tr><th>Method</th><th>Use</th>"
+             "<th>Order</th></tr></thead><tbody>");
+  while (at < listed_len) {
+    size_t from;
+    const GDEFCORE_Language_Method * m = NULL;
+    while (at < listed_len && listed[at] == ' ') {
+      at += 1;
+    }
+    for (from = at; at < listed_len && listed[at] != ' '; at++) {
+    }
+    if (at == from) {
+      break;
+    }
+    for (i = 0; i < count; i++) {
+      if (span_eq(listed + from, at - from, all[i].name, all[i].name_len)) {
+        m = &all[i];
+        used[i] = 1;
+        break;
+      }
+    }
+    method_row(b, listed + from, at - from, m, ++place, dis);
+    buf_add(&rows, listed + from, at - from);
+    buf_str(&rows, " ");
+  }
+  for (i = 0; i < count; i++) {
+    if (!used[i]) {
+      method_row(b, all[i].name, all[i].name_len, &all[i], 0, dis);
+      buf_add(&rows, all[i].name, all[i].name_len);
+      buf_str(&rows, " ");
+    }
+  }
+  buf_str(b, "</tbody></table><input type=\"hidden\" name=\"m.rows\" "
+             "value=\"");
+  if (rows.p != NULL) {
+    buf_esc(b, rows.p, rows.n);
+  }
+  buf_str(b, "\"><p class=\"hint\">");
+  buf_esc(b, s->description, s->description_len);
+  buf_str(b, "</p><p class=\"hint\">Methods are asked from the lowest order "
+             "number up. One a visitor cannot change (the browser setting, or "
+             "a module&#39;s method that is not in the address) placed above "
+             "the path prefix, query, host name, cookie or account preference "
+             "hides the language switcher from the visitors it matches.</p>"
+             "</fieldset>");
+  b->bad = b->bad || rows.bad;
+  free(rows.p);
+  free(all);
+  free(used);
+}
+
 static void field_html(Buf * b, GDEFCORE_Catalog * catalog,
     const GDEFCORE_Setting * s, size_t index, int editable) {
   char * v = NULL;
@@ -2103,6 +2225,12 @@ static void field_html(Buf * b, GDEFCORE_Catalog * catalog,
       (char)('a' + (int)(index % 26)));
   if (value_of(catalog, s, &v, &vn, &source) != GDEFCORE_OK) {
     b->bad = 1;
+    return;
+  }
+  if (span_eq(s->name, s->name_len, GDEFCORE_SETTING_LANGUAGE_METHODS,
+          sizeof GDEFCORE_SETTING_LANGUAGE_METHODS - 1)) {
+    methods_html(b, catalog, s, v, vn, dis);
+    gdefcore_text_free(catalog, v);
     return;
   }
   buf_str(b, "<div class=\"setting\"><label for=\"");

@@ -113,7 +113,41 @@ struct ModDef {
   std::list<GDEFCORE_Module_Widget_Provider> widget_providers;
   std::vector<GDEFCORE_Module_Asset> assets;
   std::vector<GDEFCORE_Module_Region> regions;
+  std::vector<GDEFCORE_Module_Language_Method> language_methods;
+  std::list<GDEFCORE_Language_Method> language_handlers;
   GDEFCORE_Module_Manifest man;
+
+  /** A language method `<module>.<method_name>`. */
+  void LanguageMethod(const std::string & method_name,
+      decltype(GDEFCORE_Language_Method::detect) detect, decltype(GDEFCORE_Language_Method::link) link = NULL,
+      void * user = NULL) {
+    GDEFCORE_Language_Method table;
+    GDEFCORE_Module_Service svc;
+    GDEFCORE_Module_Language_Method m;
+    const std::string full = name + "." + method_name;
+    memset(&table, 0, sizeof table);
+    table.size = sizeof table;
+    table.detect = detect;
+    table.link = link;
+    table.user = user;
+    language_handlers.push_back(table);
+    memset(&svc, 0, sizeof svc);
+    svc.size = sizeof svc;
+    svc.name = S(name + ".l." + method_name);
+    svc.name_len = strlen(svc.name);
+    svc.version = GDEFCORE_MODULE_LANGUAGE_HANDLER_VERSION;
+    svc.table = &language_handlers.back();
+    services.push_back(svc);
+    memset(&m, 0, sizeof m);
+    m.size = sizeof m;
+    m.name = S(full);
+    m.name_len = full.size();
+    m.label = S("Method " + method_name);
+    m.label_len = strlen(m.label);
+    m.handler = svc.name;
+    m.handler_len = svc.name_len;
+    language_methods.push_back(m);
+  }
 
   static void NoRoute(const GDEFCORE_Route_Call * call) { (void)call; }
 
@@ -569,6 +603,9 @@ struct ModDef {
     man.nassets = assets.size();
     man.regions = regions.empty() ? NULL : &regions[0];
     man.nregions = regions.size();
+    man.language_methods =
+        language_methods.empty() ? NULL : &language_methods[0];
+    man.nlanguage_methods = language_methods.size();
   }
 };
 

@@ -118,6 +118,7 @@
   X(GDEFCORE_Contributor_Spec, "tests/test_layout.cpp") \
   X(GDEFCORE_Offer, "tests/test_layout.cpp") \
   X(GDEFCORE_Module_Contributor, "tests/test_layout.cpp") \
+  X(GDEFCORE_Module_Language_Method, "tests/test_negotiate.cpp") \
   X(GDEFCORE_Module_Contributor_Handler, "tests/test_layout.cpp") \
   X(GDEFCORE_Module_Widget, "tests/test_layout.cpp") \
   X(GDEFCORE_Module_Widget_Provider, "tests/test_layout.cpp") \

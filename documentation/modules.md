@@ -31,8 +31,8 @@ ends it. templates.md has the rest.
 
 ## Declared tables
 
-A manifest can declare nine tables (and grants, below) besides its hooks, services and permissions:
-**routes**, **menu links**, **settings**, **template variables**, **contributors**, **widget types**, **assets**, **region descriptors** and **Tang types**. They are
+A manifest can declare ten tables (and grants, below) besides its hooks, services and permissions:
+**routes**, **menu links**, **settings**, **template variables**, **contributors**, **widget types**, **assets**, **region descriptors**, **Tang types** and **language methods**. They are
 members of `GDEFCORE_Module_Manifest`; a table a module does not use is NULL
 with a count of 0. The manifest and every entry have a `size` member that must
 be `sizeof` of its struct: any other size refuses the install, and the error
@@ -49,6 +49,7 @@ names the struct and both sizes.
 | assets | `GDEFCORE_Module_Asset` | file name, kind (stylesheet, script, image, font), media type (images and fonts), the bytes. assets.md |
 | region descriptors | `GDEFCORE_Module_Region` | region name, label, description: what an editor calls a region the module's widgets or templates use (layouts.md, *Region descriptors*) |
 | Tang types | `GDEFCORE_Module_Type` | a lang-tang `GLTANG_TypeDescriptor`: a value type the module's code makes and its templates use (*Tang types*, below) |
+| language methods | `GDEFCORE_Module_Language_Method` | machine name, label, description, handler: a way of choosing a visitor's language (entities.md) |
 
 This is declaration only: what a setting is worth, and how it is stored and
 edited, is settings.md; the menu is menus.md.
@@ -128,12 +129,26 @@ contract includes them while the module is enabled. A module that is
 quarantined declares nothing.
 
 **Limits.** At most 64 routes, 64 links, 64 settings, 32 variables, 32
-contributors, 32 widget types and 32 Tang types per manifest, and 16 services (it was 4: a module with a handler, a provider and a
+contributors, 32 widget types, 32 Tang types and 8 language methods per manifest, and 16 services (it was 4: a module with a handler, a provider and a
 service of its own needs more). A string past 64 KiB, or a table with a count
 and no data, is refused when the module is installed. The other limits are
 checked when the module is enabled: 128 bytes for a machine name, 256 for a
 label or title or permission, 2048 for a path, 1024 for a description or a
 default value.
+
+## Language methods
+
+A language method's `handler` names a service of version
+`GDEFCORE_MODULE_LANGUAGE_HANDLER_VERSION` whose table is a
+`GDEFCORE_Language_Method` (negotiate.h): `size`, `detect`, the optional `link`
+and `user` are read from it, and the name, label and description from the
+manifest entry. While the module is enabled the method may be listed in
+`core.language_methods`; nothing lists it until somebody does, and a listed
+method of a module that is not enabled is passed over. Disabling and updating
+the module always succeed. What is rendered and cached under a module method
+that writes links is keyed by the method's name and the module's
+`schema_version`, so a module that changes what its links say raises it. A
+module named `core` or `host` declares none.
 
 ## Tang types
 

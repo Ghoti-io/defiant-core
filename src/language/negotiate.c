@@ -457,6 +457,15 @@ size_t gdefcore_lang_accept_parse(const char * in, size_t len,
 /* ---- what a method is handed -------------------------------------------------- */
 
 /* The declaration and the two lists, as one choice or link reads them. */
+/* A listed method that something answers to. */
+typedef struct Listed {
+  GDEFCORE_Language_Method m;
+  /* Set for one of the built-in ones; else a module's schema version, or 0 for
+   * the host program's. */
+  int builtin;
+  uint32_t schema;
+} Listed;
+
 typedef struct Lists {
   char declared[GDEFCORE_LANGUAGE_LIST_SIZE];
   size_t declared_len;
@@ -466,6 +475,9 @@ typedef struct Lists {
   size_t prefixes_len;
   char hosts[GDEFCORE_LANGUAGE_HOSTS_SIZE];
   size_t hosts_len;
+  /* The listed methods, in order. */
+  Listed listed[GDEFCORE_LANGUAGE_METHODS_MAX];
+  size_t nlisted;
 } Lists;
 
 struct GDEFCORE_Language_Call {
@@ -487,6 +499,8 @@ struct GDEFCORE_Language_Call {
   char vary[GDEFCORE_LANGUAGE_VARY_MAX][GDEFCORE_LANGUAGE_VARY_NAME_MAX + 1];
   size_t nvary;
   int uncacheable;
+  /* It reported something no method may. */
+  int bad;
 };
 
 static const char * span_of(const char * s, size_t n, size_t * out_len) {
@@ -760,6 +774,7 @@ void gdefcore_language_report_prefix(GDEFCORE_Language_Call * call,
   path = gdefcore_language_call_path(call, &n);
   if (!call->in_url || len == 0 || len > n || (len < n && path[len] != '/')) {
     call->uncacheable = 1;
+    call->bad = 1;
     return;
   }
   call->prefix_len = len;
@@ -808,6 +823,7 @@ void gdefcore_language_report_vary(GDEFCORE_Language_Call * call,
   if (name == NULL || !token_ok(name, len) ||
       !vary_add(call->vary, &call->nvary, name, len)) {
     call->uncacheable = 1;
+    call->bad = 1;
   }
 }
 
@@ -970,6 +986,8 @@ struct GDEFCORE_Language_Reference {
   int oom;
   /* Another host for the link, `name` or `name:port`; empty for none. */
   char host[GDEFCORE_LANGUAGE_HOST_SIZE];
+  /* A module's or the host program's link() failed. */
+  int failed;
 };
 
 /* Where the path ends and where the query does. */
@@ -1429,25 +1447,16 @@ static int listed_in(const char * methods, size_t methods_len,
   return 0;
 }
 
-void gdefcore_lang_hosts_rule(const char * declared, size_t declared_len,
-    const char * methods, size_t methods_len, const char * hosts,
-    size_t hosts_len, char * why, size_t why_cap) {
+static void hosts_rule(const char * declared, size_t declared_len,
+    int other, const char * hosts, size_t hosts_len, char * why,
+    size_t why_cap) {
   size_t at = 0;
   const char * tag;
   size_t tag_len;
-  size_t mat = 0;
-  const char * name;
-  size_t name_len;
-  int other = 0;
   int first = 1;
   why[0] = '\0';
   if (hosts_len == 0) {
     return;
-  }
-  while (next_word(methods, methods_len, &mat, &name, &name_len)) {
-    const GDEFCORE_Language_Method * m = find_builtin(name, name_len);
-    other = other ||
-            (m != NULL && m->link != NULL && m->link != link_subdomain);
   }
   while (next_word(declared, declared_len, &at, &tag, &tag_len)) {
     const char * host;
@@ -1555,6 +1564,171 @@ static size_t word_count(const char * s, size_t n) {
   return count;
 }
 
+typedef struct Resolve {
+  Lists * lists;
+  Listed found[GDEFCORE_LANGUAGE_METHODS_MAX];
+  int have[GDEFCORE_LANGUAGE_METHODS_MAX];
+} Resolve;
+
+static void resolve_one(void * user, const GDEFCORE_Language_Method * m,
+    uint32_t schema) {
+  Resolve * r = (Resolve *)user;
+  size_t at = 0;
+  size_t i = 0;
+  const char * name;
+  size_t len;
+  while (next_word(r->lists->methods, r->lists->methods_len, &at, &name,
+             &len) &&
+         i < GDEFCORE_LANGUAGE_METHODS_MAX) {
+    if (!r->have[i] && span_eq(name, len, m->name, m->name_len)) {
+      r->found[i].m = *m;
+      r->found[i].schema = schema;
+      r->have[i] = 1;
+    }
+    i += 1;
+  }
+}
+
+/* The methods of @p lists->methods that something answers to, in order. */
+static GDEFCORE_Result resolve_listed(GDEFCORE_Catalog * catalog,
+    Lists * lists) {
+  Resolve * r = (Resolve *)gcu_allocator_calloc(catalog->alloc, 1, sizeof *r);
+  size_t at = 0;
+  size_t i = 0;
+  const char * name;
+  size_t len;
+  int others = 0;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  lists->nlisted = 0;
+  if (r == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  r->lists = lists;
+  while (next_word(lists->methods, lists->methods_len, &at, &name, &len) &&
+         i < GDEFCORE_LANGUAGE_METHODS_MAX) {
+    const GDEFCORE_Language_Method * m = find_builtin(name, len);
+    if (m != NULL) {
+      r->found[i].m = *m;
+      r->found[i].builtin = 1;
+      r->have[i] = 1;
+    } else {
+      others = 1;
+    }
+    i += 1;
+  }
+  if (others) {
+    GDEFCORE_Host * host = gdefcore_catalog_host(catalog);
+    size_t tenant_len = 0;
+    const uint8_t * tenant = gdefcore_catalog_tenant(catalog, &tenant_len);
+    if (host != NULL) {
+      rc = gdefcore_module_language_visit(host, tenant, tenant_len,
+          resolve_one, r);
+    }
+  }
+  if (rc == GDEFCORE_OK) {
+    for (i = 0; i < GDEFCORE_LANGUAGE_METHODS_MAX; i++) {
+      if (r->have[i]) {
+        lists->listed[lists->nlisted++] = r->found[i];
+      }
+    }
+  }
+  gcu_allocator_free(catalog->alloc, r);
+  return rc;
+}
+
+typedef struct Listing {
+  GDEFCORE_Language_Method * out;
+  size_t cap;
+  size_t count;
+} Listing;
+
+static void listing_one(void * user, const GDEFCORE_Language_Method * m,
+    uint32_t schema) {
+  Listing * l = (Listing *)user;
+  (void)schema;
+  if (l->count < l->cap) {
+    l->out[l->count] = *m;
+  }
+  l->count += 1;
+}
+
+GDEFCORE_Result gdefcore_language_methods(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Language_Method * out, size_t cap, size_t * out_count) {
+  Listing l = {out, cap, 0};
+  GDEFCORE_Host * host;
+  size_t i;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  if (catalog == NULL || out_count == NULL || (out == NULL && cap != 0)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  for (i = 0; i < sizeof kBuiltins / sizeof kBuiltins[0]; i++) {
+    listing_one(&l, &kBuiltins[i], 0);
+  }
+  host = gdefcore_catalog_host(catalog);
+  if (host != NULL) {
+    size_t tenant_len = 0;
+    const uint8_t * tenant = gdefcore_catalog_tenant(catalog, &tenant_len);
+    rc = gdefcore_module_language_visit(host, tenant, tenant_len, listing_one,
+        &l);
+  }
+  *out_count = l.count;
+  return rc;
+}
+
+/* Whether what a method that is not the kernel's reported is something a
+ * method may report: its Vary names, and a consumed prefix that ends on a
+ * segment's boundary and leaves a page's path. */
+static int report_ok(const GDEFCORE_Language_Call * call) {
+  const char * path = call->input->path;
+  size_t n = call->input->path_len;
+  size_t at = call->prefix_len;
+  if (call->bad || call->nvary > 8) {
+    return 0;
+  }
+  if (at == 0 || !call->in_url) {
+    return 1;
+  }
+  if (at > n || (at < n && path[at] != '/')) {
+    return 0;
+  }
+  return at == n ||
+         (gdefcore_language_path_relative(path + at, n - at) &&
+             !gdefcore_language_path_excluded(path + at, n - at));
+}
+
+GDEFCORE_Result gdefcore_lang_hosts_rule(GDEFCORE_Catalog * catalog,
+    const char * declared, size_t declared_len, const char * methods,
+    size_t methods_len, const char * hosts, size_t hosts_len, char * why,
+    size_t why_cap) {
+  Lists * lists;
+  size_t i;
+  int other = 0;
+  GDEFCORE_Result rc;
+  why[0] = '\0';
+  if (hosts_len == 0) {
+    return GDEFCORE_OK;
+  }
+  if (methods_len >= GDEFCORE_LANGUAGE_METHODS_SIZE) {
+    return GDEFCORE_ERR_LIMIT;
+  }
+  lists = (Lists *)gcu_allocator_calloc(catalog->alloc, 1, sizeof *lists);
+  if (lists == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  memcpy(lists->methods, methods, methods_len);
+  lists->methods_len = methods_len;
+  rc = resolve_listed(catalog, lists);
+  for (i = 0; rc == GDEFCORE_OK && i < lists->nlisted; i++) {
+    other = other || (lists->listed[i].m.link != NULL &&
+                         lists->listed[i].m.link != link_subdomain);
+  }
+  if (rc == GDEFCORE_OK) {
+    hosts_rule(declared, declared_len, other, hosts, hosts_len, why, why_cap);
+  }
+  gcu_allocator_free(catalog->alloc, lists);
+  return rc;
+}
+
 static GDEFCORE_Result load_all(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, Lists * lists) {
   GDEFCORE_Result rc = gdefcore_lang_declared(catalog, request,
@@ -1577,6 +1751,9 @@ static GDEFCORE_Result load_all(GDEFCORE_Catalog * catalog,
     }
     gdefcore_text_free(catalog, value);
   }
+  if (rc == GDEFCORE_OK) {
+    rc = resolve_listed(catalog, lists);
+  }
   return rc;
 }
 
@@ -1591,8 +1768,6 @@ static GDEFCORE_Result choose(GDEFCORE_Catalog * catalog,
     const GDEFCORE_Language_Method * writers[GDEFCORE_LANGUAGE_METHODS_MAX],
     size_t * nwriters) {
   size_t at = 0;
-  const char * name;
-  size_t name_len;
   size_t first;
   size_t methods_len;
   GDEFCORE_Result rc;
@@ -1614,17 +1789,15 @@ static GDEFCORE_Result choose(GDEFCORE_Catalog * catalog,
   /* No method is asked about an excluded path. */
   methods_len = gdefcore_language_path_excluded(input->path, input->path_len)
                     ? 0
-                    : lists->methods_len;
-  if (listed_in(lists->methods, methods_len,
+                    : lists->nlisted;
+  if (listed_in(lists->methods, lists->methods_len,
           GDEFCORE_LANGUAGE_METHOD_SUBDOMAIN)) {
-    size_t pre = 0;
-    while (!other_url &&
-           next_word(lists->methods, methods_len, &pre, &name, &name_len)) {
-      const GDEFCORE_Language_Method * m = find_builtin(name, name_len);
+    for (at = 0; !other_url && at < methods_len; at++) {
+      const GDEFCORE_Language_Method * m = &lists->listed[at].m;
       GDEFCORE_Language_Call call;
       char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
       size_t tag_len = 0;
-      if (m == NULL || m->link == NULL || m->link == link_subdomain) {
+      if (m->link == NULL || m->link == link_subdomain) {
         continue;
       }
       memset(&call, 0, sizeof call);
@@ -1640,20 +1813,21 @@ static GDEFCORE_Result choose(GDEFCORE_Catalog * catalog,
         return rc;
       }
       other_url = rc == GDEFCORE_OK && call.tag_len > 0 &&
+                  (lists->listed[at].builtin || report_ok(&call)) &&
                   match_in(lists->declared, lists->declared_len, call.tag,
                       call.tag_len, tag, &tag_len);
     }
     rc = GDEFCORE_OK;
   }
-  while (next_word(lists->methods, methods_len, &at, &name, &name_len)) {
-    const GDEFCORE_Language_Method * m = find_builtin(name, name_len);
+  for (at = 0; at < methods_len; at++) {
+    const GDEFCORE_Language_Method * m = &lists->listed[at].m;
     GDEFCORE_Language_Call call;
     char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
     size_t tag_len = 0;
     size_t i;
-    /* A name nothing answers to is skipped. A method that is not in the URL
-     * has nothing to say once there is a winner. */
-    if (m == NULL || (m->link == NULL && choice->method_len > 0)) {
+    /* A method that is not in the URL has nothing to say once there is a
+     * winner. */
+    if (m->link == NULL && choice->method_len > 0) {
       continue;
     }
     memset(&call, 0, sizeof call);
@@ -1671,7 +1845,8 @@ static GDEFCORE_Result choose(GDEFCORE_Catalog * catalog,
     if (rc == GDEFCORE_ERR_OOM) {
       return rc;
     }
-    if (rc != GDEFCORE_OK) {
+    if (rc != GDEFCORE_OK ||
+        (!lists->listed[at].builtin && !report_ok(&call))) {
       choice->uncacheable = 1;
       continue;
     }
@@ -2243,21 +2418,44 @@ static GDEFCORE_Result write_mark(const Links * links,
   input.query = NULL;
   input.query_len = 0;
   call_for(links, m, &input, &call);
-  rc = m->link(&call, tag, tag_len, reference, m->user);
-  return reference->oom ? GDEFCORE_ERR_OOM : rc;
+  if (find_builtin(m->name, m->name_len) != NULL) {
+    rc = m->link(&call, tag, tag_len, reference, m->user);
+    return reference->oom ? GDEFCORE_ERR_OOM : rc;
+  }
+  {
+    char * before =
+        dup_bytes(reference->alloc, reference->s, reference->n);
+    size_t before_n = reference->n;
+    char host[sizeof reference->host];
+    memcpy(host, reference->host, sizeof host);
+    if (before == NULL) {
+      return GDEFCORE_ERR_OOM;
+    }
+    rc = m->link(&call, tag, tag_len, reference, m->user);
+    if (reference->oom) {
+      rc = GDEFCORE_ERR_OOM;
+    } else if (rc != GDEFCORE_OK) {
+      reference->failed = reference->failed || rc != GDEFCORE_ERR_INVALID;
+      gcu_allocator_free(reference->alloc, reference->s);
+      reference->s = before;
+      reference->n = before_n;
+      before = NULL;
+      memcpy(reference->host, host, sizeof host);
+      rc = rc == GDEFCORE_ERR_OOM ? rc : GDEFCORE_ERR_INVALID;
+    }
+    gcu_allocator_free(reference->alloc, before);
+    return rc;
+  }
 }
 
-/* The enabled methods that are in the URL, in order. */
+/* The enabled methods that mark a path or a query, in order. */
 static size_t url_methods(const Links * links,
     const GDEFCORE_Language_Method * out[GDEFCORE_LANGUAGE_METHODS_MAX]) {
-  size_t at = 0;
+  size_t i;
   size_t n = 0;
-  const char * name;
-  size_t name_len;
-  while (next_word(links->lists.methods, links->lists.methods_len, &at, &name,
-      &name_len)) {
-    const GDEFCORE_Language_Method * m = find_builtin(name, name_len);
-    if (m != NULL && m->link != NULL && m->link != link_subdomain) {
+  for (i = 0; i < links->lists.nlisted; i++) {
+    const GDEFCORE_Language_Method * m = &links->lists.listed[i].m;
+    if (m->link != NULL && m->link != link_subdomain) {
       out[n++] = m;
     }
   }
@@ -2410,6 +2608,10 @@ GDEFCORE_Result gdefcore_language_link(GDEFCORE_Catalog * catalog,
       rc = GDEFCORE_ERR_OOM;
     } else {
       rc = rewrite(kept, tag, tag_len, &r);
+      if (r.failed) {
+        gdefcore_request_mark_uncacheable(request);
+        rc = rc == GDEFCORE_ERR_OOM ? rc : GDEFCORE_ERR_INVALID;
+      }
       if (rc == GDEFCORE_ERR_INVALID) {
         rc = GDEFCORE_OK;
         gcu_allocator_free(r.alloc, r.s);
@@ -2476,6 +2678,18 @@ GDEFCORE_Result gdefcore_lang_links_key(const GDEFCORE_Request * request,
     k = snprintf(out + at, GDEFCORE_LANGUAGE_LINKS_KEY_SIZE - at,
         ";%.*s=%s", (int)links->writers[i]->name_len, links->writers[i]->name,
         links->tag);
+    if (k < 0 || (size_t)k >= GDEFCORE_LANGUAGE_LINKS_KEY_SIZE - at) {
+      return GDEFCORE_ERR_LIMIT;
+    }
+    at += (size_t)k;
+  }
+  for (i = 0; i < links->lists.nlisted; i++) {
+    const Listed * l = &links->lists.listed[i];
+    if (l->builtin || l->m.link == NULL) {
+      continue;
+    }
+    k = snprintf(out + at, GDEFCORE_LANGUAGE_LINKS_KEY_SIZE - at, ";%.*s@%u",
+        (int)l->m.name_len, l->m.name, (unsigned)l->schema);
     if (k < 0 || (size_t)k >= GDEFCORE_LANGUAGE_LINKS_KEY_SIZE - at) {
       return GDEFCORE_ERR_LIMIT;
     }

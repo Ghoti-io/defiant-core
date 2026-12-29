@@ -31,6 +31,7 @@
 #include <ghoti.io/defiant-core/condition.h>
 
 #include "../core/size.h"
+#include "../language/language_internal.h"
 #include "module_internal.h"
 
 #include <ghoti.io/cutil/allocator.h>
@@ -220,6 +221,14 @@ struct GDEFCORE_Host {
   Contrib contribs[kContribMax];
   size_t ncontribs;
   Decl * retired;
+  /* The host program's own language methods, with the text they name. */
+  struct HostLanguage {
+    GDEFCORE_Language_Method method;
+    char name[GDEFCORE_LANGUAGE_METHOD_NAME_MAX + 1];
+    char label[GDEFCORE_MODULE_DECL_LABEL_MAX + 1];
+    char description[GDEFCORE_MODULE_DECL_TEXT_MAX + 1];
+  } languages[GDEFCORE_MODULE_LANGUAGE_METHODS_MAX];
+  size_t nlanguages;
 };
 
 struct GDEFCORE_Alter {
@@ -3890,6 +3899,91 @@ GDEFCORE_Result gdefcore_module_fire_write(GDEFCORE_Host * host,
   if (chain->kind == GDEFCORE_HOOK_DECISION &&
       decision == GDEFCORE_DECISION_DENY) {
     return GDEFCORE_ERR_INVALID;
+  }
+  return GDEFCORE_OK;
+}
+
+/* ---- language methods --------------------------------------------------- */
+
+GDEFCORE_Result gdefcore_host_add_language_method(GDEFCORE_Host * host,
+    const GDEFCORE_Language_Method * method) {
+  struct HostLanguage * h;
+  size_t i;
+  size_t label;
+  size_t description;
+  if (host == NULL || method == NULL || method->size != sizeof *method ||
+      method->name == NULL || method->detect == NULL || method->label == NULL ||
+      method->name_len <= 5 ||
+      method->name_len > GDEFCORE_LANGUAGE_METHOD_NAME_MAX ||
+      memcmp(method->name, "host.", 5) != 0) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  for (i = 0; i < method->name_len; i++) {
+    char c = method->name[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' ||
+            c == '_' || c == '-')) {
+      return GDEFCORE_ERR_INVALID;
+    }
+  }
+  label = strlen(method->label);
+  description =
+      method->description == NULL ? 0 : strlen(method->description);
+  if (label == 0 || label > GDEFCORE_MODULE_DECL_LABEL_MAX ||
+      description > GDEFCORE_MODULE_DECL_TEXT_MAX) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  for (i = 0; i < host->nlanguages; i++) {
+    if (host->languages[i].method.name_len == method->name_len &&
+        memcmp(host->languages[i].name, method->name, method->name_len) == 0) {
+      return GDEFCORE_ERR_INVALID;
+    }
+  }
+  if (host->nlanguages == GDEFCORE_MODULE_LANGUAGE_METHODS_MAX) {
+    return GDEFCORE_ERR_LIMIT;
+  }
+  h = &host->languages[host->nlanguages++];
+  h->method = *method;
+  memcpy(h->name, method->name, method->name_len);
+  h->name[method->name_len] = '\0';
+  memcpy(h->label, method->label, label + 1);
+  if (description > 0) {
+    memcpy(h->description, method->description, description);
+  }
+  h->description[description] = '\0';
+  h->method.name = h->name;
+  h->method.label = h->label;
+  h->method.description = h->description;
+  return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_module_language_visit(GDEFCORE_Host * host,
+    const uint8_t * tenant, size_t tenant_len,
+    GDEFCORE_Module_Language_Visit_Fn fn, void * user) {
+  Name names[kModMax];
+  Mod * ordered[kModMax];
+  size_t nnames = 0;
+  size_t n;
+  size_t i;
+  size_t k;
+  GDEFCORE_Result rc;
+  if (host == NULL || fn == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  for (i = 0; i < host->nlanguages; i++) {
+    fn(user, &host->languages[i].method, 0);
+  }
+  rc = enabled_names(host, tenant, tenant_len, names, &nnames);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  n = order_live(host, names, nnames, ordered);
+  for (i = 0; i < n; i++) {
+    const Decl * d = ordered[i]->decl;
+    for (k = 0; d != NULL && k < d->nlanguages; k++) {
+      if (d->languages[k].resolved == kDeclResolved) {
+        fn(user, &d->languages[k].pub, ordered[i]->schema);
+      }
+    }
   }
   return GDEFCORE_OK;
 }
