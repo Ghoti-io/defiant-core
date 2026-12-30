@@ -24,6 +24,10 @@ The kernel declares `core.site_title` (default `My site`), `core.tagline`
 - `core.language_hosts` (default empty, local to an environment): the host each
   language is served at, as `tag=host[:port]` pairs, for the `core.subdomain`
   method ([entities.md](entities.md)).
+- `core.language_copies` (boolean, default `true`): keep, for each translated
+  and indexed field, the value each declared language shows, so that
+  filtering and sorting by it uses an index
+  ([entities.md](entities.md), "Saved language copies").
 
 A change to the languages or the prefixes is refused, with a sentence naming
 the collision, when a prefix is a path the site serves itself (`admin`,

@@ -33,6 +33,7 @@
 #include <ghoti.io/defiant-storage-sqlite/model.h>
 
 #include <gtest/gtest.h>
+#include <sqlite3.h>
 
 #include "declare_languages.h"
 #include "fail_nth.h"
@@ -45,6 +46,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -870,6 +872,7 @@ typedef Strings Shown;
 class Fallback : public gfx::GrantsFixture {
  protected:
   std::string reader_;
+  int title_indexed_ = 0; /* set before SetUp() to index `title` */
 
   void SetUp() override {
     gfx::GrantsFixture::SetUp();
@@ -881,6 +884,7 @@ class Fallback : public gfx::GrantsFixture {
         Field("tags", 1, 1, 0),
         Field("words", 1, 0, 1),
     };
+    fields[0].indexed = title_indexed_;
     ASSERT_EQ(GDEFCORE_OK,
         gdefcore_type_define(catalog_, kDoc, strlen(kDoc),
             GDEFCORE_TYPE_CONTENT, fields, 6));
@@ -1076,6 +1080,193 @@ class Fallback : public gfx::GrantsFixture {
     return out;
   }
 };
+
+/* ---- saved language copies ---------------------------------------------- */
+
+typedef std::vector<Strings> Answers;
+typedef std::map<std::string, int> CopyStates;
+
+/* A site of "en fr fr-CA" whose `title` is indexed, on the memory backend
+ * and on SQLite. */
+class SavedCopies : public Fallback,
+                    public ::testing::WithParamInterface<bool> {
+ protected:
+  std::string car_, apple_, zebra_, plane_;
+
+  void SetUp() override {
+    use_sqlite_ = GetParam();
+    title_indexed_ = 1;
+    Fallback::SetUp();
+    if (HasFatalFailure()) {
+      return;
+    }
+    ASSERT_EQ(GDEFCORE_OK, Declared("en fr fr-CA"));
+    car_ = Doc("en", "Car");
+    apple_ = Doc("en", "Apple");
+    zebra_ = Doc("en", "Zebra");
+    plane_ = Doc("fr", "Avion");
+  }
+
+  std::string Doc(const char * lang, const char * title) {
+    std::string id = NewDoc();
+    EXPECT_EQ(GDEFCORE_OK, Save(id, lang, {{"title", {title}}}));
+    return id;
+  }
+
+  void Translate() {
+    ASSERT_EQ(GDEFCORE_OK, Save(car_, "fr", {{"title", {"Voiture"}}}));
+    ASSERT_EQ(GDEFCORE_OK, Save(car_, "fr-CA", {{"title", {"Char"}}}));
+    ASSERT_EQ(GDEFCORE_OK, Save(apple_, "fr", {{"title", {"Pomme"}}}));
+  }
+
+  GDEFCORE_Result Set(const char * name, const std::string & value) {
+    GDEFCORE_Changeset * cs = NULL;
+    GDEFCORE_Result rc = gdefcore_changeset_prepare(catalog_, NULL, 0, &cs);
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_settings_stage(cs, name, strlen(name), value.data(),
+          value.size(), NULL);
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_changeset_apply(cs, "core.setting", 12);
+    }
+    gdefcore_changeset_destroy(cs);
+    return rc;
+  }
+
+  static void OneState(void * user, const GDEFCORE_Language_Copy * c) {
+    (*static_cast<CopyStates *>(user))[std::string(c->chain, c->chain_len)] =
+        c->ready;
+  }
+
+  CopyStates State() {
+    CopyStates out;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_language_copies_state(catalog_, OneState, &out));
+    return out;
+  }
+
+  /* What each language lists, sorted by title, whole and filtered. */
+  Answers Results() {
+    Answers out;
+    for (const char * lang : {"en", "fr", "fr-CA"}) {
+      GDEFCORE_Request * r = In(lang);
+      out.push_back(List(r, NULL, NULL, "title", 0));
+      for (const char * text : {"Zebra", "Pomme", "Voiture", "Char", "Zzz"}) {
+        out.push_back(List(r, NULL, text, "title", 0));
+      }
+    }
+    return out;
+  }
+
+  /* Build to the end, a record at a time, the answers the same throughout. */
+  void Run() {
+    const Answers want = Results();
+    int remaining = 1;
+    for (int i = 0; remaining != 0; i++) {
+      ASSERT_LT(i, 200);
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_language_copies_run(catalog_, 1, &remaining));
+      EXPECT_EQ(want, Results()) << "after step " << i;
+    }
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(Stores, SavedCopies, ::testing::Bool(),
+    [](const ::testing::TestParamInfo<bool> & p) {
+      return std::string(p.param ? "Sqlite" : "Memory");
+    });
+
+TEST_P(SavedCopies, TheyFollowTheSettingsAndNeverChangeAnAnswer) {
+  EXPECT_EQ(CopyStates{}, State()) << "nothing is translated yet";
+  Translate();
+  ASSERT_FALSE(HasFatalFailure());
+  const CopyStates pending{{"fr", 0}, {"fr-CA,fr", 0}};
+  const CopyStates ready{{"fr", 1}, {"fr-CA,fr", 1}};
+  EXPECT_EQ(pending, State());
+  GDEFCORE_Request * fr = In("fr");
+  EXPECT_EQ(Strings{apple_}, List(fr, NULL, "Pomme", "title", 0));
+  const Answers before = Results();
+  Run();
+  EXPECT_EQ(ready, State());
+  EXPECT_EQ(before, Results());
+
+  ASSERT_EQ(GDEFCORE_OK, Set(GDEFCORE_SETTING_LANGUAGE_COPIES, "false"));
+  EXPECT_EQ(CopyStates{}, State());
+  EXPECT_EQ(before, Results());
+  Run();
+  EXPECT_EQ(CopyStates{}, State()) << "a run with copies off builds none";
+
+  ASSERT_EQ(GDEFCORE_OK, Set(GDEFCORE_SETTING_LANGUAGE_COPIES, "true"));
+  EXPECT_EQ(pending, State());
+  EXPECT_EQ(before, Results());
+  Run();
+  EXPECT_EQ(ready, State());
+
+  ASSERT_EQ(GDEFCORE_OK, Declared("en fr"));
+  EXPECT_EQ((CopyStates{{"fr", 1}}), State());
+  ASSERT_EQ(GDEFCORE_OK, Declared("en fr fr-CA"));
+  EXPECT_EQ((CopyStates{{"fr", 1}, {"fr-CA,fr", 0}}), State());
+  EXPECT_EQ(before, Results());
+  Run();
+  EXPECT_EQ(ready, State());
+}
+
+/* A copy written over from outside changes what its languages filter by,
+ * which is how the reading is seen; turning copies off stops the reading at
+ * once. */
+TEST_P(SavedCopies, AReadyCopyIsReadUntilCopiesAreTurnedOff) {
+  if (!GetParam()) {
+    GTEST_SKIP() << "the memory backend's queries read no copy";
+  }
+  Translate();
+  ASSERT_FALSE(HasFatalFailure());
+  Run();
+  std::string file;
+  for (const auto & e : std::filesystem::directory_iterator(sqlite_dir_)) {
+    if (e.path().extension() == ".db") {
+      file = e.path().string();
+    }
+  }
+  sqlite3 * db = nullptr;
+  ASSERT_EQ(SQLITE_OK,
+      sqlite3_open_v2(file.c_str(), &db, SQLITE_OPEN_READWRITE, nullptr));
+  auto column = [&](const std::string & sql, int at) {
+    Strings out;
+    sqlite3_stmt * st = nullptr;
+    EXPECT_EQ(SQLITE_OK,
+        sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr));
+    while (st != nullptr && sqlite3_step(st) == SQLITE_ROW) {
+      out.push_back((const char *)sqlite3_column_text(st, at));
+    }
+    sqlite3_finalize(st);
+    return out;
+  };
+  Strings tables = column("SELECT name FROM sqlite_schema WHERE type = "
+                          "'table' AND name GLOB 't[0-9]*_l[0-9]*'",
+      0);
+  ASSERT_FALSE(tables.empty());
+  for (const std::string & t : tables) {
+    for (const std::string & c : column("PRAGMA table_info(\"" + t + "\")", 1)) {
+      if (c[0] != 'v') {
+        continue;
+      }
+      std::string sql = "UPDATE \"" + t + "\" SET \"" + c + "\" = '" +
+          (c.back() == 'f' ? "zzz" : "Zzz") + "'";
+      EXPECT_EQ(SQLITE_OK,
+          sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr));
+    }
+  }
+  sqlite3_close_v2(db);
+  for (const char * lang : {"fr", "fr-CA"}) {
+    EXPECT_FALSE(List(In(lang), NULL, "Zzz", "title", 0).empty()) << lang;
+  }
+  EXPECT_TRUE(List(In("en"), NULL, "Zzz", "title", 0).empty())
+      << "en is no translation";
+  ASSERT_EQ(GDEFCORE_OK, Set(GDEFCORE_SETTING_LANGUAGE_COPIES, "false"));
+  for (const char * lang : {"fr", "fr-CA"}) {
+    EXPECT_TRUE(List(In(lang), NULL, "Zzz", "title", 0).empty()) << lang;
+  }
+}
 
 TEST_F(Fallback, EachValueComesFromTheFirstLanguageThatHasIt) {
   ASSERT_EQ(GDEFCORE_OK, Declared("en fr fr-CA de"));

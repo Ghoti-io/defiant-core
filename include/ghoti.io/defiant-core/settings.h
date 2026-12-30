@@ -89,6 +89,8 @@ extern "C" {
  * their path prefixes and their hosts. */
 #define GDEFCORE_SETTING_SITE_TITLE "core.site_title"
 #define GDEFCORE_SETTING_TAGLINE "core.tagline"
+/** Whether saved language copies are kept (language.h): `true` or `false`. */
+#define GDEFCORE_SETTING_LANGUAGE_COPIES "core.language_copies"
 /* ::GDEFCORE_SETTING_LANGUAGES (language.h),
  * ::GDEFCORE_SETTING_LANGUAGE_METHODS,
  * ::GDEFCORE_SETTING_LANGUAGE_PREFIXES and
@@ -97,7 +99,7 @@ extern "C" {
 #define GDEFCORE_SETTINGS_CORE_GROUP "core.site"
 
 /** How many settings the kernel declares. */
-#define GDEFCORE_SETTINGS_BUILTIN 6
+#define GDEFCORE_SETTINGS_BUILTIN 7
 /** Longest `<module>.<group>` key, in bytes. */
 #define GDEFCORE_SETTING_GROUP_MAX 160
 /** Longest text value of a setting that declares no length, in bytes. */

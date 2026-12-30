@@ -119,6 +119,24 @@ The setting `core.languages` declares a site's languages, the default first,
 one spelling. A list that is not one is not saved, by any route, and the
 refusal names the tag. A language nobody declared can still be saved.
 
+### Saved language copies
+
+Filtering or sorting by a translated field works the fallback chain out record
+by record. While `core.language_copies` is on (its default), the storage keeps
+the answer instead: for each field that is translatable and indexed and not
+personal, the value each declared language's chain shows (defiant-storage
+`model.md`, "Saved language copies"). Access rules, conditions, columns and
+everything else still read the record, and no answer changes, only its speed.
+
+A changeset that writes a setting says, in its own write, which chains are
+wanted: those of the declared languages, none with copies off. A save keeps
+every copy in its own transaction. A copy made over records already saved is
+pending, and nothing reads it, until it is built: **nothing is built until the
+host calls `gdefcore_language_copies_run()`**, one batch at a time, until it
+says nothing remains. It owns no loop, as `gdefcore_schedule_run()` owns
+none. A batch that loses to a concurrent write reports that work remains.
+`gdefcore_language_copies_state()` lists each copy and whether it is ready.
+
 #### Choosing a web request's language
 
 `gdefcore_language_negotiate()` (negotiate.h) sets a request's language from

@@ -99,6 +99,64 @@ GDEFCORE_API GDEFCORE_Result gdefcore_language_default(
     GDEFCORE_Catalog * catalog, char out[GDEFCORE_LANGUAGE_TAG_SIZE],
     size_t * out_len);
 
+/**
+ * @name Saved language copies
+ *
+ * With ::GDEFCORE_SETTING_LANGUAGE_COPIES on (its default), the storage keeps,
+ * for each translated and indexed field, its value in each declared language's
+ * fallback chain, so a view filters and sorts it without working the chain out
+ * record by record. A copy never changes what a view answers.
+ *
+ * A changeset that writes a setting says which chains are wanted, in its own
+ * write. **Nothing is built until a host calls
+ * gdefcore_language_copies_run()**: the library owns no loop, as with
+ * gdefcore_schedule_run(). Until a copy is ready, reads resolve the chain as
+ * they always have.
+ * @{
+ */
+
+/** The records a run handles when it is asked for 0. */
+#define GDEFCORE_LANGUAGE_COPIES_BATCH 200
+
+/**
+ * @brief Do one batch of the tenant's copy work.
+ *
+ * First the wanted chains are brought in line with the settings, which covers
+ * an install, an import, a restore and a raw save; then up to @p max_records
+ * records are purged from copies no longer wanted, or built into one that is
+ * pending (storage's gdefstor_copies_build()).
+ *
+ * @param catalog The tenant.
+ * @param max_records The most records to handle; 0 is
+ *   ::GDEFCORE_LANGUAGE_COPIES_BATCH.
+ * @param out_remaining Nonzero while work is left. Another writer holding the
+ *   tenant is not an error: the batch is left for the next call, and this says
+ *   work is left.
+ * @return ::GDEFCORE_OK, also for a backend that keeps no copies, or why not.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_language_copies_run(
+    GDEFCORE_Catalog * catalog, size_t max_records, int * out_remaining);
+
+/** One copy: a content type in one effective chain. */
+typedef struct GDEFCORE_Language_Copy {
+  const char * type;  ///< The content type, borrowed for the call.
+  size_t type_len;    ///< Its length.
+  const char * chain; ///< The tags, joined by `,`, borrowed for the call.
+  size_t chain_len;   ///< Its length.
+  int ready;          ///< Whether reads use it; else it is still being built.
+} GDEFCORE_Language_Copy;
+
+/** Called once for each copy. */
+typedef void (*GDEFCORE_Language_Copy_Fn)(
+    void * user, const GDEFCORE_Language_Copy * copy);
+
+/** @brief Call @p fn for each of the tenant's copies, ready or pending, as of
+ * the last commit. None for a backend that keeps no copies. */
+GDEFCORE_API GDEFCORE_Result gdefcore_language_copies_state(
+    GDEFCORE_Catalog * catalog, GDEFCORE_Language_Copy_Fn fn, void * user);
+
+/** @} */
+
 #ifdef __cplusplus
 }
 #endif

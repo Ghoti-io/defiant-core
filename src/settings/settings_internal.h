@@ -44,6 +44,14 @@ typedef struct Defs {
   const GDEFCORE_Module_Declared_Setting ** items;
 } Defs;
 
+/*
+ * The text built-in setting @p name has once @p changeset is applied, for a
+ * caller that holds the changeset's write: what it writes, else what is
+ * committed. NULL where that is the default. Free with gdefcore_text_free().
+ */
+GDEFCORE_Result gdefcore_settings_left(GDEFCORE_Changeset * changeset,
+    const char * name, char ** out, size_t * out_len);
+
 #ifdef __cplusplus
 }
 #endif

@@ -204,6 +204,13 @@ void gdefcore_request_keep_declared(GDEFCORE_Request * request,
     const GDEFCORE_Catalog * catalog, uint64_t epoch, const char * list,
     size_t len);
 
+/*
+ * Inside the write that applies a changeset which writes a setting: want the
+ * copies the settings it leaves ask for.
+ */
+GDEFCORE_Result gdefcore_language_copies_apply(GDEFCORE_Changeset * changeset,
+    GDEFSTOR_Write * write);
+
 #ifdef __cplusplus
 }
 #endif

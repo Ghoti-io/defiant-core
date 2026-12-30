@@ -842,6 +842,7 @@
 #define gdefcore_settings_may_edit GHOTIIO_DEFCORE(gdefcore_settings_may_edit)
 #define gdefcore_settings_form_html GHOTIIO_DEFCORE(gdefcore_settings_form_html)
 #define gdefcore_settings_vet GHOTIIO_DEFCORE(gdefcore_settings_vet)
+#define gdefcore_settings_left GHOTIIO_DEFCORE(gdefcore_settings_left)
 #define gdefcore_settings_authorize GHOTIIO_DEFCORE(gdefcore_settings_authorize)
 #define gdefcore_settings_export GHOTIIO_DEFCORE(gdefcore_settings_export)
 #define gdefcore_settings_import GHOTIIO_DEFCORE(gdefcore_settings_import)
@@ -1002,6 +1003,10 @@
 #define gdefcore_lang_list GHOTIIO_DEFCORE(gdefcore_lang_list)
 #define gdefcore_lang_method_name_shape GHOTIIO_DEFCORE(gdefcore_lang_method_name_shape)
 #define gdefcore_lang_chain GHOTIIO_DEFCORE(gdefcore_lang_chain)
+#define gdefcore_language_copies_apply GHOTIIO_DEFCORE(gdefcore_language_copies_apply)
+#define gdefcore_language_copies_run GHOTIIO_DEFCORE(gdefcore_language_copies_run)
+#define gdefcore_language_copies_state GHOTIIO_DEFCORE(gdefcore_language_copies_state)
+#define GDEFCORE_Language_Copy GHOTIIO_DEFCORE(Language_Copy)
 #define gdefcore_lang_read_chain GHOTIIO_DEFCORE(gdefcore_lang_read_chain)
 #define gdefcore_request_declared GHOTIIO_DEFCORE(gdefcore_request_declared)
 #define gdefcore_request_keep_declared \

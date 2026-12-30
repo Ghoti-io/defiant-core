@@ -6517,6 +6517,10 @@ GDEFCORE_Result gdefcore_changeset_apply(GDEFCORE_Changeset * changeset,
     rc = changeset_targets_exist(changeset, write);
   }
   if (rc == GDEFCORE_OK && !conflict) {
+    /* A setting written here may change which language copies are wanted. */
+    rc = gdefcore_language_copies_apply(changeset, write);
+  }
+  if (rc == GDEFCORE_OK && !conflict) {
     /* The config epoch moves in the write that applies the changeset
      * (AD-31). An aborted write may leave a gap; only committed values
      * are compared. */

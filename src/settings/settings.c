@@ -95,6 +95,12 @@ static const struct {
         "The host each language is served at, as tag=host or tag=host:port "
         "separated by spaces. It is this environment's own.",
         1024, "language", 1},
+    {GDEFCORE_SETTING_LANGUAGE_COPIES, "boolean", "true",
+        "Saved language copies",
+        "Keep a ready-made copy of translated, indexed text for each declared "
+        "language, so lists sort and filter it quickly. Off saves space and "
+        "writes.",
+        0, "language", 0},
 };
 
 /* ---- the value rules ---------------------------------------------------------- */
@@ -2023,6 +2029,79 @@ GDEFCORE_Result gdefcore_settings_vet(GDEFCORE_Changeset * changeset) {
     rc = relang_check(changeset, &relang);
   }
   relang_free(&relang);
+  return rc;
+}
+
+/* ---- what a changeset leaves ------------------------------------------------- */
+
+GDEFCORE_Result gdefcore_settings_left(GDEFCORE_Changeset * changeset,
+    const char * name, char ** out, size_t * out_len) {
+  GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(changeset);
+  const size_t name_len = strlen(name);
+  size_t touched = gdefcore_changeset_touched_count(changeset);
+  size_t i;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  int cleared = 0;
+  *out = NULL;
+  *out_len = 0;
+  for (i = 0; rc == GDEFCORE_OK && i < touched; i++) {
+    const char * id = NULL;
+    size_t id_len = 0;
+    const char * type = NULL;
+    size_t type_len = 0;
+    int op = 0;
+    int view;
+    const GDEFCORE_Changeset * through;
+    char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
+    char * of = NULL;
+    size_t of_len = 0;
+    char * value = NULL;
+    size_t value_len = 0;
+    int present = 0;
+    int has_value = 0;
+    int clears;
+    if (gdefcore_changeset_touched_at(changeset, i, &id, &id_len, &type,
+            &type_len, &op) != GDEFCORE_OK ||
+        type == NULL || !span_eq(type, type_len, kType, sizeof kType - 1) ||
+        gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
+      continue;
+    }
+    clears = op == GDEFCORE_TOUCH_CLEAR || op == GDEFCORE_TOUCH_UNPUBLISH;
+    /* A setting that is cleared is known by its published name. */
+    view = clears                           ? GDEFCORE_VIEW_PUBLISHED
+           : op == GDEFCORE_TOUCH_PUBLISH ? GDEFCORE_VIEW_DRAFT
+                                           : GDEFCORE_VIEW_CURRENT;
+    through = clears || op == GDEFCORE_TOUCH_PUBLISH ? NULL : changeset;
+    rc = read_field(catalog, through, view, canon, "name", &of, &of_len,
+        &present);
+    if (rc == GDEFCORE_OK && present && span_eq(of, of_len, name, name_len)) {
+      cleared = clears;
+      if (!clears) {
+        rc = read_field(catalog, through, view, canon, "value", &value,
+            &value_len, &has_value);
+      }
+      if (rc == GDEFCORE_OK && has_value) {
+        gdefcore_text_free(catalog, *out);
+        *out = value;
+        *out_len = value_len;
+        value = NULL;
+      }
+    }
+    gdefcore_text_free(catalog, of);
+    gdefcore_text_free(catalog, value);
+  }
+  if (rc == GDEFCORE_OK && !cleared && *out == NULL) {
+    /* Not written here: what is committed, which cannot move while the
+     * tenant's write is held. A damaged value reads as the default. */
+    rc = gdefcore_settings_get(catalog, name, name_len, out, out_len, NULL);
+    if (rc == GDEFCORE_ERR_INVALID) {
+      rc = GDEFCORE_OK;
+    }
+  } else if (cleared) {
+    gdefcore_text_free(catalog, *out);
+    *out = NULL;
+    *out_len = 0;
+  }
   return rc;
 }
 

@@ -1636,6 +1636,80 @@ TEST_F(Erasure, FormPlainRouteOtherFields) {
   }
 }
 
+/* A saved language copy holds translatable values that are not personal, so
+ * erasing a subject changes none. */
+TEST_F(Erasure, SavedLanguageCopiesHoldNoPersonalValue) {
+  ASSERT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr"));
+  GDEFCORE_Field fields[3];
+  memset(fields, 0, sizeof fields);
+  for (GDEFCORE_Field & f : fields) {
+    f.size = sizeof f;
+  }
+  fields[0].name = kField;
+  fields[0].name_len = strlen(kField);
+  fields[0].personal = 1;
+  fields[0].translatable = 1;
+  fields[0].subject = kWho;
+  fields[0].subject_len = strlen(kWho);
+  fields[1].name = kWho;
+  fields[1].name_len = strlen(kWho);
+  fields[1].type = GDEFSTOR_FIELD_REFERENCE;
+  fields[2].name = "title";
+  fields[2].name_len = 5;
+  fields[2].translatable = 1;
+  fields[2].indexed = 1;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_type_define(catalog_, "site.person", 11, GDEFCORE_TYPE_CONTENT,
+          fields, 3));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_subject_create(subjects_, a_));
+  char entity[GDEFCORE_PUBLIC_ID_LEN + 1];
+  NewPerson(entity);
+  ASSERT_FALSE(HasFatalFailure());
+  for (const auto & one : {std::make_pair("en", "Chair"),
+           std::make_pair("fr", "Chaise")}) {
+    GDEFCORE_Value value;
+    const char * slot = NULL;
+    size_t slot_len = 0;
+    GDEFCORE_Changeset * cs = NULL;
+    OneValue(&value, "title", one.second, &slot, &slot_len);
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_save(cs, entity, strlen(entity), one.first, 2, &value,
+            1));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+    SaveValue(a_, entity, one.first,
+        std::string(one.first) == "en" ? kCanary : kCanaryFr);
+    ASSERT_FALSE(HasFatalFailure());
+  }
+  int remaining = 1;
+  for (int i = 0; remaining != 0; i++) {
+    ASSERT_LT(i, 100);
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_language_copies_run(catalog_, 0, &remaining));
+  }
+  auto copies = [&] {
+    uint8_t * text = NULL;
+    size_t len = 0;
+    EXPECT_EQ(GDEFSTOR_OK,
+        gdefstor_model_dump(site_, reinterpret_cast<const char *>(storage_),
+            sizeof storage_, GDEFSTOR_MODEL_COPIES, &text, &len));
+    Bytes out = text == NULL ? Bytes() : B(text, len);
+    gdefstor_bytes_free(NULL, text);
+    return out;
+  };
+  const Bytes before = copies();
+  EXPECT_NE(Bytes::npos, before.find(Hex(Bytes("Chaise"), false)));
+  for (const Bytes & needle :
+      {Bytes(kCanary), Bytes(kCanaryFr), Bytes("s1:")}) {
+    EXPECT_EQ(Bytes::npos, before.find(Hex(needle, false)));
+  }
+  Erase(a_);
+  ASSERT_FALSE(HasFatalFailure());
+  EXPECT_EQ(before, copies());
+}
+
 /* The entity layer, writer by writer. gdefcore_entity_save and its draft
  * form refuse a personal value; a changeset that was told to accept sealed
  * values still refuses plaintext; a patch is parsed under the same rule; a
