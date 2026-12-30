@@ -357,7 +357,17 @@ typedef struct GDEFCORE_EntType {
   uint64_t version;
   GDEFCORE_Decl * decls;
   size_t ndecls;
+  /* For a write only: indexes over two root fields to declare beside the ones
+   * the port's declaration holds already, which every write keeps. */
+  const GDEFSTOR_IndexSpec * add_indexes;
+  size_t nadd_indexes;
 } GDEFCORE_EntType;
+
+/* Declare each of @p want the stored type lacks, the type otherwise as it is;
+ * nothing is written where it holds them all. */
+GDEFCORE_Result gdefcore_ent_type_index(GDEFCORE_Catalog * cat,
+    const char * name, size_t name_len, const GDEFSTOR_IndexSpec * want,
+    size_t count);
 
 /* An entity as the port has it: a port entity, or an id its draft reserves. */
 typedef struct GDEFCORE_EntLook {

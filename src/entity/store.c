@@ -933,6 +933,82 @@ static GDEFCORE_Result build_specs(GDEFCORE_Catalog * cat,
   return GDEFCORE_OK;
 }
 
+/* The indexes over two fields of one declaration. */
+typedef struct Indexes {
+  GDEFSTOR_IndexSpec v[GDEFSTOR_TYPE_MAX_INDEXES];
+  size_t n;
+} Indexes;
+
+/* Whether @p x holds the pair of @p p, in either order. */
+static int has_index(const Indexes * x, const GDEFSTOR_IndexSpec * p) {
+  size_t i;
+  for (i = 0; i < x->n; i++) {
+    const GDEFSTOR_IndexSpec * q = &x->v[i];
+    if ((gdefcore_ent_span_eq(q->first, q->first_len, p->first,
+             p->first_len) &&
+            gdefcore_ent_span_eq(q->second, q->second_len, p->second,
+                p->second_len)) ||
+        (gdefcore_ent_span_eq(q->first, q->first_len, p->second,
+             p->second_len) &&
+            gdefcore_ent_span_eq(q->second, q->second_len, p->first,
+                p->first_len))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* Whether the spec's root fields include @p name, which an index may name. */
+static int in_spec(const GDEFSTOR_FieldSpec * specs, size_t n,
+    const char * name, size_t len) {
+  size_t i;
+  for (i = 0; i < n; i++) {
+    if (gdefcore_ent_span_eq(specs[i].name, specs[i].name_len, name, len)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* Add @p p to @p x unless it is there, its fields are not both in the spec, or
+ * there is no room: an index is a hint. */
+static void take_index(Indexes * x, const GDEFSTOR_FieldSpec * specs,
+    size_t n, const GDEFSTOR_IndexSpec * p) {
+  if (x->n < GDEFSTOR_TYPE_MAX_INDEXES && !has_index(x, p) &&
+      in_spec(specs, n, p->first, p->first_len) &&
+      in_spec(specs, n, p->second, p->second_len)) {
+    x->v[x->n++] = *p;
+  }
+}
+
+/* The indexes of the stored declaration, their names borrowed from it. */
+static GDEFCORE_Result stored_indexes(const GDEFSTOR_Type * stored,
+    Indexes * out) {
+  size_t i;
+  memset(out, 0, sizeof *out);
+  for (i = 0; stored != NULL && i < gdefstor_type_index_count(stored); i++) {
+    size_t at[2] = {0, 0};
+    GDEFSTOR_FieldInfo f[2];
+    int k;
+    if (gdefstor_type_index(stored, i, &at[0], &at[1]) != GDEFSTOR_OK) {
+      return GDEFCORE_ERR_INTERNAL;
+    }
+    for (k = 0; k < 2; k++) {
+      memset(&f[k], 0, sizeof f[k]);
+      f[k].size = sizeof f[k];
+      if (gdefstor_type_field(stored, at[k], &f[k]) != GDEFSTOR_OK) {
+        return GDEFCORE_ERR_INTERNAL;
+      }
+    }
+    out->v[i].first = f[0].name;
+    out->v[i].first_len = f[0].name_len;
+    out->v[i].second = f[1].name;
+    out->v[i].second_len = f[1].name_len;
+    out->n = i + 1;
+  }
+  return GDEFCORE_OK;
+}
+
 /* The port's declaration of a type: each core field a field of its group in
  * its logical type, a group a GROUP with its fields (story S6d), a field that
  * holds several values or items MULTIPLE. A personal field is a PERSONAL text
@@ -947,6 +1023,9 @@ GDEFCORE_Result gdefcore_ent_type_write(GDEFCORE_Catalog * cat,
   size_t nspecs = 0;
   GDEFSTOR_TypeSpec spec;
   GDEFSTOR_Type * stored = NULL;
+  Indexes had;
+  Indexes indexes;
+  size_t i;
   Buf b;
   GDEFCORE_Result rc;
   GDEFSTOR_Result src = gdefstor_type_get(cat->store, (const char *)cat->tenant,
@@ -955,9 +1034,22 @@ GDEFCORE_Result gdefcore_ent_type_write(GDEFCORE_Catalog * cat,
     return gdefcore_ent_map(src);
   }
   rc = build_specs(cat, stored, t, NULL, 0, 0, &specs, &nspecs);
-  gdefstor_type_free(stored);
   if (rc != GDEFCORE_OK) {
+    gdefstor_type_free(stored);
     return rc;
+  }
+  rc = stored_indexes(stored, &had);
+  if (rc != GDEFCORE_OK) {
+    gdefstor_type_free(stored);
+    specs_free(cat->alloc, specs, nspecs);
+    return rc;
+  }
+  memset(&indexes, 0, sizeof indexes);
+  for (i = 0; i < had.n; i++) {
+    take_index(&indexes, specs, nspecs, &had.v[i]);
+  }
+  for (i = 0; i < t->nadd_indexes; i++) {
+    take_index(&indexes, specs, nspecs, &t->add_indexes[i]);
   }
   memset(&spec, 0, sizeof spec);
   spec.size = sizeof spec;
@@ -965,8 +1057,12 @@ GDEFCORE_Result gdefcore_ent_type_write(GDEFCORE_Catalog * cat,
   spec.name_len = name_len;
   spec.fields = specs;
   spec.field_count = nspecs;
+  spec.indexes = indexes.v;
+  spec.index_count = indexes.n;
   rc = gdefcore_ent_map(gdefstor_type_declare(write, &spec));
   specs_free(cat->alloc, specs, nspecs);
+  /* The stored indexes' names are its own. */
+  gdefstor_type_free(stored);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
@@ -982,6 +1078,52 @@ GDEFCORE_Result gdefcore_ent_type_write(GDEFCORE_Catalog * cat,
       GDEFCORE_SCHEMA_CORE_STAMP, sizeof GDEFCORE_SCHEMA_CORE_STAMP - 1,
       (const uint8_t *)b.p, b.n));
   gcu_allocator_free(cat->alloc, b.p);
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_ent_type_index(GDEFCORE_Catalog * cat,
+    const char * name, size_t name_len, const GDEFSTOR_IndexSpec * want,
+    size_t count) {
+  GDEFSTOR_Type * stored = NULL;
+  GDEFSTOR_Write * write = NULL;
+  GDEFCORE_EntType t;
+  Indexes had;
+  size_t i;
+  int missing = 0;
+  GDEFCORE_Result rc = gdefcore_ent_map(gdefstor_type_get(cat->store,
+      (const char *)cat->tenant, cat->tenant_len, name, name_len, &stored));
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = stored_indexes(stored, &had);
+  for (i = 0; rc == GDEFCORE_OK && i < count; i++) {
+    missing |= !has_index(&had, &want[i]);
+  }
+  gdefstor_type_free(stored);
+  if (rc != GDEFCORE_OK || !missing) {
+    return rc;
+  }
+  rc = gdefcore_ent_type_load(cat, name, name_len, &t);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  t.add_indexes = want;
+  t.nadd_indexes = count;
+  rc = gdefcore_ent_map(gdefstor_write_begin(cat->store,
+      (const char *)cat->tenant, cat->tenant_len, NULL, &write));
+  if (rc == GDEFCORE_OK) {
+    gdefcore_ent_schema_reset(cat);
+    rc = gdefcore_ent_core_check(cat, write);
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_ent_type_write(cat, write, name, name_len, &t);
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_ent_map(gdefstor_write_commit(write));
+    } else {
+      gdefstor_write_abort(write);
+    }
+  }
+  gdefcore_ent_decls_free(cat->alloc, t.decls, t.ndecls);
   return rc;
 }
 

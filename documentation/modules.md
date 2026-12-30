@@ -303,7 +303,10 @@ with `(related "blog.group-editor" (principal field.group))` (conditions.md).
   module that names another module is refused. There is no ambient "current
   module" in a C call, so the name is a claim the call checks against the
   declaration, and the path that reaches the module's code is what keeps a
-  module from using another's name (SPEC decision 7). A relation's rows are not
+  module from using another's name (SPEC decision 7). The row type declares an
+  index over each pair of a relation's columns, when a row of it is added, so a
+  rule that ties two columns at once does not read every row that has one of
+  the two values. A relation's rows are not
   read by any call; the evaluator and the list compiler read them as the
   system, only the declared columns of a declared, enabled relation.
 - **Version.** Each relation has a counter that every change to its rows bumps,

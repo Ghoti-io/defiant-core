@@ -39,6 +39,8 @@
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/security/sha256.h>
 
+#include "../entity/entity_internal.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -172,6 +174,32 @@ static GDEFCORE_Result declared(GDEFCORE_Catalog * catalog, const char * module,
   }
   gdefcore_module_declared_free(host, items);
   return out_rc;
+}
+
+/* An index over each pair of the relation's columns: a rule may equate any two
+ * of them with the record at once, and an index over one alone then reads
+ * every row that has that one's value. The row type is shared, so relations
+ * with columns of the same kinds in the same places share the indexes. */
+static GDEFCORE_Result ensure_indexes(GDEFCORE_Catalog * catalog,
+    const Declared * decl) {
+  GDEFSTOR_IndexSpec want[GDEFCORE_RELATION_COLUMNS_MAX *
+      (GDEFCORE_RELATION_COLUMNS_MAX - 1) / 2];
+  size_t n = 0;
+  size_t i;
+  size_t k;
+  for (i = 0; i < decl->ncolumns && i < GDEFCORE_RELATION_COLUMNS_MAX; i++) {
+    for (k = i + 1; k < decl->ncolumns && k < GDEFCORE_RELATION_COLUMNS_MAX;
+         k++) {
+      want[n].first = column_of(decl->kinds[i], i);
+      want[n].first_len = strlen(want[n].first);
+      want[n].second = column_of(decl->kinds[k], k);
+      want[n].second_len = strlen(want[n].second);
+      n++;
+    }
+  }
+  return n == 0 ? GDEFCORE_OK
+                : gdefcore_ent_type_index(catalog, kRowType, strlen(kRowType),
+                      want, n);
 }
 
 /* A value in the form it is stored in, or 0 when it does not suit the column. */
@@ -565,6 +593,10 @@ GDEFCORE_Result gdefcore_relation_add(GDEFCORE_Catalog * catalog,
     return rc;
   }
   rc = ensure_types(catalog);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = ensure_indexes(catalog, &decl);
   if (rc != GDEFCORE_OK) {
     return rc;
   }

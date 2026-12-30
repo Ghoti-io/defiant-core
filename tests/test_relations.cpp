@@ -650,6 +650,41 @@ TEST_F(Relations, ListsAndCountsFollowTheRelationToo) {
   EXPECT_EQ(0u, total);
 }
 
+/* The first row of a relation declares an index over each pair of its
+ * columns on the row type, once, and a relation of one column declares none. */
+TEST_F(Relations, ARowDeclaresAnIndexOverEachPairOfItsRelationsColumns) {
+  Boot(false);
+  std::string alice = Principal();
+  auto indexes = [&]() {
+    GDEFSTOR_Type * t = NULL;
+    EXPECT_EQ(GDEFSTOR_OK, gdefstor_type_get(store_, kTenant, 1,
+        GDEFCORE_RELATION_ROW_TYPE, strlen(GDEFCORE_RELATION_ROW_TYPE), &t));
+    std::string out;
+    for (size_t i = 0; i < gdefstor_type_index_count(t); i++) {
+      size_t at[2] = {0, 0};
+      EXPECT_EQ(GDEFSTOR_OK, gdefstor_type_index(t, i, &at[0], &at[1]));
+      for (int k = 0; k < 2; k++) {
+        GDEFSTOR_FieldInfo f;
+        memset(&f, 0, sizeof f);
+        f.size = sizeof f;
+        EXPECT_EQ(GDEFSTOR_OK, gdefstor_type_field(t, at[k], &f));
+        out += k == 0 ? (i == 0 ? "" : " ") : ",";
+        out.append(f.name, f.name_len);
+      }
+    }
+    gdefstor_type_free(t);
+    return out;
+  };
+  ASSERT_EQ(GDEFCORE_OK, Add(kViewer, {alice}));
+  EXPECT_EQ("", indexes());
+  ASSERT_EQ(GDEFCORE_OK, Add(kEditor, {alice, "g1"}));
+  EXPECT_EQ("c0,c1", indexes());
+  ASSERT_EQ(GDEFCORE_OK, Add(kEditor, {alice, "g2"}));
+  ASSERT_EQ(GDEFCORE_OK, Add(kViewer, {Principal()}));
+  EXPECT_EQ("c0,c1", indexes());
+  EXPECT_EQ(4u, Rows());
+}
+
 /* A row counts only while it is published, to a decision and to a list the
  * same, planned or evaluated; adding it again publishes it. */
 TEST_F(Relations, AnUnpublishedRowGrantsNothing) {
