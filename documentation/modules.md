@@ -306,7 +306,11 @@ with `(related "blog.group-editor" (principal field.group))` (conditions.md).
   module from using another's name (SPEC decision 7). The row type declares an
   index over each pair of a relation's columns, when a row of it is added, so a
   rule that ties two columns at once does not read every row that has one of
-  the two values. A relation's rows are not
+  the two values. The row type is one for every relation, so its indexes are
+  the union of theirs, up to 24 (six pairs of four columns, each column a text
+  or a number). Every one is written with every row of every relation and
+  takes storage for every row, whichever relation asked for it. A relation's
+  rows are not
   read by any call; the evaluator and the list compiler read them as the
   system, only the declared columns of a declared, enabled relation.
 - **Version.** Each relation has a counter that every change to its rows bumps,

@@ -185,6 +185,28 @@ class Relations : public GrantsFixture {
     return (size_t)total;
   }
 
+  /* The row type's indexes over two fields, "a,b c,d". */
+  std::string RowIndexes() {
+    GDEFSTOR_Type * t = NULL;
+    EXPECT_EQ(GDEFSTOR_OK, gdefstor_type_get(store_, kTenant, 1,
+        GDEFCORE_RELATION_ROW_TYPE, strlen(GDEFCORE_RELATION_ROW_TYPE), &t));
+    std::string out;
+    for (size_t i = 0; i < gdefstor_type_index_count(t); i++) {
+      size_t at[2] = {0, 0};
+      EXPECT_EQ(GDEFSTOR_OK, gdefstor_type_index(t, i, &at[0], &at[1]));
+      for (int k = 0; k < 2; k++) {
+        GDEFSTOR_FieldInfo f;
+        memset(&f, 0, sizeof f);
+        f.size = sizeof f;
+        EXPECT_EQ(GDEFSTOR_OK, gdefstor_type_field(t, at[k], &f));
+        out += k == 0 ? (i == 0 ? "" : " ") : ",";
+        out.append(f.name, f.name_len);
+      }
+    }
+    gdefstor_type_free(t);
+    return out;
+  }
+
   std::string RenderKey(GDEFCORE_Request * r) {
     char * k = NULL;
     size_t n = 0;
@@ -655,34 +677,36 @@ TEST_F(Relations, ListsAndCountsFollowTheRelationToo) {
 TEST_F(Relations, ARowDeclaresAnIndexOverEachPairOfItsRelationsColumns) {
   Boot(false);
   std::string alice = Principal();
-  auto indexes = [&]() {
-    GDEFSTOR_Type * t = NULL;
-    EXPECT_EQ(GDEFSTOR_OK, gdefstor_type_get(store_, kTenant, 1,
-        GDEFCORE_RELATION_ROW_TYPE, strlen(GDEFCORE_RELATION_ROW_TYPE), &t));
-    std::string out;
-    for (size_t i = 0; i < gdefstor_type_index_count(t); i++) {
-      size_t at[2] = {0, 0};
-      EXPECT_EQ(GDEFSTOR_OK, gdefstor_type_index(t, i, &at[0], &at[1]));
-      for (int k = 0; k < 2; k++) {
-        GDEFSTOR_FieldInfo f;
-        memset(&f, 0, sizeof f);
-        f.size = sizeof f;
-        EXPECT_EQ(GDEFSTOR_OK, gdefstor_type_field(t, at[k], &f));
-        out += k == 0 ? (i == 0 ? "" : " ") : ",";
-        out.append(f.name, f.name_len);
-      }
-    }
-    gdefstor_type_free(t);
-    return out;
-  };
   ASSERT_EQ(GDEFCORE_OK, Add(kViewer, {alice}));
-  EXPECT_EQ("", indexes());
+  EXPECT_EQ("", RowIndexes());
   ASSERT_EQ(GDEFCORE_OK, Add(kEditor, {alice, "g1"}));
-  EXPECT_EQ("c0,c1", indexes());
+  EXPECT_EQ("c0,c1", RowIndexes());
   ASSERT_EQ(GDEFCORE_OK, Add(kEditor, {alice, "g2"}));
   ASSERT_EQ(GDEFCORE_OK, Add(kViewer, {Principal()}));
-  EXPECT_EQ("c0,c1", indexes());
+  EXPECT_EQ("c0,c1", RowIndexes());
   EXPECT_EQ(4u, Rows());
+}
+
+/* The row type is shared, so relations whose columns are of different kinds
+ * give it different pairs and it holds them all; a row that is refused
+ * declares none. */
+TEST_F(Relations, RelationsOfDifferentKindsAddTheirPairsAndARefusedRowNone) {
+  DefinePost();
+  ModDef * m = NewMod("t");
+  m->Relation("t.ref", {{"post", GDEFCORE_RELATION_ENTITY, "site.post"},
+                           {"who", GDEFCORE_RELATION_ENTITY, ""}});
+  m->Relation("t.level", {{"who", GDEFCORE_RELATION_ENTITY, ""},
+                             {"level", GDEFCORE_RELATION_INTEGER, ""}});
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK, Enable("t", {})) << last_error_;
+  const std::string post = Save(Admin(), "p1", "g1");
+  const std::string person = Principal();
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, Add("t.ref", {person, person}));
+  EXPECT_EQ("", RowIndexes());
+  ASSERT_EQ(GDEFCORE_OK, Add("t.ref", {post, person}));
+  EXPECT_EQ("c0,c1", RowIndexes());
+  ASSERT_EQ(GDEFCORE_OK, Add("t.level", {person, "7"}));
+  EXPECT_EQ("c0,c1 c0,n1", RowIndexes());
 }
 
 /* A row counts only while it is published, to a decision and to a list the

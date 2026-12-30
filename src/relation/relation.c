@@ -596,10 +596,6 @@ GDEFCORE_Result gdefcore_relation_add(GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = ensure_indexes(catalog, &decl);
-  if (rc != GDEFCORE_OK) {
-    return rc;
-  }
   rc = find_rows(catalog, relation, relation_len, stored, given, &decl,
       kRemoveBatch, &ids, &n);
   if (rc != GDEFCORE_OK) {
@@ -618,6 +614,12 @@ GDEFCORE_Result gdefcore_relation_add(GDEFCORE_Catalog * catalog,
   /* Only a row that is added is checked: one that is there stays, and can be
    * removed, whatever its values have become. */
   rc = check_column_targets(catalog, stored, count, &decl);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  /* Only now that a row will be written may the schema change, and before the
+   * changeset is prepared over it. */
+  rc = ensure_indexes(catalog, &decl);
   if (rc != GDEFCORE_OK) {
     return rc;
   }

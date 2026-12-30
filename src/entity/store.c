@@ -1103,25 +1103,28 @@ GDEFCORE_Result gdefcore_ent_type_index(GDEFCORE_Catalog * cat,
   if (rc != GDEFCORE_OK || !missing) {
     return rc;
   }
-  rc = gdefcore_ent_type_load(cat, name, name_len, &t);
+  rc = gdefcore_ent_map(gdefstor_write_begin(cat->store,
+      (const char *)cat->tenant, cat->tenant_len, NULL, &write));
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  t.add_indexes = want;
-  t.nadd_indexes = count;
-  rc = gdefcore_ent_map(gdefstor_write_begin(cat->store,
-      (const char *)cat->tenant, cat->tenant_len, NULL, &write));
+  gdefcore_ent_schema_reset(cat);
+  rc = gdefcore_ent_core_check(cat, write);
+  /* The declaration is read with the write held: a tenant has one writer at a
+   * time, so what is written back cannot undo a change made since. */
+  memset(&t, 0, sizeof t);
   if (rc == GDEFCORE_OK) {
-    gdefcore_ent_schema_reset(cat);
-    rc = gdefcore_ent_core_check(cat, write);
-    if (rc == GDEFCORE_OK) {
-      rc = gdefcore_ent_type_write(cat, write, name, name_len, &t);
-    }
-    if (rc == GDEFCORE_OK) {
-      rc = gdefcore_ent_map(gdefstor_write_commit(write));
-    } else {
-      gdefstor_write_abort(write);
-    }
+    rc = gdefcore_ent_type_load(cat, name, name_len, &t);
+  }
+  if (rc == GDEFCORE_OK) {
+    t.add_indexes = want;
+    t.nadd_indexes = count;
+    rc = gdefcore_ent_type_write(cat, write, name, name_len, &t);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_ent_map(gdefstor_write_commit(write));
+  } else {
+    gdefstor_write_abort(write);
   }
   gdefcore_ent_decls_free(cat->alloc, t.decls, t.ndecls);
   return rc;
