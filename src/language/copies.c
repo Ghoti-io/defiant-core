@@ -28,10 +28,11 @@
 
 #include "language_internal.h"
 
+#include <ghoti.io/cutil/allocator.h>
+
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/settings.h>
 #include <ghoti.io/defiant-storage/model.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "../entity/entity_internal.h"
@@ -104,7 +105,7 @@ static GDEFCORE_Result want(GDEFCORE_Catalog * catalog, GDEFSTOR_Write * write,
     len = 2;
     memcpy(list, "en", 3);
   }
-  w = (Wanted *)malloc(sizeof *w);
+  w = (Wanted *)gcu_allocator_malloc(catalog->alloc, sizeof *w);
   if (w == NULL) {
     return GDEFCORE_ERR_OOM;
   }
@@ -112,9 +113,8 @@ static GDEFCORE_Result want(GDEFCORE_Catalog * catalog, GDEFSTOR_Write * write,
   if (copies == NULL || copies_len != 5 || memcmp(copies, "false", 5) != 0) {
     chains_of(list, len, w);
   }
-  (void)catalog;
   rc = gdefstor_copies_set(write, w->set, w->n);
-  free(w);
+  gcu_allocator_free(catalog->alloc, w);
   return rc == GDEFSTOR_ERR_UNSUPPORTED ? GDEFCORE_OK : gdefcore_ent_map(rc);
 }
 
@@ -171,6 +171,23 @@ static GDEFCORE_Result stored(GDEFCORE_Catalog * catalog, const char * name,
   return rc;
 }
 
+/*
+ * Open the backend's transaction under @p write before the settings are read.
+ * gdefstor_write_begin() takes only the store's own gate: the engine's
+ * transaction starts with the first call made through the write, and until
+ * then another process can commit a change that the older values read here
+ * would then overwrite. From this call on an engine that locks holds the
+ * change back, and one that detects conflicts fails this write.
+ */
+static GDEFCORE_Result hold(GDEFSTOR_Write * write) {
+  GDEFSTOR_Type * type = NULL;
+  GDEFSTOR_Result rc = gdefstor_write_type_get(write, GDEFCORE_SETTING_TYPE,
+      sizeof GDEFCORE_SETTING_TYPE - 1, &type);
+  gdefstor_type_free(type);
+  /* A tenant with no setting declared has no such type to read. */
+  return rc == GDEFSTOR_ERR_INVALID ? GDEFCORE_OK : gdefcore_ent_map(rc);
+}
+
 GDEFCORE_Result gdefcore_language_copies_run(GDEFCORE_Catalog * catalog,
     size_t max_records, int * out_remaining) {
   GDEFSTOR_Write * write = NULL;
@@ -193,8 +210,11 @@ GDEFCORE_Result gdefcore_language_copies_run(GDEFCORE_Catalog * catalog,
   if (src != GDEFSTOR_OK) {
     return gdefcore_ent_map(src);
   }
-  /* Read with the write held: a change cannot commit in between. */
-  rc = stored(catalog, GDEFCORE_SETTING_LANGUAGES, &languages, &languages_len);
+  rc = hold(write);
+  if (rc == GDEFCORE_OK) {
+    rc = stored(catalog, GDEFCORE_SETTING_LANGUAGES, &languages,
+        &languages_len);
+  }
   if (rc == GDEFCORE_OK) {
     rc = stored(catalog, GDEFCORE_SETTING_LANGUAGE_COPIES, &copies,
         &copies_len);

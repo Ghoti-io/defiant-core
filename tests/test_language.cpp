@@ -28,6 +28,7 @@
 
 #include <ghoti.io/defiant-core/defiant-core.h>
 #include <ghoti.io/defiant-storage-memory/memory.h>
+#include <ghoti.io/defiant-storage/snapshot.h>
 #include <ghoti.io/defiant-storage/store.h>
 
 #include <ghoti.io/defiant-storage-sqlite/model.h>
@@ -1133,6 +1134,89 @@ class SavedCopies : public Fallback,
     return rc;
   }
 
+  /* The id of the entity that holds setting @p name. */
+  std::string SettingId(const char * name) {
+    char ** ids = NULL;
+    size_t n = 0;
+    std::string out;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_ids(catalog_, "core.setting", 12, &ids, &n));
+    for (size_t i = 0; i < n && out.empty(); i++) {
+      if (SettingField(ids[i], "name") == name) {
+        out = ids[i];
+      }
+    }
+    gdefcore_ids_free(catalog_, ids, n);
+    EXPECT_FALSE(out.empty()) << name;
+    return out;
+  }
+
+  std::string SettingField(const std::string & id, const char * field) {
+    char ** texts = NULL;
+    size_t * lens = NULL;
+    size_t n = 0;
+    std::string out;
+    if (gdefcore_entity_values(catalog_, NULL, GDEFCORE_VIEW_CURRENT,
+            id.data(), id.size(), "en", 2, field, strlen(field), &texts, &lens,
+            &n) == GDEFCORE_OK &&
+        n > 0) {
+      out.assign(texts[0], lens[0]);
+    }
+    gdefcore_values_free(catalog_, texts, lens, n);
+    return out;
+  }
+
+  /* One changeset of what @p stage stages, applied. */
+  GDEFCORE_Result Apply(
+      const std::function<GDEFCORE_Result(GDEFCORE_Changeset *)> & stage) {
+    GDEFCORE_Changeset * cs = NULL;
+    GDEFCORE_Result rc = gdefcore_changeset_prepare(catalog_, NULL, 0, &cs);
+    if (rc == GDEFCORE_OK) {
+      rc = stage(cs);
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_changeset_apply(cs, "core.setting", 12);
+    }
+    gdefcore_changeset_destroy(cs);
+    return rc;
+  }
+
+  GDEFCORE_Result Unpublish(const std::string & id) {
+    return Apply([&](GDEFCORE_Changeset * cs) {
+      return gdefcore_entity_unpublish(cs, id.data(), id.size());
+    });
+  }
+
+  GDEFCORE_Result Publish(const std::string & id) {
+    return Apply([&](GDEFCORE_Changeset * cs) {
+      return gdefcore_entity_publish(cs, id.data(), id.size());
+    });
+  }
+
+  GDEFCORE_Result Clear(const std::string & id) {
+    return Apply([&](GDEFCORE_Changeset * cs) {
+      return gdefcore_entity_clear(cs, id.data(), id.size());
+    });
+  }
+
+  GDEFCORE_Result DraftValue(const std::string & id,
+      const std::string & value) {
+    const char * text = value.data();
+    size_t len = value.size();
+    GDEFCORE_Value v;
+    memset(&v, 0, sizeof v);
+    v.size = sizeof v;
+    v.field = "value";
+    v.field_len = 5;
+    v.texts = &text;
+    v.text_lens = &len;
+    v.count = 1;
+    return Apply([&](GDEFCORE_Changeset * cs) {
+      return gdefcore_entity_save_draft(cs, id.data(), id.size(), "en", 2, &v,
+          1);
+    });
+  }
+
   static void OneState(void * user, const GDEFCORE_Language_Copy * c) {
     (*static_cast<CopyStates *>(user))[std::string(c->chain, c->chain_len)] =
         c->ready;
@@ -1209,6 +1293,191 @@ TEST_P(SavedCopies, TheyFollowTheSettingsAndNeverChangeAnAnswer) {
   EXPECT_EQ(before, Results());
   Run();
   EXPECT_EQ(ready, State());
+}
+
+TEST_P(SavedCopies, ClearingAndUnpublishingTheSettingsChangeTheCopiesAtOnce) {
+  Translate();
+  ASSERT_FALSE(HasFatalFailure());
+  const CopyStates pending{{"fr", 0}, {"fr-CA,fr", 0}};
+  ASSERT_EQ(GDEFCORE_OK, Set(GDEFCORE_SETTING_LANGUAGE_COPIES, "false"));
+  EXPECT_EQ(CopyStates{}, State());
+  const std::string copies = SettingId(GDEFCORE_SETTING_LANGUAGE_COPIES);
+  ASSERT_EQ(GDEFCORE_OK, Unpublish(copies));
+  EXPECT_EQ(pending, State()) << "unpublished: the default, on";
+  ASSERT_EQ(GDEFCORE_OK, Publish(copies));
+  EXPECT_EQ(CopyStates{}, State()) << "published: off again";
+  ASSERT_EQ(GDEFCORE_OK, Clear(copies));
+  EXPECT_EQ(pending, State()) << "cleared: the default";
+
+  const std::string languages = SettingId(GDEFCORE_SETTING_LANGUAGES);
+  ASSERT_EQ(GDEFCORE_OK, Unpublish(languages));
+  EXPECT_EQ(CopyStates{}, State()) << "no language is declared";
+  ASSERT_EQ(GDEFCORE_OK, Publish(languages));
+  EXPECT_EQ(pending, State());
+  ASSERT_EQ(GDEFCORE_OK, Clear(languages));
+  EXPECT_EQ(CopyStates{}, State());
+}
+
+/* A draft changes no setting, so it changes no copy until it is published. */
+TEST_P(SavedCopies, ADraftOfASettingChangesNoCopy) {
+  Translate();
+  ASSERT_FALSE(HasFatalFailure());
+  const CopyStates pending{{"fr", 0}, {"fr-CA,fr", 0}};
+  const std::string languages = SettingId(GDEFCORE_SETTING_LANGUAGES);
+  ASSERT_EQ(GDEFCORE_OK, DraftValue(languages, "en fr"));
+  EXPECT_EQ(pending, State());
+  ASSERT_EQ(GDEFCORE_OK, Publish(languages));
+  EXPECT_EQ((CopyStates{{"fr", 0}}), State());
+
+  ASSERT_EQ(GDEFCORE_OK, Set(GDEFCORE_SETTING_LANGUAGE_COPIES, "false"));
+  const std::string copies = SettingId(GDEFCORE_SETTING_LANGUAGE_COPIES);
+  ASSERT_EQ(GDEFCORE_OK, DraftValue(copies, "true"));
+  EXPECT_EQ(CopyStates{}, State());
+  ASSERT_EQ(GDEFCORE_OK, Publish(copies));
+  EXPECT_EQ((CopyStates{{"fr", 0}}), State());
+}
+
+/* One record of a setting cleared and another saved, in either order: the
+ * saved value is what is left. */
+TEST_P(SavedCopies, TheOrderAChangesetTouchesASettingInDoesNotMatter) {
+  Translate();
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_EQ(GDEFCORE_OK, Set(GDEFCORE_SETTING_LANGUAGE_COPIES, "false"));
+  std::string held = SettingId(GDEFCORE_SETTING_LANGUAGE_COPIES);
+  const std::string group = SettingField(held, "group");
+  for (const bool clear_first : {true, false}) {
+    char made[GDEFCORE_PUBLIC_ID_LEN + 1];
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_create(catalog_, "core.setting", 12,
+        made, NULL));
+    const std::string next = made;
+    const char * text[3] = {GDEFCORE_SETTING_LANGUAGE_COPIES, group.c_str(),
+        "false"};
+    size_t len[3] = {strlen(text[0]), group.size(), 5};
+    const char * const field[3] = {"name", "group", "value"};
+    GDEFCORE_Value v[3];
+    memset(v, 0, sizeof v);
+    for (int i = 0; i < 3; i++) {
+      v[i].size = sizeof v[i];
+      v[i].field = field[i];
+      v[i].field_len = strlen(field[i]);
+      v[i].texts = &text[i];
+      v[i].text_lens = &len[i];
+      v[i].count = 1;
+    }
+    ASSERT_EQ(GDEFCORE_OK, Apply([&](GDEFCORE_Changeset * cs) {
+      GDEFCORE_Result rc = GDEFCORE_OK;
+      for (int step = 0; rc == GDEFCORE_OK && step < 2; step++) {
+        rc = (step == 0) == clear_first
+                 ? gdefcore_entity_clear(cs, held.data(), held.size())
+                 : gdefcore_entity_save(cs, next.data(), next.size(), "en", 2,
+                       v, 3);
+      }
+      return rc;
+    })) << clear_first;
+    EXPECT_EQ(CopyStates{}, State()) << "clear first: " << clear_first;
+    held = next;
+  }
+}
+
+/* An import wants no chain: the first run takes them from the settings. */
+TEST_P(SavedCopies, ARunAfterAnImportBuildsTheCopiesTheSettingsAskFor) {
+  Translate();
+  ASSERT_FALSE(HasFatalFailure());
+  size_t tn = 0;
+  const char * tenant = (const char *)gdefcore_catalog_tenant(catalog_, &tn);
+  uint8_t * bytes = NULL;
+  size_t len = 0;
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_snapshot_export(store_, tenant, tn, NULL, &bytes, &len));
+  GDEFSTOR_Store * copy = NULL;
+  ASSERT_EQ(GDEFSMEMORY_OK, gdefsmemory_store_create(NULL, NULL, &copy));
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_snapshot_import(copy, tenant, tn, bytes, len, NULL));
+  GDEFCORE_Catalog * other = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(copy, (const uint8_t *)tenant,
+      tn, NULL, NULL, &other));
+  CopyStates state;
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_language_copies_state(other, OneState, &state));
+  EXPECT_EQ(CopyStates{}, state);
+  int remaining = 1;
+  for (int i = 0; remaining != 0 && i < 200; i++) {
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_language_copies_run(other, 10, &remaining));
+  }
+  EXPECT_EQ(0, remaining);
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_language_copies_state(other, OneState, &state));
+  EXPECT_EQ((CopyStates{{"fr", 1}, {"fr-CA,fr", 1}}), state);
+  gdefcore_catalog_destroy(other);
+  gdefstor_store_destroy(copy);
+  gdefstor_bytes_free(NULL, bytes);
+}
+
+TEST_P(SavedCopies, ARunDuringAHeldWriteHasWorkLeft) {
+  Translate();
+  ASSERT_FALSE(HasFatalFailure());
+  size_t tn = 0;
+  const char * tenant = (const char *)gdefcore_catalog_tenant(catalog_, &tn);
+  GDEFSTOR_Write * held = NULL;
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_write_begin(store_, tenant, tn, NULL, &held));
+  int remaining = 0;
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_language_copies_run(catalog_, 10, &remaining));
+  EXPECT_NE(0, remaining);
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_write_abort(held));
+}
+
+/* What runs once, just before the wrapped backend begins a write. */
+static std::function<void()> g_before_begin;
+static decltype(GDEFSTOR_ModelBackend::begin) g_begin;
+
+static GDEFSTOR_Result BeginAfterAnother(void * ctx, const char * tenant,
+    size_t tenant_len, void ** out_txn) {
+  if (g_before_begin) {
+    std::function<void()> first;
+    first.swap(g_before_begin);
+    first();
+  }
+  return g_begin(ctx, tenant, tenant_len, out_txn);
+}
+
+/* Another process turns copies off after a run has started and before its
+ * write reaches the database: the run must not put the older chains back. */
+TEST_P(SavedCopies, ARunDoesNotPutBackWhatAnotherProcessJustChanged) {
+  if (!GetParam()) {
+    GTEST_SKIP() << "a memory store has one process";
+  }
+  Translate();
+  ASSERT_FALSE(HasFatalFailure());
+  size_t tn = 0;
+  const uint8_t * tenant = gdefcore_catalog_tenant(catalog_, &tn);
+  GDEFSSQLITE_ModelOptions o;
+  gdefssqlite_model_options_default(&o);
+  o.synchronous = GDEFSSQLITE_SYNC_OFF;
+  GDEFSTOR_ModelBackend mb;
+  ASSERT_EQ(GDEFSSQLITE_OK,
+      gdefssqlite_model_backend(sqlite_dir_.c_str(), &o, NULL, &mb));
+  g_begin = mb.begin;
+  mb.begin = BeginAfterAnother;
+  GDEFSTOR_Store * second = NULL;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_store_open(&mb, NULL, NULL, &second));
+  GDEFCORE_Catalog * other = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_catalog_open(second, tenant, tn, NULL, NULL, &other));
+  bool changed = false;
+  g_before_begin = [&] {
+    changed =
+        Set(GDEFCORE_SETTING_LANGUAGE_COPIES, "false") == GDEFCORE_OK;
+  };
+  int remaining = 0;
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_language_copies_run(other, 10, &remaining));
+  g_before_begin = nullptr;
+  EXPECT_TRUE(changed);
+  EXPECT_EQ(CopyStates{}, State());
+  gdefcore_catalog_destroy(other);
+  gdefstor_store_destroy(second);
 }
 
 /* A copy written over from outside changes what its languages filter by,

@@ -2066,6 +2066,11 @@ GDEFCORE_Result gdefcore_settings_left(GDEFCORE_Changeset * changeset,
         gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
       continue;
     }
+    /* A draft moves nothing that is published: of a published setting it is
+     * held apart, and any other record it saves unpublished. */
+    if (op == GDEFCORE_TOUCH_DRAFT) {
+      continue;
+    }
     clears = op == GDEFCORE_TOUCH_CLEAR || op == GDEFCORE_TOUCH_UNPUBLISH;
     /* A setting that is cleared is known by its published name. */
     view = clears                           ? GDEFCORE_VIEW_PUBLISHED
@@ -2075,7 +2080,7 @@ GDEFCORE_Result gdefcore_settings_left(GDEFCORE_Changeset * changeset,
     rc = read_field(catalog, through, view, canon, "name", &of, &of_len,
         &present);
     if (rc == GDEFCORE_OK && present && span_eq(of, of_len, name, name_len)) {
-      cleared = clears;
+      cleared |= clears;
       if (!clears) {
         rc = read_field(catalog, through, view, canon, "value", &value,
             &value_len, &has_value);
@@ -2090,6 +2095,8 @@ GDEFCORE_Result gdefcore_settings_left(GDEFCORE_Changeset * changeset,
     gdefcore_text_free(catalog, of);
     gdefcore_text_free(catalog, value);
   }
+  /* A value one record is left with stands, whichever way round it was
+   * touched with the clearing of another. */
   if (rc == GDEFCORE_OK && !cleared && *out == NULL) {
     /* Not written here: what is committed, which cannot move while the
      * tenant's write is held. A damaged value reads as the default. */
@@ -2097,10 +2104,6 @@ GDEFCORE_Result gdefcore_settings_left(GDEFCORE_Changeset * changeset,
     if (rc == GDEFCORE_ERR_INVALID) {
       rc = GDEFCORE_OK;
     }
-  } else if (cleared) {
-    gdefcore_text_free(catalog, *out);
-    *out = NULL;
-    *out_len = 0;
   }
   return rc;
 }
