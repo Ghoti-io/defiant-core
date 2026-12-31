@@ -23,27 +23,38 @@
  *
  * A resolved view definition lowered, for one request, to the one nested
  * query of the storage port (defiant-storage nested_query.h) that reads what
- * the view shows. It checks no permission and adds no access rule: what it
- * compiles is the definition.
+ * the view shows, and the step that follows the fetch.
+ *
+ * gdefcore_viewdef_prepare() is what a run uses: the reader's access rules
+ * are in the query. gdefcore_viewdef_lower() compiles a definition alone,
+ * with no access rule, for the size check of a view and for tests of the
+ * lowering.
  */
 
 #ifndef GHOTI_IO_GDEFCORE_SRC_VIEW_VIEWDEF_QUERY_H
 #define GHOTI_IO_GDEFCORE_SRC_VIEW_VIEWDEF_QUERY_H
 
 #include <ghoti.io/defiant-core/plan.h>
+#include <ghoti.io/defiant-core/request.h>
 #include <ghoti.io/defiant-core/subject.h>
 #include <ghoti.io/defiant-storage/nested_query.h>
 
+#include "../access/access_view.h"
 #include "viewdef_internal.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+/* Entity actions one run may ask about. */
+#define VD_MAX_ACTIONS 8
+
 /* What one run is asked. */
 typedef struct VdRequest {
   const VdValue * values; /* the url and exposed arguments given */
   size_t value_count;
+  /* gdefcore_viewdef_lower() only: a prepared run takes the principal and the
+   * time from @ref request. */
   const char * principal; /* NULL: anonymous */
   size_t principal_len;
   int64_t now; /* seconds */
@@ -56,25 +67,141 @@ typedef struct VdRequest {
   uint64_t row_budget; /* 0 is none */
   const GDEFSTOR_QueryLanguage * languages;
   size_t language_count;
+  /* The reader, for a prepared run. */
+  GDEFCORE_Request * request;
+  /* The entity actions to answer for each row, at most VD_MAX_ACTIONS. */
+  const char * const * actions;
+  size_t action_count;
+  /* gdefcore_viewdef_lower() only: shape the query as a checked run's is,
+   * with its access rules as constants, to measure what the view alone
+   * needs. */
+  int measure;
 } VdRequest;
+
+/* A governed field a row or a cell hangs on: its two test columns, read at
+ * the record that holds it. */
+typedef struct VdGuard {
+  size_t record;     /* the record node of the query */
+  const char * path; /* the field or group */
+  size_t path_len;
+  size_t held_col;
+  size_t ceiling_col;
+  /* Per target of the record. */
+  uint8_t governed[GDEFSTOR_NESTED_MAX_TARGETS];
+  uint8_t callback[GDEFSTOR_NESTED_MAX_TARGETS];
+  uint8_t locks[GDEFSTOR_NESTED_MAX_TARGETS];
+} VdGuard;
+
+typedef struct VdGuards {
+  size_t * at; /* indices into VdQuery::guards */
+  size_t count;
+  size_t cap;
+} VdGuards;
+
+/* A record node whose rows carry action answers. SIZE_MAX: no such column. */
+typedef struct VdRecord {
+  size_t node;
+  size_t published_col;
+  size_t held_col[VD_MAX_ACTIONS];
+  size_t ceiling_col[VD_MAX_ACTIONS];
+  uint8_t callback[VD_MAX_ACTIONS][GDEFSTOR_NESTED_MAX_TARGETS];
+} VdRecord;
 
 typedef struct VdQuery {
   GDEFSTOR_NestedQuery query;
   size_t * node_of;   /* for each resolved node, its node in the query */
   size_t * column_of; /* for each shown field, its column */
-  GDEFCORE_Plan * plan; /* owns everything here */
+  GDEFCORE_Plan * plan; /* owns everything here but the two below */
+  const GDEFCORE_ViewDef_Resolved * view;
+  GDEFCORE_ViewDef_Resolved * owned; /* a prepared run's, or NULL */
+  GDEFCORE_View_Access * access;     /* NULL: no access rules */
+  GDEFCORE_Request * request;
+  /* What the post-fetch step reads. */
+  VdGuard * guards;
+  size_t guard_count;
+  VdGuards * node_guards;   /* for each query node, what it was reached by */
+  VdGuards * column_guards; /* for each shown field, what reads its value */
+  VdRecord * records;
+  size_t record_count;
+  /* For each query node, the hidden columns of its record; SIZE_MAX none. */
+  size_t * id_col;
+  size_t * type_col;
+  const char * const * actions;
+  size_t action_count;
 } VdQuery;
 
-/* The query of @p resolved for @p request. ::GDEFCORE_ERR_INVALID for an
- * unknown sort name, an argument value that does not read as its type, or a
- * condition on a personal value without subjects; ::GDEFCORE_ERR_LIMIT when
- * the view needs more than a query holds. @p resolved and @p request must
- * outlive the result. */
+/* The query of @p resolved for @p request, with no access rule.
+ * ::GDEFCORE_ERR_INVALID for an unknown sort name, an argument value that
+ * does not read as its type, or a condition on a personal value without
+ * subjects; ::GDEFCORE_ERR_LIMIT when the view needs more than a query holds.
+ * @p resolved and @p request must outlive the result. */
 GDEFCORE_Result gdefcore_viewdef_lower(GDEFCORE_Catalog * catalog,
     const GDEFCORE_ViewDef_Resolved * resolved, const VdRequest * request,
     VdQuery ** out);
 
+/* The query of @p def as VdRequest::request may see it. In this order: the
+ * view's permission (::GDEFCORE_ERR_INVALID with an empty @p why); the
+ * definition resolved with the fields the reader may read on no row absent
+ * where VdSource says (its refusals, in @p why); the arguments and the sort;
+ * the query. ::GDEFCORE_ERR_LIMIT leaves in @p why what
+ * gdefcore_viewdef_limit_reason() says. @p request and what it points at must
+ * outlive the result. */
+GDEFCORE_Result gdefcore_viewdef_prepare(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_ViewDef * def, const VdRequest * request, VdQuery ** out,
+    char * why, size_t why_cap);
+
+/* Why a run of @p def for @p request answered ::GDEFCORE_ERR_LIMIT: it is
+ * lowered again without access rules and checked by the store, which says
+ * whether the view, the languages or the reader's rules made it too large.
+ * The text is static. */
+const char * gdefcore_viewdef_limit_reason(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_ViewDef * def, const VdRequest * request);
+
 void gdefcore_viewdef_query_free(VdQuery * query);
+
+/* ---- after the fetch ----------------------------------------------------- */
+
+typedef struct VdCell {
+  GDEFSTOR_Value value; /* type 0: empty. A personal value is sealed. */
+  const char * language;
+  size_t language_len;
+  int locked; /* a callback refused a value that was there */
+} VdCell;
+
+typedef struct VdRow {
+  size_t node;       /* the resolved node of its list; 0 for a base row */
+  uint64_t position; /* its base row's place in the page, from 1 */
+  size_t pair_count;
+  size_t list_node[GDEFSTOR_NESTED_MAX_DEPTH]; /* resolved nodes */
+  uint64_t item[GDEFSTOR_NESTED_MAX_DEPTH];
+  uint64_t list_total;
+  const VdCell * cells; /* one per shown field */
+  int has_actions;      /* the row is a record's */
+  uint32_t actions;     /* bit a: VdRequest::actions[a] is allowed */
+  /* The lists under this row that a callback refused and that are marked:
+   * resolved nodes. */
+  const size_t * locked;
+  size_t locked_count;
+} VdRow;
+
+typedef struct VdRows {
+  const VdRow * rows;
+  size_t count;
+  size_t cell_count;
+  uint64_t total;
+  int has_total;
+  void * memory;
+} VdRows;
+
+/* What the reader is given of @p result: callbacks are asked, about a page's
+ * records in batches, and what they refuse is taken out. @p result is taken
+ * and freed, whatever the answer, and the values it takes out are wiped
+ * first. The request's batch is replaced. Free with gdefcore_viewdef_rows_free().
+ * Personal values are still sealed. */
+GDEFCORE_Result gdefcore_viewdef_fetched(GDEFCORE_Catalog * catalog,
+    const VdQuery * query, GDEFSTOR_NestedResult * result, VdRows ** out);
+
+void gdefcore_viewdef_rows_free(GDEFCORE_Catalog * catalog, VdRows * rows);
 
 #ifdef __cplusplus
 }

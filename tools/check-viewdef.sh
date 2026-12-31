@@ -17,6 +17,24 @@
 # `field.x` and `(path "x")` reach a field by one road, so the closed field is
 # one plant and the test asks both ways.
 #
+# A run's access rules, against testViewdef_access:
+#
+#   node-without-where            a node kind reads records the reader may not
+#   reverse-without-condition     a referring field is not asked of its records
+#   match-without-condition       nor the field an account is found by
+#   false-condition-omitted       a field readable on no record is shown
+#   group-prefix-omitted          a group's own rule is not asked
+#   rows-ceiling-dropped          an acting principal reads past its ceiling
+#   callback-ceiling-dropped      so does a callback's grant
+#   action-ceiling-dropped        so does an action
+#   follow-not-published          an unpublished record is read through
+#   grant-read-in-language        a grant's condition reads a translation
+#   unapplied-filter-unchecked    AD-11 skips a filter nobody applied
+#   personal-refused-first        AD-11 comes after the personal refusal
+#   governed-list-kept            a refused list is still listed
+#   governed-reverse-accepted     a callback chooses which records are listed
+#   relation-not-noted            a link's relation is no dependency
+#
 # Usage: check-viewdef.sh <make> <build-dir> [make args]
 
 set -u
@@ -27,6 +45,7 @@ plant_setup "$@"
 plant_control testViewdef 'ViewDefs.*'
 plant_control testViewdef 'StoredViews.*'
 plant_control testCondition 'Cond.PathsAndArgumentsAreOnlyAViews'
+plant_control testViewdef_access '*'
 
 R=src/view/viewdef_resolve.c
 
@@ -62,5 +81,94 @@ plant empty-argument-is-a-value "$R" testViewdef \
       missing |= (uint32_t)1 << i;' \
   '    if (value == NULL) {
       missing |= (uint32_t)1 << i;'
+
+Q=src/view/viewdef_query.c
+F=src/view/viewdef_access.c
+A=src/access/access.c
+# A test that runs over both stores is named as gtest prints it, with the comma
+# that follows its name; a plant runs the whole program.
+PLANT_RUN_FILTER='*'
+SWEEP='Stores/AccessRuns.EveryNodeKindIsTheOneAtATimeAnswer/0,'
+HIDDEN='Stores/AccessRuns.AHiddenFieldIsAMissingOneInEveryUse/0,'
+
+plant node-without-where "$Q" testViewdef_access "$SWEEP" \
+  '      target->where = where;' \
+  '      target->where =
+          l->nodes[at].kind == GDEFSTOR_NESTED_LINK ? NULL : where;'
+
+plant reverse-without-condition "$Q" testViewdef_access "$SWEEP" \
+  '      reads(l, at, n->field, &l->out->node_guards[at]);' \
+  '      ;'
+
+plant match-without-condition "$Q" testViewdef_access "$SWEEP" \
+  '        reads(l, at, "principal", &l->out->node_guards[at]);' \
+  '        ;'
+
+plant false-condition-omitted "$Q" testViewdef_access \
+  'Stores/AccessRuns.WhatAReaderMayNotSeeIsEmptyOrAbsent/0,' \
+  'f.state == GDEFCORE_VIEW_FIELD_NONE ||' \
+  '0 ||'
+
+plant group-prefix-omitted "$Q" testViewdef_access "$SWEEP" \
+  "      if (i < len && path[i] != '.') {" \
+  '      if (i < len) {'
+
+plant rows-ceiling-dropped "$A" testViewdef_access "$SWEEP" \
+  '  pair[1] = va->ev.has_ceiling
+' \
+  '  pair[1] = va->ev.has_ceiling && !(field_len == 0 && action_len == 4)
+'
+
+plant action-ceiling-dropped "$A" testViewdef_access "$SWEEP" \
+  '  pair[1] = va->ev.has_ceiling
+' \
+  '  pair[1] = va->ev.has_ceiling && !(field_len == 0 && action_len == 6)
+'
+
+plant callback-ceiling-dropped "$F" testViewdef_access \
+  'Stores/CallbackRuns.CallbacksDecideCellsListsAndActions/0,' \
+  'guard->callback[t] && is_true(f, r, guard->ceiling_col)' \
+  'guard->callback[t]'
+
+plant follow-not-published "$Q" testViewdef_access "$SWEEP" \
+  'if (at != 0 && (l->access != NULL || l->q->measure)) {' \
+  'if (at != 0 && l->nodes[at].kind != GDEFSTOR_NESTED_FOLLOW &&
+          (l->access != NULL || l->q->measure)) {'
+
+plant grant-read-in-language "$A" testViewdef_access "$SWEEP" \
+  '  gdefcore_plan_read_source(va->plan, 1);
+  pair[0] = view_any(' \
+  '  pair[0] = view_any('
+
+plant unapplied-filter-unchecked "$R" testViewdef_access "$HIDDEN" \
+  '      out->cond = condition(r, 0, o->base, f->condition, f->condition_len,
+          what);' \
+  '      r->using_ -= out->optional;
+      out->cond = condition(r, 0, o->base, f->condition, f->condition_len,
+          what);
+      r->using_ += out->optional;'
+
+plant personal-refused-first "$R" testViewdef_access "$HIDDEN" \
+  '    has = 1;
+    if (!unreadable(r, c->types[i], path)) {' \
+  '    has = !field_at(t, path)->personal;
+    if (!unreadable(r, c->types[i], path)) {'
+
+plant governed-list-kept "$F" testViewdef_access \
+  'Stores/CallbackRuns.CallbacksDecideCellsListsAndActions/0,' \
+  'if (refused(f, in->parent, &f->q->node_guards[m], &locks) != NULL) {' \
+  'if (refused(f, in->parent, &f->q->node_guards[m], &locks) != NULL && !m) {'
+
+plant governed-reverse-accepted "$R" testViewdef_access \
+  'Stores/CallbackRuns.AListIsNotChosenByAGovernedField/0,' \
+  '  if (governed(r, type, found->path)) {
+    refuse(r,' \
+  '  if (governed(r, type, found->path) && !r) {
+    refuse(r,'
+
+plant relation-not-noted "$Q" testViewdef_access \
+  'Stores/AccessRuns.TheRequestIsToldWhatTheRunRead/0,' \
+  '    gdefcore_view_access_relation(l->access, n->field, strlen(n->field));' \
+  '    ;'
 
 plant_finish

@@ -1088,6 +1088,14 @@
   GHOTIIO_DEFCORE(gdefcore_viewdef_lower)
 #define gdefcore_viewdef_query_free \
   GHOTIIO_DEFCORE(gdefcore_viewdef_query_free)
+#define gdefcore_viewdef_prepare \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_prepare)
+#define gdefcore_viewdef_limit_reason \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_limit_reason)
+#define gdefcore_viewdef_fetched \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_fetched)
+#define gdefcore_viewdef_rows_free \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_rows_free)
 #define gdefcore_plan_view_condition \
   GHOTIIO_DEFCORE(gdefcore_plan_view_condition)
 #define gdefcore_plan_memory GHOTIIO_DEFCORE(gdefcore_plan_memory)

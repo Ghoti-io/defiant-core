@@ -26,21 +26,44 @@
  * read as the record it names (a FOLLOW node's ENTITY), so that a record that
  * is not there gives its id to nothing: not a column, a filter, a trim or a
  * sort; a list of references drops the item.
+ *
+ * A prepared run adds the reader's access rules (access_view.h): which
+ * records each target of each record node may be, a condition on every field
+ * a node reads where a grant decides it, publication on every record node but
+ * the base, and hidden columns for what only a callback decides, which
+ * viewdef_access.c answers after the fetch.
  */
 
 #include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/relation.h>
+#include <ghoti.io/defiant-core/viewdef.h>
+#include <ghoti.io/defiant-storage/model.h>
 
 #include "../condition/condition_view.h"
+#include "../entity/entity_internal.h"
 #include "viewdef_query.h"
 
 #include <ghoti.io/cutil/allocator.h>
 
+#include <stdio.h>
 #include <string.h>
 
 /* A list's cap where neither the definition nor the caller gives one. */
 enum { kDefaultCap = 100 };
+
+/* What the lowering keeps of one query node while it may still grow. */
+typedef struct Made {
+  GDEFSTOR_NestedTarget * targets;
+  GDEFSTOR_NestedCondition * conditions[GDEFSTOR_NESTED_MAX_TARGETS];
+  size_t cap[GDEFSTOR_NESTED_MAX_TARGETS];
+} Made;
+
+/* The test predicates of one guard, one per target of its record. */
+typedef struct GuardTests {
+  const GDEFSTOR_QueryNode ** held;
+  const GDEFSTOR_QueryNode ** ceiling;
+} GuardTests;
 
 typedef struct Lower {
   const GDEFCORE_ViewDef_Resolved * v;
@@ -54,6 +77,12 @@ typedef struct Lower {
   /* The condition being compiled, and the filter that gives its `$name`s. */
   const VdCond * cond;
   const VdFilter * filter;
+  GDEFCORE_View_Access * access; /* NULL: no access rules */
+  Made * made;
+  GuardTests * guard_tests;
+  size_t guard_cap;
+  GDEFSTOR_NestedColumn * columns; /* room for the port's most */
+  size_t column_count;
 } Lower;
 
 static void * mem(Lower * l, size_t size) {
@@ -99,8 +128,182 @@ static void set_targets(Lower * l, size_t node, const char * const * types,
     t[i].type = types[i];
     t[i].type_len = strlen(types[i]);
   }
+  l->made[node].targets = t;
   l->nodes[node].targets = t;
   l->nodes[node].target_count = count;
+}
+
+/* ---- what a node reads --------------------------------------------------- */
+
+/* The record node that holds what node @p at reads. */
+static size_t record_of(const Lower * l, size_t at) {
+  while (l->nodes[at].kind == GDEFSTOR_NESTED_ITEMS) {
+    at = l->nodes[at].parent;
+  }
+  return at;
+}
+
+/* Add @p when on @p path to target @p t of record node @p at, once. */
+static void add_condition(Lower * l, size_t at, size_t t, const char * path,
+    size_t len, const GDEFSTOR_QueryNode * when) {
+  Made * m = &l->made[at];
+  GDEFSTOR_NestedTarget * target = &m->targets[t];
+  GDEFSTOR_NestedCondition * c;
+  char * copy;
+  size_t i;
+  for (i = 0; i < target->condition_count; i++) {
+    if (target->conditions[i].field_len == len &&
+        memcmp(target->conditions[i].field, path, len) == 0) {
+      return;
+    }
+  }
+  if (target->condition_count == m->cap[t]) {
+    size_t cap = m->cap[t] == 0 ? 4 : m->cap[t] * 2;
+    c = (GDEFSTOR_NestedCondition *)mem(l, cap * sizeof *c);
+    if (c == NULL) {
+      return;
+    }
+    if (target->condition_count > 0) {
+      memcpy(c, m->conditions[t], target->condition_count * sizeof *c);
+    }
+    m->conditions[t] = c;
+    m->cap[t] = cap;
+    target->conditions = c;
+  }
+  copy = (char *)mem(l, len + 1);
+  if (copy == NULL) {
+    return;
+  }
+  memcpy(copy, path, len);
+  c = &m->conditions[t][target->condition_count++];
+  c->size = sizeof *c;
+  c->field = copy;
+  c->field_len = len;
+  c->when = when;
+}
+
+/* Put guard @p g on @p into, once. */
+static void add_guard_to(Lower * l, VdGuards * into, size_t g) {
+  size_t i;
+  for (i = 0; i < into->count; i++) {
+    if (into->at[i] == g) {
+      return;
+    }
+  }
+  if (into->count == into->cap) {
+    size_t cap = into->cap == 0 ? 4 : into->cap * 2;
+    size_t * grown = (size_t *)mem(l, cap * sizeof *grown);
+    if (grown == NULL) {
+      return;
+    }
+    if (into->count > 0) {
+      memcpy(grown, into->at, into->count * sizeof *grown);
+    }
+    into->at = grown;
+    into->cap = cap;
+  }
+  into->at[into->count++] = g;
+}
+
+/* The guard of @p path at record node @p at, made if there is none; SIZE_MAX
+ * on a failure. */
+static size_t guard_for(Lower * l, size_t at, const char * path, size_t len) {
+  VdQuery * out = l->out;
+  VdGuard * g;
+  GuardTests * t;
+  char * copy;
+  size_t count = l->nodes[at].target_count;
+  size_t i;
+  for (i = 0; i < out->guard_count; i++) {
+    g = &out->guards[i];
+    if (g->record == at && g->path_len == len &&
+        memcmp(g->path, path, len) == 0) {
+      return i;
+    }
+  }
+  if (out->guard_count == l->guard_cap) {
+    size_t cap = l->guard_cap == 0 ? 8 : l->guard_cap * 2;
+    VdGuard * guards = (VdGuard *)mem(l, cap * sizeof *guards);
+    GuardTests * tests = (GuardTests *)mem(l, cap * sizeof *tests);
+    if (guards == NULL || tests == NULL) {
+      return SIZE_MAX;
+    }
+    if (out->guard_count > 0) {
+      memcpy(guards, out->guards, out->guard_count * sizeof *guards);
+      memcpy(tests, l->guard_tests, out->guard_count * sizeof *tests);
+    }
+    out->guards = guards;
+    l->guard_tests = tests;
+    l->guard_cap = cap;
+  }
+  g = &out->guards[out->guard_count];
+  t = &l->guard_tests[out->guard_count];
+  copy = (char *)mem(l, len + 1);
+  t->held = (const GDEFSTOR_QueryNode **)mem(l, count * sizeof *t->held);
+  t->ceiling = (const GDEFSTOR_QueryNode **)mem(l, count * sizeof *t->ceiling);
+  if (copy == NULL || t->held == NULL || t->ceiling == NULL) {
+    return SIZE_MAX;
+  }
+  memcpy(copy, path, len);
+  g->record = at;
+  g->path = copy;
+  g->path_len = len;
+  g->held_col = SIZE_MAX;
+  g->ceiling_col = SIZE_MAX;
+  for (i = 0; i < count; i++) {
+    t->held[i] = gdefcore_plan_constant(l->plan, 1);
+    t->ceiling[i] = t->held[i];
+    if (t->held[i] == NULL) {
+      l->rc = GDEFCORE_ERR_OOM;
+      return SIZE_MAX;
+    }
+  }
+  return out->guard_count++;
+}
+
+/* Node @p at reads @p path of its record: the field conditions of every
+ * group on the way and of the field, on each type of the record that holds
+ * them. A level a callback governs takes no condition; it is put on @p guards
+ * (NULL: what reads it can never be governed). */
+static void reads(Lower * l, size_t at, const char * path, VdGuards * guards) {
+  size_t record;
+  size_t t;
+  size_t i;
+  size_t len;
+  if (l->access == NULL || path == NULL || path[0] == '\0' ||
+      at == SIZE_MAX) {
+    return;
+  }
+  record = record_of(l, at);
+  len = strlen(path);
+  for (t = 0; l->rc == GDEFCORE_OK && t < l->nodes[record].target_count; t++) {
+    const GDEFSTOR_NestedTarget * target = &l->nodes[record].targets[t];
+    for (i = 1; l->rc == GDEFCORE_OK && i <= len; i++) {
+      GDEFCORE_View_Field f;
+      GDEFCORE_Result rc;
+      if (i < len && path[i] != '.') {
+        continue;
+      }
+      rc = gdefcore_view_access_field(l->access, target->type,
+          target->type_len, path, i, &f);
+      if (rc != GDEFCORE_OK) {
+        l->rc = rc;
+      } else if (f.state == GDEFCORE_VIEW_FIELD_NONE ||
+                 f.state == GDEFCORE_VIEW_FIELD_WHEN) {
+        add_condition(l, record, t, path, i, f.when);
+      } else if (f.state == GDEFCORE_VIEW_FIELD_GOVERNED && guards != NULL) {
+        size_t g = guard_for(l, record, path, i);
+        if (g != SIZE_MAX) {
+          l->out->guards[g].governed[t] = 1;
+          l->out->guards[g].callback[t] = f.callback != 0;
+          l->out->guards[g].locks[t] = f.locks != 0;
+          l->guard_tests[g].held[t] = f.held;
+          l->guard_tests[g].ceiling[t] = f.ceiling;
+          add_guard_to(l, guards, g);
+        }
+      }
+    }
+  }
 }
 
 /* Whether node @p at carries a hop's condition: it then reaches less than the
@@ -138,12 +341,15 @@ static size_t follow_node(Lower * l, size_t parent, const char * field,
   }
   set_targets(l, made, types, count);
   l->nodes[made].required = items && f[0] == '\0';
+  if (l->rc == GDEFCORE_OK) {
+    reads(l, parent, f, &l->out->node_guards[made]);
+  }
   return made;
 }
 
 /* The operand @p leaf is read by, at or below its node. */
 static int leaf_operand(Lower * l, const VdLeaf * leaf,
-    GDEFSTOR_QueryOperand * out) {
+    GDEFSTOR_QueryOperand * out, VdGuards * guards) {
   size_t node = l->out->node_of[leaf->node];
   memset(out, 0, sizeof *out);
   out->node = node;
@@ -177,8 +383,10 @@ static int leaf_operand(Lower * l, const VdLeaf * leaf,
   if (leaf->field[0] != '\0') {
     out->field = leaf->field;
     out->field_len = strlen(leaf->field);
+    reads(l, node, leaf->field, guards);
   }
-  return 1;
+  /* A list's own item was read with the list's node. */
+  return l->rc == GDEFCORE_OK;
 }
 
 /* ---- conditions ---------------------------------------------------------- */
@@ -199,7 +407,7 @@ static int cond_operand(void * ctx, const char * path, size_t len,
         !same_span(c->uses[i].text, path, len)) {
       continue;
     }
-    if (!leaf_operand(l, leaf, &out->operand)) {
+    if (!leaf_operand(l, leaf, &out->operand, NULL)) {
       return 1;
     }
     out->field.found = 1;
@@ -363,6 +571,10 @@ static void link_rows(Lower * l, size_t at, const VdNode * n) {
   if (node->link_where == NULL) {
     l->rc = GDEFCORE_ERR_OOM;
   }
+  if (l->access != NULL) {
+    /* Read as the system: what it depends on is still the request's. */
+    gdefcore_view_access_relation(l->access, n->field, strlen(n->field));
+  }
 }
 
 /* The nodes of the definition, parents before children. */
@@ -384,6 +596,7 @@ static void lower_nodes(Lower * l) {
       at = add_node(l, GDEFSTOR_NESTED_ITEMS, parent, n->field);
       if (at != SIZE_MAX) {
         l->nodes[at].listed = n->shown;
+        reads(l, parent, n->field, &l->out->node_guards[at]);
       }
       break;
     case kNodeRef:
@@ -394,12 +607,14 @@ static void lower_nodes(Lower * l) {
         l->nodes[at].required =
             l->nodes[parent].kind == GDEFSTOR_NESTED_ITEMS &&
             (n->field == NULL || n->field[0] == '\0');
+        reads(l, parent, n->field, &l->out->node_guards[at]);
       }
       break;
     case kNodeCreator:
       at = add_node(l, GDEFSTOR_NESTED_MATCH, parent, "principal");
       if (at != SIZE_MAX) {
         set_targets(l, at, account, 1);
+        reads(l, at, "principal", &l->out->node_guards[at]);
       }
       break;
     case kNodeReverse:
@@ -407,6 +622,7 @@ static void lower_nodes(Lower * l) {
       if (at != SIZE_MAX) {
         set_targets(l, at, n->types, n->type_count);
         l->nodes[at].listed = n->shown;
+        reads(l, at, n->field, &l->out->node_guards[at]);
       }
       break;
     case kNodeRelation:
@@ -436,7 +652,7 @@ static void lower_keys(Lower * l, size_t at, const VdKey * keys,
   for (i = 0; i < count; i++) {
     s[i].size = sizeof s[i];
     s[i].descending = keys[i].descending;
-    if (!leaf_operand(l, &keys[i].leaf, &s[i].key)) {
+    if (!leaf_operand(l, &keys[i].leaf, &s[i].key, NULL)) {
       return;
     }
   }
@@ -515,69 +731,250 @@ static void lower_sort(Lower * l) {
   }
 }
 
-static void lower_columns(Lower * l) {
+/* One more column; SIZE_MAX over the port's most. */
+static size_t add_column(Lower * l, const GDEFSTOR_QueryOperand * operand,
+    const GDEFSTOR_QueryNode * const * tests, size_t test_count) {
   GDEFSTOR_NestedColumn * c;
-  size_t i;
-  if (l->v->field_count > GDEFSTOR_NESTED_MAX_COLUMNS) {
+  if (l->column_count >= GDEFSTOR_NESTED_MAX_COLUMNS) {
     l->rc = GDEFCORE_ERR_LIMIT;
-    return;
+    return SIZE_MAX;
   }
-  c = (GDEFSTOR_NestedColumn *)mem(l, l->v->field_count * sizeof *c);
-  if (c == NULL) {
-    return;
-  }
-  for (i = 0; i < l->v->field_count; i++) {
-    c[i].size = sizeof c[i];
-    if (!leaf_operand(l, &l->v->fields[i].leaf, &c[i].operand)) {
-      return;
-    }
-    l->out->column_of[i] = i;
-  }
-  l->out->query.columns = c;
-  l->out->query.column_count = l->v->field_count;
+  c = &l->columns[l->column_count];
+  c->size = sizeof *c;
+  c->operand = *operand;
+  c->tests = tests;
+  c->test_count = test_count;
+  return l->column_count++;
 }
 
-GDEFCORE_Result gdefcore_viewdef_lower(GDEFCORE_Catalog * catalog,
+static void lower_columns(Lower * l) {
+  size_t i;
+  for (i = 0; l->rc == GDEFCORE_OK && i < l->v->field_count; i++) {
+    GDEFSTOR_QueryOperand operand;
+    if (!leaf_operand(l, &l->v->fields[i].leaf, &operand,
+            &l->out->column_guards[i])) {
+      return;
+    }
+    l->out->column_of[i] = add_column(l, &operand, NULL, 0);
+  }
+}
+
+/* The `where` of every target: the reader's rows, and, for every record node
+ * but the base, publication. */
+static void lower_targets(Lower * l) {
+  size_t at;
+  size_t t;
+  for (at = 0; l->rc == GDEFCORE_OK && at < l->node_count; at++) {
+    if (l->nodes[at].kind == GDEFSTOR_NESTED_ITEMS) {
+      continue;
+    }
+    for (t = 0; t < l->nodes[at].target_count; t++) {
+      GDEFSTOR_NestedTarget * target = &l->made[at].targets[t];
+      const GDEFSTOR_QueryNode * where = NULL;
+      if (l->access != NULL) {
+        GDEFCORE_Result rc = gdefcore_view_access_rows(l->access,
+            target->type, target->type_len, &where);
+        if (rc != GDEFCORE_OK) {
+          l->rc = rc;
+          return;
+        }
+      }
+      if (at != 0 && (l->access != NULL || l->q->measure)) {
+        where = both(l, where, gdefcore_plan_published(l->plan));
+        if (where == NULL) {
+          l->rc = GDEFCORE_ERR_OOM;
+          return;
+        }
+      }
+      target->where = where;
+    }
+  }
+}
+
+/* The record node of the rows of list node @p at (0 is the base), or
+ * SIZE_MAX when its items are no records. */
+static size_t row_record(const Lower * l, size_t at) {
+  size_t i;
+  if (l->nodes[at].kind != GDEFSTOR_NESTED_ITEMS) {
+    return at;
+  }
+  for (i = at + 1; i < l->node_count; i++) {
+    if (l->nodes[i].kind == GDEFSTOR_NESTED_FOLLOW &&
+        l->nodes[i].parent == at && l->nodes[i].field_len == 0) {
+      return i;
+    }
+  }
+  return SIZE_MAX;
+}
+
+/* The hidden column of @p kind (ENTITY or TYPE) of record node @p at. */
+static size_t fact_column(Lower * l, size_t * of, size_t at, int kind) {
+  GDEFSTOR_QueryOperand operand;
+  if (of[at] != SIZE_MAX) {
+    return of[at];
+  }
+  memset(&operand, 0, sizeof operand);
+  operand.node = at;
+  operand.kind = kind;
+  of[at] = add_column(l, &operand, NULL, 0);
+  return of[at];
+}
+
+static size_t test_column(Lower * l, size_t at,
+    const GDEFSTOR_QueryNode * const * tests) {
+  GDEFSTOR_QueryOperand operand;
+  memset(&operand, 0, sizeof operand);
+  operand.node = at;
+  return add_column(l, &operand, tests, l->nodes[at].target_count);
+}
+
+/* What a callback about a record of node @p at needs of each row. */
+static void asked_columns(Lower * l, size_t at) {
+  (void)fact_column(l, l->out->id_col, at, GDEFSTOR_QUERY_ENTITY);
+  if (l->nodes[at].target_count > 1) {
+    (void)fact_column(l, l->out->type_col, at, GDEFSTOR_QUERY_TYPE);
+  }
+}
+
+/* The action tests of one record node. */
+static void lower_record(Lower * l, size_t at) {
+  VdRecord * r = &l->out->records[l->out->record_count++];
+  size_t count = l->nodes[at].target_count;
+  size_t a;
+  size_t t;
+  r->node = at;
+  r->published_col = SIZE_MAX;
+  for (a = 0; l->rc == GDEFCORE_OK && a < l->out->action_count; a++) {
+    const char * action = l->out->actions[a];
+    const GDEFSTOR_QueryNode ** held =
+        (const GDEFSTOR_QueryNode **)mem(l, count * sizeof *held);
+    const GDEFSTOR_QueryNode ** ceiling =
+        (const GDEFSTOR_QueryNode **)mem(l, count * sizeof *ceiling);
+    int asks = 0;
+    r->held_col[a] = SIZE_MAX;
+    r->ceiling_col[a] = SIZE_MAX;
+    if (held == NULL || ceiling == NULL) {
+      return;
+    }
+    for (t = 0; t < count; t++) {
+      GDEFCORE_View_Action answer;
+      memset(&answer, 0, sizeof answer);
+      if (l->access != NULL) {
+        GDEFCORE_Result rc = gdefcore_view_access_action(l->access,
+            l->nodes[at].targets[t].type, l->nodes[at].targets[t].type_len,
+            action, strlen(action), &answer);
+        if (rc != GDEFCORE_OK) {
+          l->rc = rc;
+          return;
+        }
+      } else {
+        answer.held = gdefcore_plan_constant(l->plan, 1);
+        answer.ceiling = answer.held;
+      }
+      held[t] = answer.held;
+      ceiling[t] = answer.ceiling;
+      r->callback[a][t] = answer.callback != 0;
+      asks |= answer.callback;
+    }
+    r->held_col[a] = test_column(l, at, held);
+    if (!asks) {
+      continue;
+    }
+    r->ceiling_col[a] = test_column(l, at, ceiling);
+    asked_columns(l, at);
+    /* A callback's yes to `read` is still only about what readers see. */
+    if (strcmp(action, "read") == 0 && r->published_col == SIZE_MAX) {
+      GDEFSTOR_QueryOperand operand;
+      memset(&operand, 0, sizeof operand);
+      operand.node = at;
+      operand.kind = GDEFSTOR_QUERY_META;
+      operand.meta = GDEFSTOR_META_PUBLISHED;
+      r->published_col = add_column(l, &operand, NULL, 0);
+    }
+  }
+}
+
+/* The columns only the post-fetch step reads. */
+static void lower_hidden(Lower * l) {
+  size_t i;
+  for (i = 0; l->rc == GDEFCORE_OK && i < l->out->guard_count; i++) {
+    VdGuard * g = &l->out->guards[i];
+    g->held_col = test_column(l, g->record, l->guard_tests[i].held);
+    g->ceiling_col = test_column(l, g->record, l->guard_tests[i].ceiling);
+    asked_columns(l, g->record);
+  }
+  if (l->out->action_count == 0) {
+    return;
+  }
+  l->out->records = (VdRecord *)mem(l,
+      l->node_count * sizeof *l->out->records);
+  for (i = 0; l->rc == GDEFCORE_OK && i < l->node_count; i++) {
+    size_t record;
+    if (i != 0 && !l->nodes[i].listed) {
+      continue;
+    }
+    record = row_record(l, i);
+    if (record != SIZE_MAX) {
+      lower_record(l, record);
+    }
+  }
+}
+
+/* The query of @p resolved over @p plan, with the rules of @p access (NULL:
+ * none). The plan is the query's on success and the caller's otherwise. */
+static GDEFCORE_Result lower_over(GDEFCORE_Catalog * catalog,
     const GDEFCORE_ViewDef_Resolved * resolved, const VdRequest * request,
-    VdQuery ** out) {
+    GDEFCORE_Plan * plan, GDEFCORE_View_Access * access, VdQuery ** out) {
   Lower l;
-  GDEFCORE_Plan * plan = NULL;
   GDEFCORE_Result rc;
   uint64_t page;
-  if (catalog == NULL || resolved == NULL || request == NULL || out == NULL) {
-    return GDEFCORE_ERR_INVALID;
-  }
-  *out = NULL;
+  size_t i;
   memset(&l, 0, sizeof l);
+  (void)catalog;
   l.v = resolved;
   l.q = request;
+  l.plan = plan;
+  l.access = access;
   rc = gdefcore_viewdef_bind(resolved, request->values, request->value_count,
       request->principal, request->principal_len, &l.bound);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = gdefcore_plan_create(catalog, resolved->base, strlen(resolved->base),
-      request->principal, request->principal_len, request->now, &plan);
-  if (rc != GDEFCORE_OK) {
-    return rc;
-  }
-  l.plan = plan;
   l.out = (VdQuery *)mem(&l, sizeof *l.out);
   if (l.out != NULL) {
     l.out->plan = plan;
+    l.out->view = resolved;
     l.out->node_of =
         (size_t *)mem(&l, resolved->node_count * sizeof *l.out->node_of);
     l.out->column_of =
         (size_t *)mem(&l, resolved->field_count * sizeof *l.out->column_of);
+    l.out->node_guards = (VdGuards *)mem(&l,
+        GDEFSTOR_NESTED_MAX_NODES * sizeof *l.out->node_guards);
+    l.out->column_guards = (VdGuards *)mem(&l,
+        resolved->field_count * sizeof *l.out->column_guards);
+    l.out->id_col = (size_t *)mem(&l,
+        GDEFSTOR_NESTED_MAX_NODES * sizeof *l.out->id_col);
+    l.out->type_col = (size_t *)mem(&l,
+        GDEFSTOR_NESTED_MAX_NODES * sizeof *l.out->type_col);
     l.nodes = (GDEFSTOR_NestedNode *)mem(&l,
         GDEFSTOR_NESTED_MAX_NODES * sizeof *l.nodes);
+    l.made = (Made *)mem(&l, GDEFSTOR_NESTED_MAX_NODES * sizeof *l.made);
+    l.columns = (GDEFSTOR_NestedColumn *)mem(&l,
+        GDEFSTOR_NESTED_MAX_COLUMNS * sizeof *l.columns);
+    if (access != NULL || request->measure) {
+      l.out->actions = request->actions;
+      l.out->action_count = request->action_count;
+    }
   }
   if (l.rc == GDEFCORE_OK) {
+    for (i = 0; i < GDEFSTOR_NESTED_MAX_NODES; i++) {
+      l.out->id_col[i] = SIZE_MAX;
+      l.out->type_col[i] = SIZE_MAX;
+    }
     lower_nodes(&l);
   }
   /* A named path's condition on the record it reaches. */
   if (l.rc == GDEFCORE_OK) {
-    size_t i;
     for (i = 0; l.rc == GDEFCORE_OK && i < resolved->node_count; i++) {
       if (resolved->nodes[i].cond != NULL) {
         size_t at = l.out->node_of[i];
@@ -597,14 +994,25 @@ GDEFCORE_Result gdefcore_viewdef_lower(GDEFCORE_Catalog * catalog,
   if (l.rc == GDEFCORE_OK) {
     lower_sort(&l);
   }
+  /* Last, so that every record node there is gets its rules. */
+  if (l.rc == GDEFCORE_OK) {
+    lower_targets(&l);
+  }
+  if (l.rc == GDEFCORE_OK) {
+    lower_hidden(&l);
+  }
+  if (l.rc == GDEFCORE_OK && access != NULL) {
+    l.rc = gdefcore_view_access_finish(access);
+  }
   if (l.rc != GDEFCORE_OK) {
-    gdefcore_plan_free(plan);
     return l.rc;
   }
   page = request->page == 0 ? 1 : request->page;
   l.out->query.size = sizeof l.out->query;
   l.out->query.nodes = l.nodes;
   l.out->query.node_count = l.node_count;
+  l.out->query.columns = l.columns;
+  l.out->query.column_count = l.column_count;
   l.out->query.languages = request->languages;
   l.out->query.language_count = request->language_count;
   l.out->query.limit = resolved->page_size;
@@ -617,8 +1025,190 @@ GDEFCORE_Result gdefcore_viewdef_lower(GDEFCORE_Catalog * catalog,
   return GDEFCORE_OK;
 }
 
+static int actions_ok(const VdRequest * request) {
+  size_t i;
+  if (request->action_count > VD_MAX_ACTIONS ||
+      (request->action_count > 0 && request->actions == NULL)) {
+    return 0;
+  }
+  for (i = 0; i < request->action_count; i++) {
+    if (request->actions[i] == NULL || request->actions[i][0] == '\0') {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+GDEFCORE_Result gdefcore_viewdef_lower(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_ViewDef_Resolved * resolved, const VdRequest * request,
+    VdQuery ** out) {
+  GDEFCORE_Plan * plan = NULL;
+  GDEFCORE_Result rc;
+  if (catalog == NULL || resolved == NULL || request == NULL || out == NULL ||
+      !actions_ok(request)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  *out = NULL;
+  rc = gdefcore_plan_create(catalog, resolved->base, strlen(resolved->base),
+      request->principal, request->principal_len, request->now, &plan);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  gdefcore_plan_widen(plan);
+  rc = lower_over(catalog, resolved, request, plan, NULL, out);
+  if (rc != GDEFCORE_OK) {
+    gdefcore_plan_free(plan);
+  }
+  return rc;
+}
+
+static GDEFCORE_Result hook_unreadable(void * ctx, const char * type,
+    const char * path, int * out_unreadable) {
+  return gdefcore_view_access_unreadable((GDEFCORE_View_Access *)ctx, type,
+      strlen(type), path, strlen(path), out_unreadable);
+}
+
+/* @p request with the principal and the time of its reader. */
+static VdRequest of_reader(const VdRequest * request) {
+  VdRequest q = *request;
+  q.principal = gdefcore_request_principal(request->request,
+      &q.principal_len);
+  if (q.principal_len == 0) {
+    q.principal = NULL;
+  }
+  q.now = gdefcore_request_time(request->request);
+  q.measure = 0;
+  return q;
+}
+
+static void say(char * why, size_t why_cap, const char * text) {
+  if (why != NULL && why_cap > 0) {
+    (void)snprintf(why, why_cap, "%s", text);
+  }
+}
+
+GDEFCORE_Result gdefcore_viewdef_prepare(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_ViewDef * def, const VdRequest * request, VdQuery ** out,
+    char * why, size_t why_cap) {
+  GDEFCORE_Plan * plan = NULL;
+  GDEFCORE_View_Access * access = NULL;
+  GDEFCORE_ViewDef_Resolved * resolved = NULL;
+  VdSource source;
+  VdRequest q;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  say(why, why_cap, "");
+  if (catalog == NULL || def == NULL || request == NULL ||
+      request->request == NULL || out == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  *out = NULL;
+  /* Before anything that could say something about the view. */
+  if (!gdefcore_viewdef_may_run(catalog, request->request, def)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  if (!actions_ok(request)) {
+    say(why, why_cap, "A run asks about at most 8 actions.");
+    return GDEFCORE_ERR_INVALID;
+  }
+  q = of_reader(request);
+  memset(&source, 0, sizeof source);
+  /* A base that is no name is for the resolver to refuse. */
+  if (def->base != NULL && def->base_len > 0 &&
+      memchr(def->base, '\0', def->base_len) == NULL) {
+    rc = gdefcore_plan_create(catalog, def->base, def->base_len, q.principal,
+        q.principal_len, q.now, &plan);
+    if (rc == GDEFCORE_ERR_INVALID) {
+      rc = GDEFCORE_OK;
+    } else if (rc == GDEFCORE_OK) {
+      rc = gdefcore_view_access_create(catalog, q.request, NULL, plan,
+          &access);
+      source.unreadable = hook_unreadable;
+      source.ctx = access;
+    }
+  }
+  source.sort = q.sort;
+  source.sort_len = q.sort == NULL ? 0 : q.sort_len;
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_viewdef_resolve_from(catalog, &source, def, &resolved, why,
+        why_cap);
+  }
+  if (rc == GDEFCORE_OK && access == NULL) {
+    rc = GDEFCORE_ERR_INTERNAL; /* never run without the rules */
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = lower_over(catalog, resolved, &q, plan, access, out);
+  }
+  if (rc != GDEFCORE_OK) {
+    gdefcore_viewdef_resolved_destroy(resolved);
+    gdefcore_view_access_free(access);
+    gdefcore_plan_free(plan);
+    if (rc == GDEFCORE_ERR_LIMIT) {
+      say(why, why_cap, gdefcore_viewdef_limit_reason(catalog, def, request));
+    }
+    return rc;
+  }
+  (*out)->owned = resolved;
+  (*out)->access = access;
+  (*out)->request = q.request;
+  return GDEFCORE_OK;
+}
+
+/* Whether the store would take the query of @p resolved lowered without
+ * access rules. */
+static int fits(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_ViewDef_Resolved * resolved, const VdRequest * request) {
+  VdQuery * query = NULL;
+  GDEFSTOR_Write * write = NULL;
+  GDEFSTOR_Result checked;
+  if (gdefcore_viewdef_lower(catalog, resolved, request, &query) !=
+      GDEFCORE_OK) {
+    return 0;
+  }
+  checked = gdefstor_write_begin(catalog->store, (const char *)catalog->tenant,
+      catalog->tenant_len, NULL, &write);
+  if (checked == GDEFSTOR_OK) {
+    checked = gdefstor_write_nested_check(write, &query->query);
+    gdefstor_write_abort(write);
+  }
+  gdefcore_viewdef_query_free(query);
+  return checked == GDEFSTOR_OK;
+}
+
+const char * gdefcore_viewdef_limit_reason(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_ViewDef * def, const VdRequest * request) {
+  static const char kView[] = "The view needs more than one query holds.";
+  static const char kLanguages[] =
+      "The view in these languages needs more than one query holds.";
+  static const char kAccess[] =
+      "The reader's access rules make the view more than one query holds.";
+  GDEFCORE_ViewDef_Resolved * resolved = NULL;
+  const char * out = kView;
+  VdRequest q;
+  if (catalog == NULL || def == NULL || request == NULL ||
+      request->request == NULL || !actions_ok(request) ||
+      gdefcore_viewdef_resolve_from(catalog, NULL, def, &resolved, NULL, 0) !=
+          GDEFCORE_OK) {
+    return kView;
+  }
+  q = of_reader(request);
+  q.measure = 1;
+  if (fits(catalog, resolved, &q)) {
+    out = kAccess;
+  } else if (q.language_count > 1) {
+    q.language_count = 1;
+    if (fits(catalog, resolved, &q)) {
+      out = kLanguages;
+    }
+  }
+  gdefcore_viewdef_resolved_destroy(resolved);
+  return out;
+}
+
 void gdefcore_viewdef_query_free(VdQuery * query) {
   if (query != NULL) {
-    gdefcore_plan_free(query->plan);
+    GDEFCORE_Plan * plan = query->plan;
+    gdefcore_view_access_free(query->access);
+    gdefcore_viewdef_resolved_destroy(query->owned);
+    gdefcore_plan_free(plan);
   }
 }

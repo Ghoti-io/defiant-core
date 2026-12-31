@@ -1554,7 +1554,7 @@ check-upload: $(APP_DIR)/testUpload$(EXE_EXTENSION) ## Staged files: policy befo
 check-view: $(APP_DIR)/testView$(EXE_EXTENSION) ## Views as data: a stored list with a condition tree, arguments, columns and formatters, run through the access filter; real-source plants
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-view.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
 
-check-viewdef: $(APP_DIR)/testViewdef$(EXE_EXTENSION) $(APP_DIR)/testCondition$(EXE_EXTENSION) ## View definitions: what is closed stays closed and every write is checked; real-source plants
+check-viewdef: $(APP_DIR)/testViewdef$(EXE_EXTENSION) $(APP_DIR)/testCondition$(EXE_EXTENSION) $(APP_DIR)/testViewdef_access$(EXE_EXTENSION) ## View definitions: what is closed stays closed and every write is checked; real-source plants
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-viewdef.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
 
 check-structure: $(APP_DIR)/testStructure$(EXE_EXTENSION) ## A page template's structure: the document's rules, deterministic output, one changeset, custom templates; real-source plants
@@ -1602,6 +1602,15 @@ ifeq ($(strip $(PG_LIBS)),)
 	@printf '%s\n' "test-listplan-postgres: ghoti.io-defiant-storage-postgres was not found by pkg-config. It builds only in its derived image (ghoti-build:gcc16 plus libpq-dev, from defiant-storage-postgres's Containerfile): install it into PREFIX there and run this target through that library's tools/pg-test.sh." >&2; exit 1
 else
 	@GDEFCORE_TEST_LISTPLAN=postgres LD_LIBRARY_PATH="$(TEST_LD_PATH)" $(APP_DIR)/testListplan$(EXE_EXTENSION) --gtest_brief=1
+endif
+# The access rules of a view run on Postgres: the sweeps against the one at a
+# time reads, and the matrix rows. A server again.
+.PHONY: test-view-postgres
+test-view-postgres: $(APP_DIR)/testViewdef_access$(EXE_EXTENSION) ## The view access suite with the store on Postgres (a server: defiant-storage-postgres's tools/pg-test.sh)
+ifeq ($(strip $(PG_LIBS)),)
+	@printf '%s\n' "test-view-postgres: ghoti.io-defiant-storage-postgres was not found by pkg-config. It builds only in its derived image (ghoti-build:gcc16 plus libpq-dev, from defiant-storage-postgres's Containerfile): install it into PREFIX there and run this target through that library's tools/pg-test.sh." >&2; exit 1
+else
+	@GDEFCORE_TEST_VIEW=postgres LD_LIBRARY_PATH="$(TEST_LD_PATH)" $(APP_DIR)/testViewdef_access$(EXE_EXTENSION) --gtest_brief=1
 endif
 # The scale test on Postgres (story S10, CAP-S7): list, count and create at
 # 10,000 entities against 1,000, by the rows the server's plans read, then the
