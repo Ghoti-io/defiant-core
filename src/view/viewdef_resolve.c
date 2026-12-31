@@ -248,6 +248,8 @@ typedef struct R {
    * type of its namespace that is not defined yet is left for later. */
   const char * own_module;
   int deferred;
+  /* Nonzero while the walk is for a predicate or a sort (VdSource). */
+  int using_;
 } R;
 
 static void * vd_alloc(R * r, size_t n) {
@@ -492,6 +494,37 @@ static int governed(R * r, const char * type, const char * field) {
       strlen(field));
 }
 
+/* Whether no row could let the run's reader read @p path of @p type. */
+static int unreadable(R * r, const char * type, const char * path) {
+  int no = 0;
+  if (r->source == NULL || r->source->unreadable == NULL) {
+    return 0;
+  }
+  fail(r, r->source->unreadable(r->source->ctx, type, path, &no));
+  return no;
+}
+
+/* Whether @p path is absent for a use (VdSource): some type of @p c has it
+ * and the reader can read it in none of those that do. */
+static int hidden_from_use(R * r, const Ctx * c, const char * path) {
+  size_t i;
+  int has = 0;
+  if (r->using_ == 0) {
+    return 0;
+  }
+  for (i = 0; i < c->type_count; i++) {
+    const VType * t = type_of(r, c->types[i]);
+    if (t == NULL || field_at(t, path) == NULL) {
+      continue;
+    }
+    has = 1;
+    if (!unreadable(r, c->types[i], path)) {
+      return 0;
+    }
+  }
+  return has;
+}
+
 /* The field @p path of the types of @p c, merged: 1 with it, 0 when none has
  * it or it is closed, or on a refusal. */
 static int field_in(R * r, const Ctx * c, const char * path,
@@ -502,6 +535,9 @@ static int field_in(R * r, const Ctx * c, const char * path,
   int found = 0;
   memset(out, 0, sizeof *out);
   *out_governed = 0;
+  if (hidden_from_use(r, c, path)) {
+    return 0;
+  }
   for (i = 0; i < c->type_count; i++) {
     const VType * t = type_of(r, c->types[i]);
     const VField * f;
@@ -737,7 +773,8 @@ static void walk_reverse(R * r, Ctx * c, const VdStep * step,
   if (step->field != NULL) {
     const char * name = vd_dup(r, step->field, step->field_len);
     found = field_at(t, name);
-    if (found == NULL || closed_field(type, name) || !points_here(c, found)) {
+    if (found == NULL || closed_field(type, name) || !points_here(c, found) ||
+        (r->using_ != 0 && unreadable(r, type, name))) {
       refuse(r, "Path `%s`: `%s` has no field `%s` that refers here.", path,
           type, name);
       return;
@@ -746,7 +783,8 @@ static void walk_reverse(R * r, Ctx * c, const VdStep * step,
     size_t i;
     for (i = 0; i < t->count; i++) {
       if (!points_here(c, &t->fields[i]) ||
-          closed_field(type, t->fields[i].path)) {
+          closed_field(type, t->fields[i].path) ||
+          (r->using_ != 0 && unreadable(r, type, t->fields[i].path))) {
         continue;
       }
       if (found != NULL) {
@@ -763,7 +801,15 @@ static void walk_reverse(R * r, Ctx * c, const VdStep * step,
       return;
     }
   }
-  c->governed |= governed(r, type, found->path);
+  /* A callback must not choose which records a list holds: the list's total
+   * would count the ones it refuses. */
+  if (governed(r, type, found->path)) {
+    refuse(r,
+        "Path `%s`: `%s` of `%s` is governed, and records cannot be listed by "
+        "it.",
+        path, found->path, type);
+    return;
+  }
   memset(&want, 0, sizeof want);
   want.kind = kNodeReverse;
   want.parent = c->node;
@@ -1197,6 +1243,17 @@ static int walk(R * r, Ctx * c, const char * path, size_t len, char * full,
       if (fact == kFactCreator) {
         /* The one account whose principal the creator is. */
         VdNode want;
+        if (r->using_ != 0 && unreadable(r, kAccount, "principal")) {
+          refuse(r, "Path `%s`: there is no field `principal`.", text);
+          break;
+        }
+        if (governed(r, kAccount, "principal")) {
+          refuse(r,
+              "Path `%s`: `principal` of `%s` is governed, and the creator's "
+              "account cannot be found by it.",
+              text, kAccount);
+          break;
+        }
         memset(&want, 0, sizeof want);
         want.kind = kNodeCreator;
         want.parent = c->node;
@@ -1589,10 +1646,12 @@ static VdCond * condition(R * r, size_t scope, const char * type,
     return NULL;
   }
   r->cond = cond;
+  r->using_ += 1;
   if (r->own_module != NULL) {
     check_each_path(r, cond, parsed);
     if (r->rc != GDEFCORE_OK) {
       r->cond = outer;
+      r->using_ -= 1;
       if (r->rc == GDEFCORE_ERR_INVALID && r->why != NULL && r->why_cap > 0) {
         prefix_why(r, what);
       }
@@ -1603,6 +1662,7 @@ static VdCond * condition(R * r, size_t scope, const char * type,
   rc = gdefcore_condition_validate_view(r->catalog, parsed, type, strlen(type),
       r->source != NULL ? r->source->changeset : NULL, &lookup, &error);
   r->cond = outer;
+  r->using_ -= 1;
   /* A path's own refusal is already said; say which condition read it. */
   if (r->rc == GDEFCORE_ERR_INVALID && r->why != NULL && r->why_cap > 0) {
     prefix_why(r, what);
@@ -1924,11 +1984,13 @@ static uint32_t resolve_lists(R * r, const GDEFCORE_ViewDef * def) {
     if (c.is_value || c.node == node) {
       at_node(r, node, &c);
     }
+    r->using_ += 1;
     for (k = 0; r->rc == GDEFCORE_OK && k < l->sort_count; k++) {
       if (sort_key(r, &c, &l->sorts[k], &out->keys[out->key_count], what)) {
         out->key_count += 1;
       }
     }
+    r->using_ -= 1;
     if (r->rc == GDEFCORE_OK && (l->trim_len > 0 || l->trim != NULL)) {
       const VdNode * n = &o->nodes[c.node];
       out->trim = condition(r, c.node,
@@ -1958,6 +2020,7 @@ static void resolve_sorts(R * r, const GDEFCORE_ViewDef * def) {
     const GDEFCORE_ViewDef_Sort * s = &def->sorts[i];
     VdSort * out = &o->sorts[o->sort_count];
     char what[kNameMax + 16];
+    int chosen;
     if (!name_ok(s->name, s->name_len) || !label_ok(s->label, s->label_len)) {
       refuse(r, "Sort %zu: its name or label is not one.", i + 1);
       return;
@@ -1979,11 +2042,19 @@ static void resolve_sorts(R * r, const GDEFCORE_ViewDef * def) {
       return;
     }
     (void)snprintf(what, sizeof what, "Sort `%s`", out->name);
+    /* Only the offered sort the run chose is checked against the reader. */
+    chosen = r->source != NULL &&
+             (r->source->sort_len == 0
+                     ? i == 0
+                     : bytes_are(r->source->sort, r->source->sort_len,
+                           out->name));
+    r->using_ += chosen;
     for (k = 0; r->rc == GDEFCORE_OK && k < s->key_count; k++) {
       if (sort_key(r, &base, &s->keys[k], &out->keys[out->key_count], what)) {
         out->key_count += 1;
       }
     }
+    r->using_ -= chosen;
     o->sort_count += 1;
   }
 }
@@ -2369,9 +2440,12 @@ static GDEFCORE_Result check_end(R * r) {
 GDEFCORE_Result gdefcore_viewdef_check_path(GDEFCORE_Catalog * catalog,
     const GDEFCORE_Changeset * projection, const GDEFCORE_Module_Path * path,
     const char * module, char * why, size_t why_cap) {
-  VdSource source = {projection, 0};
+  VdSource source;
   GDEFCORE_ViewDef def;
-  R * r = check_start(catalog, &source, module, why, why_cap);
+  R * r;
+  memset(&source, 0, sizeof source);
+  source.changeset = projection;
+  r = check_start(catalog, &source, module, why, why_cap);
   if (r == NULL) {
     return GDEFCORE_ERR_OOM;
   }
@@ -2395,9 +2469,12 @@ GDEFCORE_Result gdefcore_viewdef_check_filter(GDEFCORE_Catalog * catalog,
     const GDEFCORE_Changeset * projection,
     const GDEFCORE_Module_Filter * filter, const char * module, char * why,
     size_t why_cap) {
-  VdSource source = {projection, 0};
+  VdSource source;
   GDEFCORE_ViewDef def;
-  R * r = check_start(catalog, &source, module, why, why_cap);
+  R * r;
+  memset(&source, 0, sizeof source);
+  source.changeset = projection;
+  r = check_start(catalog, &source, module, why, why_cap);
   if (r == NULL) {
     return GDEFCORE_ERR_OOM;
   }

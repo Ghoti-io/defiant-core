@@ -259,6 +259,18 @@ typedef struct VdSource {
    * type definitions do. May be NULL. */
   const GDEFCORE_Changeset * changeset;
   int define;
+  /* AD-11, for a run with access checks: whether no row could let the reader
+   * read @p path of @p type. NULL: every field is there. A field that is
+   * unreadable in every target type that has it is absent for what a filter,
+   * a named filter, a hop's condition, a trim, a list's sort key or the
+   * chosen sort names or steps through, so the refusal is the one a field
+   * that does not exist gets. */
+  GDEFCORE_Result (*unreadable)(void * ctx, const char * type,
+      const char * path, int * out_unreadable);
+  void * ctx;
+  /* The offered sort the run chose, by name; empty for the first. */
+  const char * sort;
+  size_t sort_len;
 } VdSource;
 
 /* Resolve @p def against @p source (NULL: what is committed). ::GDEFCORE_ERR_INVALID with @p why on a refusal. Free with

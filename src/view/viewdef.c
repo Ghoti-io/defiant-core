@@ -740,7 +740,7 @@ GDEFCORE_Result gdefcore_viewdef_stage(GDEFCORE_Changeset * changeset,
   static const char kNotAllowed[] = "That edit is not allowed.";
   GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(changeset);
   GDEFCORE_ViewDef_Resolved * resolved = NULL;
-  VdSource source = {changeset, 1};
+  VdSource source = {changeset, 1, NULL, NULL, NULL, 0};
   char why[kWhy];
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];
   Put p = {NULL, GDEFCORE_OK};
@@ -823,7 +823,7 @@ static GDEFCORE_Result vet_written(GDEFCORE_Changeset * changeset, int op,
   GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(changeset);
   GDEFCORE_ViewDef * def = NULL;
   GDEFCORE_ViewDef_Resolved * resolved = NULL;
-  VdSource source = {changeset, 1};
+  VdSource source = {changeset, 1, NULL, NULL, NULL, 0};
   char why[kWhy];
   GDEFCORE_Result rc = GDEFCORE_ERR_INVALID;
   if (op == GDEFCORE_TOUCH_PUBLISH) {
@@ -867,7 +867,7 @@ static GDEFCORE_Result vet_stored(GDEFCORE_Changeset * changeset,
   GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(changeset);
   GDEFCORE_ViewDef * def = NULL;
   GDEFCORE_ViewDef_Resolved * resolved = NULL;
-  VdSource source = {changeset, 1};
+  VdSource source = {changeset, 1, NULL, NULL, NULL, 0};
   char why[kWhy];
   GDEFCORE_Result rc = load(catalog, NULL, GDEFCORE_VIEW_CURRENT, id,
       strlen(id), &def);

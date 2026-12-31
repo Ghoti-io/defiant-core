@@ -506,7 +506,7 @@ TEST_F(ViewDefs, TheAccountEpochIsClosed) {
   EXPECT_EQ("There is no type `core.account_epoch`.", Why(v));
 }
 
-TEST_F(ViewDefs, AGovernedMarkReachesTheItemsOfAGroupAndOfAReverseStep) {
+TEST_F(ViewDefs, AGovernedMarkReachesTheItemsOfAGroupAndAReverseStepIsRefused) {
   ModDef * m = NewMod("billing");
   m->Perm("billing.lines", "read", GDEFCORE_ACCESS_ANY, kPost, "lines");
   m->Perm("billing.related", "read", GDEFCORE_ACCESS_ANY, kPost, "related");
@@ -524,12 +524,17 @@ TEST_F(ViewDefs, AGovernedMarkReachesTheItemsOfAGroupAndOfAReverseStep) {
               "be judged."}))
       << last_error_;
   V v;
+  /* A callback must not choose which records a list holds. */
   v.fields = {"lines.qty", "<site.post:related>.title"};
+  EXPECT_NE(std::string::npos,
+      Why(v).find("`related` of `site.post` is governed"))
+      << Why(v);
+  v.fields = {"lines.qty"};
   EXPECT_EQ("", Why(v));
   const struct {
     const char * list;
     const char * key;
-  } rows[] = {{"lines", "qty"}, {"<site.post:related>", "title"}};
+  } rows[] = {{"lines", "qty"}};
   for (const auto & row : rows) {
     v.lists = {{row.list, 0, {{row.key, 0}}, "", 0}};
     EXPECT_NE(std::string::npos, Why(v).find("is governed")) << row.list;
