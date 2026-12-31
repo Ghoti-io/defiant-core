@@ -433,6 +433,11 @@ GDEFCORE_Result gdefcore_ent_type_write(GDEFCORE_Catalog * cat,
     GDEFSTOR_Write * write, const char * name, size_t name_len,
     const GDEFCORE_EntType * t);
 
+/* The canonical text of @p value, as a read gives it, a decimal at @p scale.
+ * @p out->p is freed with @p alloc. */
+GDEFCORE_Result gdefcore_ent_value_text(const GDEFCORE_Allocator * alloc,
+    const GDEFSTOR_Value * value, int scale, GDEFCORE_Text * out);
+
 /* Parse @p text as a value of @p decl's type, in place: the canonical text
  * replaces it. ::GDEFCORE_ERR_INVALID when it is not one. */
 GDEFCORE_Result gdefcore_ent_value_check(const GDEFCORE_Allocator * alloc,

@@ -161,6 +161,13 @@ typedef struct VdQuery {
    * VdRow::actions counts by these. */
   const char * const * actions;
   size_t action_count;
+  /* What the run was asked, for the draw: the page (from 1), the name of the
+   * sort used (NULL: the view offers none), and for each argument of the view
+   * the value it had (NULL: none). */
+  uint64_t page;
+  const char * sort_name;
+  const char ** arg_values;
+  size_t * arg_lens;
 } VdQuery;
 
 /* The query of @p resolved for @p request, with no access rule.

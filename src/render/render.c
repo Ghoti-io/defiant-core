@@ -30,6 +30,7 @@
 #include <ghoti.io/defiant-core/macros.h>
 
 #include "render_internal.h"
+#include "viewdraw.h"
 #include "../language/language_internal.h"
 
 #include <ghoti.io/defiant-core/access.h>
@@ -61,6 +62,7 @@
 #include <ghoti.io/lang-tang/value.h>
 #include <ghoti.io/runtime-core/runtime-core.h>
 #include <ghoti.io/runtime-heap/runtime-heap.h>
+#include <ghoti.io/unicode/case.h>
 
 #include <stdatomic.h>
 #include <stdint.h>
@@ -202,6 +204,17 @@ static const char * const kViewListVars[] = {
     "total (how many rows match), columns (the headings, in order) and rows "
     "(each a map with id and cells, the formatted values in column order). "
     "Every text is escaped by the engine."};
+
+/* The kind that draws a view definition's result (viewdraw.h). */
+static const char * const kViewResultVars[] = {
+    "view structure The rows of a view as the viewer may see them: a map with "
+    "name, total, page, page_size, sort, sorts (name and label), args, columns "
+    "(key, label, type and the steps that reach its cell from a row) and rows. "
+    "A record is a map with #id, #type, #can and its steps; a cell is value, "
+    "lang and locked; a list is items, total and locked. Every text is escaped "
+    "by the engine."};
+static const char * const kViewResultFns[] = {
+    "url 1", "url_in 2", "asset 1", "upper any", "lower any"};
 
 static const char * const kSiteNameVars[] = {
     "name text The name of the site: the setting core.site_title.",
@@ -682,6 +695,90 @@ static bool native_asset(GLTANG_NativeCall * call, void * user) {
   return true;
 }
 
+/*
+ * upper(x[, tag]) and lower(x[, tag]): the full Unicode case mapping, with the
+ * rules of the tag's primary language. Anything but a string is an empty one.
+ * What comes back is tagged for the strictest encoding whatever the argument
+ * carried, so a literal joined into it is escaped too.
+ */
+static GUNI_CaseTailoring case_rules(GLTANG_NativeCall * call) {
+  size_t n = 0;
+  const char * tag;
+  int a;
+  int b;
+  if (gltang_call_count(call) < 2 ||
+      gltang_call_kind(call, 1) != GLTANG_KIND_STRING) {
+    return GUNI_LANG_NONE;
+  }
+  tag = gltang_call_text(call, 1, &n);
+  if (tag == NULL || n < 2 || (n > 2 && tag[2] != '-' && tag[2] != '_')) {
+    return GUNI_LANG_NONE;
+  }
+  a = url_lower((unsigned char)tag[0]);
+  b = url_lower((unsigned char)tag[1]);
+  if ((a == 't' && b == 'r') || (a == 'a' && b == 'z')) {
+    return GUNI_LANG_TURKIC;
+  }
+  return a == 'l' && b == 't' ? GUNI_LANG_LITHUANIAN : GUNI_LANG_NONE;
+}
+
+typedef GUNI_Result (*CaseMap)(const char *, size_t, GUNI_Invalid,
+    GUNI_CaseTailoring, const GUNI_Limits *, char *, size_t, size_t *);
+
+static bool case_native(GLTANG_NativeCall * call, CaseMap map) {
+  size_t n = 0;
+  size_t need = 0;
+  const char * text;
+  char * out;
+  GUNI_CaseTailoring rules;
+  GUNI_Result rc;
+  if (gltang_call_count(call) < 1 || gltang_call_count(call) > 2) {
+    gltang_call_return_error(call, GLTANG_ERROR_ARGUMENT_COUNT_MISMATCH);
+    return true;
+  }
+  text = gltang_call_kind(call, 0) == GLTANG_KIND_STRING
+      ? gltang_call_text(call, 0, &n)
+      : NULL;
+  if (text == NULL) {
+    text = "";
+    n = 0;
+  }
+  /* The work is the program's to size, so it is charged. */
+  if (gltang_call_poll(call, n / 64 + 1) != GLTANG_OK) {
+    return true;
+  }
+  rules = case_rules(call);
+  rc = map(text, n, GUNI_INVALID_REFUSE, rules, NULL, NULL, 0, &need);
+  if (rc != GUNI_OK && rc != GUNI_ERR_LIMIT) {
+    gltang_call_return_error(call, GLTANG_ERROR_HOST_FAILED);
+    return true;
+  }
+  out = (char *)malloc(need + 1);
+  if (out == NULL) {
+    gltang_call_return_error(call, GLTANG_ERROR_OUT_OF_MEMORY);
+    return true;
+  }
+  rc = map(text, n, GUNI_INVALID_REFUSE, rules, NULL, out, need + 1, &need);
+  if (rc != GUNI_OK) {
+    gltang_call_return_error(call, GLTANG_ERROR_HOST_FAILED);
+  } else {
+    gltang_call_return_string(call, out, need,
+        GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE);
+  }
+  free(out);
+  return true;
+}
+
+static bool native_upper(GLTANG_NativeCall * call, void * user) {
+  (void)user;
+  return case_native(call, guni_to_upper_utf8);
+}
+
+static bool native_lower(GLTANG_NativeCall * call, void * user) {
+  (void)user;
+  return case_native(call, guni_to_lower_utf8);
+}
+
 static GDEFCORE_Result region_add(RegionSet * set, const char * name,
     size_t nlen, const char * html, size_t hlen) {
   size_t i;
@@ -765,6 +862,8 @@ typedef struct {
   char ** out;
   size_t * out_len;
   GDEFCORE_Result rc;
+  /* NULL: not asked whether the template's budget stopped it. */
+  int * truncated;
 } TangJob;
 
 static bool url_answer(GLTANG_NativeCall * call, const char * text, size_t n) {
@@ -1008,6 +1107,16 @@ static GDEFCORE_Result build_library(TangJob * job, GLTANG_Library ** out_lib,
           GLTANG_OK) {
         goto fail;
       }
+    } else if (f.name_len == 5 && memcmp(f.name, "upper", 5) == 0) {
+      if (gltang_library_add_native(lib, "upper", native_upper, NULL) !=
+          GLTANG_OK) {
+        goto fail;
+      }
+    } else if (f.name_len == 5 && memcmp(f.name, "lower", 5) == 0) {
+      if (gltang_library_add_native(lib, "lower", native_lower, NULL) !=
+          GLTANG_OK) {
+        goto fail;
+      }
     } else if (job->native != NULL && job->native_name != NULL &&
                f.name_len == strlen(job->native_name) &&
                memcmp(f.name, job->native_name, f.name_len) == 0) {
@@ -1190,7 +1299,7 @@ static GDEFCORE_Result tang_job_run(TangJob * job) {
   }
   atomic_fetch_add_explicit(&g_runs, 1, memory_order_relaxed);
   rc = gdefcore_render_ctx_run_types(ctx, wrap, lib, types, ntypes,
-      &rendered, &rendered_len);
+      &rendered, &rendered_len, job->truncated);
   if (rc != GDEFCORE_OK) {
     goto done;
   }
@@ -1256,6 +1365,7 @@ static GDEFCORE_Result tang_run_value(GDEFCORE_Catalog * catalog,
   }
   job.value_name = value_name;
   job.value = value;
+  job.truncated = NULL;
   job.catalog = catalog;
   job.request = request;
   job.contract = contract;
@@ -1343,6 +1453,53 @@ static GDEFCORE_Result template_load(GDEFCORE_Catalog * catalog, const char * na
     return rc == GDEFCORE_OK ? GDEFCORE_ERR_INVALID : rc;
   }
   return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_render_described(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * tmpl, size_t tmpl_len,
+    const char * kind, const char * var, GLTANG_ValueDescription * value,
+    uint64_t fuel, char ** out_html, size_t * out_len, int * out_truncated) {
+  char * body = NULL;
+  char * stored = NULL;
+  size_t body_len = 0;
+  size_t stored_len = 0;
+  GDEFCORE_Contract * contract = NULL;
+  TangJob job;
+  GDEFCORE_Result rc = template_load(catalog, tmpl, tmpl_len, &body,
+      &body_len, &stored, &stored_len);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  if (!span_eq(stored, stored_len, kind, strlen(kind))) {
+    rc = GDEFCORE_ERR_INVALID;
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_template_contract_open(catalog, NULL, stored, stored_len,
+        &contract, NULL);
+    if (rc != GDEFCORE_OK && rc != GDEFCORE_ERR_OOM) {
+      rc = GDEFCORE_ERR_INVALID;
+    }
+  }
+  if (rc == GDEFCORE_OK) {
+    memset(&job, 0, sizeof job);
+    job.catalog = catalog;
+    job.request = request;
+    job.contract = contract;
+    job.source = body;
+    job.source_len = body_len;
+    job.scope_fuel = fuel;
+    job.value_name = var;
+    job.value = value;
+    job.out = out_html;
+    job.out_len = out_len;
+    job.truncated = out_truncated;
+    job.rc = GDEFCORE_ERR_INVALID;
+    rc = side_stack_run(&job);
+  }
+  gdefcore_template_contract_close(contract);
+  gdefcore_text_free(catalog, body);
+  gdefcore_text_free(catalog, stored);
+  return rc;
 }
 
 /* Run the stored template @p tmpl under the contract of its kind. */
@@ -2928,6 +3085,7 @@ GDEFCORE_Result gdefcore_render_sample(GDEFCORE_Catalog * catalog,
   size_t nvars;
   size_t i;
   int has_region = 0;
+  GLTANG_ValueDescription * sample = NULL;
   GDEFCORE_Result rc;
   if (catalog == NULL || request == NULL || kind == NULL || kind_len == 0 ||
       (body == NULL && body_len != 0) || out_bytes == NULL || out_len == NULL ||
@@ -2946,6 +3104,14 @@ GDEFCORE_Result gdefcore_render_sample(GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return rc == GDEFCORE_ERR_OOM ? rc : GDEFCORE_ERR_INVALID;
   }
+  /* A view result's variable is a structure, so its sample is one too. */
+  if (span_eq(kind, kind_len, "core.viewresult", 15)) {
+    rc = gdefcore_viewdraw_sample(catalog, &sample);
+    if (rc != GDEFCORE_OK) {
+      gdefcore_template_contract_close(contract);
+      return rc;
+    }
+  }
   nvars = gdefcore_template_contract_var_count(contract);
   binds = (TangBind *)calloc(nvars == 0 ? 1 : nvars, sizeof *binds);
   texts = (char **)calloc(nvars == 0 ? 1 : nvars, sizeof *texts);
@@ -2960,7 +3126,9 @@ GDEFCORE_Result gdefcore_render_sample(GDEFCORE_Catalog * catalog,
       rc = GDEFCORE_ERR_INTERNAL;
       goto done;
     }
-    if (v.contributed != NULL) {
+    if (v.contributed != NULL ||
+        (sample != NULL && v.name_len == 4 &&
+            memcmp(v.name, "view", 4) == 0)) {
       continue;
     }
     text_len = 7 + v.name_len;
@@ -2984,8 +3152,9 @@ GDEFCORE_Result gdefcore_render_sample(GDEFCORE_Catalog * catalog,
       has_region = 1;
     }
   }
-  rc = tang_run(catalog, request, contract, body == NULL ? "" : body, body_len,
-      scope_fuel, binds, nbinds, has_region ? native_region_sample : NULL, NULL,
+  rc = tang_run_value(catalog, request, contract, body == NULL ? "" : body,
+      body_len, scope_fuel, binds, nbinds, sample == NULL ? NULL : "view",
+      sample, has_region ? native_region_sample : NULL, NULL,
       has_region ? "region" : NULL, out_bytes, out_len);
   if (rc == GDEFCORE_OK) {
     int shared = fragment_offer(overlay, overlay_len);
@@ -3001,6 +3170,7 @@ done:
   }
   free(texts);
   free(binds);
+  gltang_value_description_release(sample);
   gdefcore_template_contract_close(contract);
   return rc;
 }
@@ -3972,6 +4142,10 @@ static GDEFCORE_Result write_kit(GDEFCORE_Catalog * catalog) {
   }
   if (rc == GDEFCORE_OK) {
     rc = ensure_template(catalog, "viewlist", kViewListBody, "core.viewlist");
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = ensure_kind(catalog, "core.viewresult", "View result", kViewResultVars,
+        1, kViewResultFns, 5);
   }
   if (rc == GDEFCORE_OK) {
     rc = ensure_kind(catalog, "core.language", "Language switcher",

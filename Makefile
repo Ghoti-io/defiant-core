@@ -371,6 +371,18 @@ endif
 endif
 INCLUDE += $(LTANG_CFLAGS)
 
+# upper() and lower() in templates are Unicode's case mapping. Same pkg-config
+# rule as lang-tang.
+UNI_PC ?= ghoti.io-unicode$(BRANCH)
+UNI_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --cflags $(UNI_PC) 2>/dev/null)
+UNI_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs $(UNI_PC) 2>/dev/null)
+ifeq ($(strip $(UNI_CFLAGS)),)
+ifndef SKIP_DEP_CHECK
+$(error ghoti.io-unicode was not found by pkg-config. Install unicode into the same prefix as cutil and point PKG_CONFIG_PATH at its .pc directory. There is deliberately no sibling-checkout fallback.)
+endif
+endif
+INCLUDE += $(UNI_CFLAGS)
+
 # The kit archive. Same pkg-config rule as lang-tang.
 ARC_PC ?= ghoti.io-archive$(BRANCH)
 ARC_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --cflags $(ARC_PC) 2>/dev/null)
@@ -441,7 +453,7 @@ endif
 # rpath there is recorded in the installed library and names this build machine.
 # First occurrence wins. Alphabetical sort put an older copy of the same
 # soname ahead of the one pkg-config compiled against.
-DEP_LIB_DIRS := $(shell printf '%s\n' $(patsubst -L%,%,$(filter -L%,$(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS) $(PG_LIBS))) | awk '!seen[$$0]++')
+DEP_LIB_DIRS := $(shell printf '%s\n' $(patsubst -L%,%,$(filter -L%,$(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(UNI_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS) $(PG_LIBS))) | awk '!seen[$$0]++')
 empty :=
 space := $(empty) $(empty)
 DEP_LD_PATH := $(subst $(space),:,$(strip $(DEP_LIB_DIRS)))
@@ -488,7 +500,7 @@ TEST_HELPER_OBJ := $(patsubst tests/%.cpp,$(OBJ_DIR)/tests/%.o,$(TEST_HELPER_SRC
 # --whole-archive because anything registering itself from a constructor is
 # otherwise dropped - a plain archive link only pulls in object files that
 # something references by name.
-MODELLIBRARY := -Wl,--whole-archive $(APP_DIR)/$(STATIC_TARGET) -Wl,--no-whole-archive $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(ARC_LIBS)
+MODELLIBRARY := -Wl,--whole-archive $(APP_DIR)/$(STATIC_TARGET) -Wl,--no-whole-archive $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(UNI_LIBS) $(ARC_LIBS)
 
 # Windows has no fopencookie, so FailingSink (tests/test_helpers.h) serves its
 # failures from a wrapper around the library's fprintf instead of from the
@@ -637,7 +649,7 @@ $(OBJ_DIR)/%.o: src/%.c $(FLAGS_STAMP) | $(LIBVER_GEN)
 $(APP_DIR)/$(TARGET): $(LIBOBJECTS)
 	@printf "\n### Compiling Model Library ###\n"
 	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(LDFLAGS) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(ARC_LIBS) $(OS_SPECIFIC_LIBRARY_NAME_FLAG)
+	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(LDFLAGS) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(UNI_LIBS) $(ARC_LIBS) $(OS_SPECIFIC_LIBRARY_NAME_FLAG)
 
 ifeq ($(OS_NAME), Linux)
 	@ln -f -s $(TARGET) $(APP_DIR)/$(SO_NAME)
@@ -705,7 +717,7 @@ $(APP_DIR)/$2$(EXE_EXTENSION): $$(TEST_OBJ_$1) $(TEST_HELPER_OBJ) \
 		$(APP_DIR)/$(STATIC_TARGET) | $(APP_DIR)/$(TARGET)
 	@printf "\n### Linking Test: $2 ###\n"
 	@mkdir -p $$(@D)
-	$(CXX) $(CXXFLAGS) -o $$@ $$(TEST_OBJ_$1) $(TEST_HELPER_OBJ) $(LDFLAGS) $(TEST_LDFLAGS) $(MODELLIBRARY) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS) $(PG_LIBS) $(TESTFLAGS)
+	$(CXX) $(CXXFLAGS) -o $$@ $$(TEST_OBJ_$1) $(TEST_HELPER_OBJ) $(LDFLAGS) $(TEST_LDFLAGS) $(MODELLIBRARY) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(UNI_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS) $(PG_LIBS) $(TESTFLAGS)
 endef
 
 $(foreach pair,$(TEST_PAIRS),\
@@ -728,7 +740,7 @@ $(APP_DIR)/libgdefcore-module-bank.$(LIB_EXTENSION): tests/module_bank.c \
 		$(APP_DIR)/$(TARGET) $(FLAGS_STAMP) $(EXAMPLE_STAMP)
 	@printf "\n### Linking bank module ###\n"
 	@mkdir -p $(@D)
-	$(CC) $(CFLAGS) -fPIC -shared $(INCLUDE) -o $@ $< $(EXAMPLE_LINK) $(LDFLAGS) $(LTANG_LIBS)
+	$(CC) $(CFLAGS) -fPIC -shared $(INCLUDE) -o $@ $< $(EXAMPLE_LINK) $(LDFLAGS) $(LTANG_LIBS) $(UNI_LIBS)
 
 $(APP_DIR)/testTangtypes$(EXE_EXTENSION): $(APP_DIR)/libgdefcore-module-bank.$(LIB_EXTENSION)
 $(APP_DIR)/testInst$(EXE_EXTENSION): $(APP_DIR)/examples/effective-config$(EXE_EXTENSION)
@@ -742,7 +754,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 		$(FLAGS_STAMP) | $(APP_DIR)/$(TARGET)
 	@printf "\n### Compiling Example: $* ###\n"
 	@mkdir -p $(@D)
-	$(CC) $(CFLAGS) $(INCLUDE) -o $@ $< $(LDFLAGS) $(EXAMPLE_RPATH) $(MODELLIBRARY) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(ARC_LIBS)
+	$(CC) $(CFLAGS) $(INCLUDE) -o $@ $< $(LDFLAGS) $(EXAMPLE_RPATH) $(MODELLIBRARY) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(UNI_LIBS) $(ARC_LIBS)
 
 ####################################################################
 # Commands
@@ -1121,7 +1133,7 @@ $(ASAN_OBJ_DIR)/%.o: src/%.c $(ASAN_FLAGS_STAMP) | $(LIBVER_GEN)
 $(ASAN_APP_DIR)/$(ASAN_TARGET): $(ASAN_LIBOBJECTS)
 	@printf "\n### Linking ASan+UBSan Model Library ###\n"
 	@mkdir -p $(@D)
-	$(CXX) $(ASAN_CXXFLAGS) -shared -o $@ $^ $(ASAN_LDFLAGS) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(ARC_LIBS)
+	$(CXX) $(ASAN_CXXFLAGS) -shared -o $@ $^ $(ASAN_LDFLAGS) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(UNI_LIBS) $(ARC_LIBS)
 
 $(ASAN_OBJ_DIR)/tests/%.o: tests/%.cpp $(ASAN_FLAGS_STAMP) | $(LIBVER_GEN)
 	@printf "\n### Compiling ASan Test: $* ###\n"
@@ -1139,7 +1151,7 @@ ASAN_TEST_OBJ_$1 := $(ASAN_OBJ_DIR)/tests/$(basename $(notdir $1)).o
 $(ASAN_APP_DIR)/$2$(EXE_EXTENSION): $$(ASAN_TEST_OBJ_$1) $(ASAN_APP_DIR)/$(ASAN_TARGET)
 	@printf "\n### Linking ASan Test: $2 ###\n"
 	@mkdir -p $$(@D)
-	$(CXX) $(ASAN_CXXFLAGS) -o $$@ $$(ASAN_TEST_OBJ_$1) $(ASAN_LDFLAGS) $(ASAN_MODELLIBRARY) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS) $(PG_LIBS) $(TESTFLAGS)
+	$(CXX) $(ASAN_CXXFLAGS) -o $$@ $$(ASAN_TEST_OBJ_$1) $(ASAN_LDFLAGS) $(ASAN_MODELLIBRARY) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(UNI_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS) $(PG_LIBS) $(TESTFLAGS)
 endef
 
 $(foreach pair,$(TEST_PAIRS),\
@@ -1158,7 +1170,7 @@ $(ASAN_APP_DIR)/libgdefcore-module-bank.$(LIB_EXTENSION): tests/module_bank.c \
 		$(ASAN_APP_DIR)/$(ASAN_TARGET) $(ASAN_FLAGS_STAMP)
 	@printf "\n### Linking ASan bank module ###\n"
 	@mkdir -p $(@D)
-	$(CC) $(ASAN_CFLAGS) -shared $(INCLUDE) -o $@ $< $(ASAN_EXAMPLE_LINK) $(ASAN_LDFLAGS) $(LTANG_LIBS)
+	$(CC) $(ASAN_CFLAGS) -shared $(INCLUDE) -o $@ $< $(ASAN_EXAMPLE_LINK) $(ASAN_LDFLAGS) $(LTANG_LIBS) $(UNI_LIBS)
 
 $(ASAN_APP_DIR)/testTangtypes$(EXE_EXTENSION): \
 		$(ASAN_APP_DIR)/libgdefcore-module-bank.$(LIB_EXTENSION)
@@ -1255,7 +1267,7 @@ $$(FUZZ_APP_DIR)/$1: tests/fuzz/$1.cpp $$(FUZZ_OBJECTS) $$(FUZZ_FLAGS_STAMP)
 	@mkdir -p $$(@D) $$(FUZZ_CORPUS)/$2
 	@printf "\n### Building fuzz harness: $1 ###\n"
 	$$(FUZZ_CXX) $$(FUZZ_BIN_FLAGS) -std=c++20 -w $$(INCLUDE) \
-		-o $$@ $$< $$(FUZZ_OBJECTS) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS)
+		-o $$@ $$< $$(FUZZ_OBJECTS) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(UNI_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS)
 
 fuzz-run-$2: ## Run the $2 fuzzer for $$(FUZZ_TIME) seconds
 fuzz-run-$2: $$(FUZZ_APP_DIR)/$1
@@ -1286,7 +1298,7 @@ LDCONF_INSTALL_PATH ?= /etc/ld.so.conf.d
 # What goes in the .pc Requires: field. Built from the same variables the
 # compile uses, so a dependency on another branch cannot be named one way for
 # the build and another way for consumers.
-PC_REQUIRES := $(CUTIL_PC),$(STOR_PC),$(SEC_PC),$(TEXT_PC),$(REGEX_PC),$(LTANG_PC),$(ARC_PC)
+PC_REQUIRES := $(CUTIL_PC),$(STOR_PC),$(SEC_PC),$(TEXT_PC),$(REGEX_PC),$(LTANG_PC),$(UNI_PC),$(ARC_PC)
 
 # Where this project's own .pc file is installed.
 PKGCONFIG_INSTALL_PATH ?= $(PC_INSTALL_PATH)
@@ -1480,7 +1492,7 @@ help: ## Display this help
 
 $(FLAGS_STAMP): force-flags
 	@mkdir -p $(@D)
-	@printf '%s\n' '$(CC) $(CXX) $(LIB_CFLAGS) $(CFLAGS) $(CXXFLAGS) $(LDFLAGS) $(INCLUDE) $(TEST_DATA) $(MODELLIBRARY) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS) $(PG_LIBS) $(TESTFLAGS) $(TEST_COMPILE_FLAGS) $(TEST_LDFLAGS) $(OS_SPECIFIC_LIBRARY_NAME_FLAG) $(EXAMPLE_RPATH)' > $@.new
+	@printf '%s\n' '$(CC) $(CXX) $(LIB_CFLAGS) $(CFLAGS) $(CXXFLAGS) $(LDFLAGS) $(INCLUDE) $(TEST_DATA) $(MODELLIBRARY) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(UNI_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS) $(PG_LIBS) $(TESTFLAGS) $(TEST_COMPILE_FLAGS) $(TEST_LDFLAGS) $(OS_SPECIFIC_LIBRARY_NAME_FLAG) $(EXAMPLE_RPATH)' > $@.new
 	@cmp -s $@.new $@ 2>/dev/null && rm -f $@.new || mv -f $@.new $@
 
 # What names this tree's own directory: the example module's link line and the
@@ -1493,12 +1505,12 @@ $(EXAMPLE_STAMP): force-flags
 
 $(ASAN_FLAGS_STAMP): force-flags
 	@mkdir -p $(@D)
-	@printf '%s\n' '$(CC) $(CXX) $(ASAN_CFLAGS) $(ASAN_CXXFLAGS) $(ASAN_LDFLAGS) $(INCLUDE) $(TEST_DATA) $(ASAN_MODELLIBRARY) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS) $(PG_LIBS) $(TESTFLAGS) $(TEST_COMPILE_FLAGS) $(ASAN_EXAMPLE_LINK) $(ASAN_MODULE_EXAMPLE_DEF) $(ASAN_MODULE_BANK_DEF) $(EFFECTIVE_DEF)' > $@.new
+	@printf '%s\n' '$(CC) $(CXX) $(ASAN_CFLAGS) $(ASAN_CXXFLAGS) $(ASAN_LDFLAGS) $(INCLUDE) $(TEST_DATA) $(ASAN_MODELLIBRARY) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(UNI_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS) $(PG_LIBS) $(TESTFLAGS) $(TEST_COMPILE_FLAGS) $(ASAN_EXAMPLE_LINK) $(ASAN_MODULE_EXAMPLE_DEF) $(ASAN_MODULE_BANK_DEF) $(EFFECTIVE_DEF)' > $@.new
 	@cmp -s $@.new $@ 2>/dev/null && rm -f $@.new || mv -f $@.new $@
 
 $(FUZZ_FLAGS_STAMP): force-flags
 	@mkdir -p $(@D)
-	@printf '%s\n' '$(FUZZ_CC) $(FUZZ_CXX) $(FUZZ_SAN) $(FUZZ_LIB_FLAGS) $(FUZZ_BIN_FLAGS) $(INCLUDE) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS)' > $@.new
+	@printf '%s\n' '$(FUZZ_CC) $(FUZZ_CXX) $(FUZZ_SAN) $(FUZZ_LIB_FLAGS) $(FUZZ_BIN_FLAGS) $(INCLUDE) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(UNI_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS)' > $@.new
 	@cmp -s $@.new $@ 2>/dev/null && rm -f $@.new || mv -f $@.new $@
 
 .PHONY: check-seams check-prefix check-labels check-noveto check-access check-account check-inst check-subject check-keystore check-keystores check-form check-render check-erasure check-oracle check-readpaths check-routes check-tenant check-renderkey check-wait check-contexts check-bus check-defects check-safeout check-templates check-tpermission check-menu check-menuedit check-layout check-assets check-region check-tangtypes check-structure check-layoutedit check-view check-viewdef check-upload check-settings check-message check-manifest check-conditions check-grants check-admin check-can check-revisions check-paths check-listplan check-relations check-groups check-personal check-callbacks check-suspend check-sweep check-restore check-migration check-scale check-model check-sizes

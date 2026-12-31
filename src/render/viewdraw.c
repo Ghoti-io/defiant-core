@@ -1,0 +1,686 @@
+/*
+ * SPDX-License-Identifier: LGPL-3.0-only
+ *
+ * Copyright (C) 2026 Corey Pennycuff
+ *
+ * This file is part of Ghoti.io Defiant Core.
+ *
+ * Ghoti.io Defiant Core is free software: you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public License version
+ * 3 as published by the Free Software Foundation.
+ *
+ * Ghoti.io Defiant Core is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/**
+ * @file
+ *
+ * The value a view result template reads, and the draw (viewdraw.h).
+ *
+ * The shape is static: it comes from the shown paths as the query has them,
+ * never from the data, so every record and item has every key. Every string
+ * and map key is made by text_of() and set(), which tag it for the strictest
+ * encoding; nothing else here makes one.
+ */
+
+#include <ghoti.io/defiant-core/macros.h>
+
+#include "../entity/entity_internal.h"
+#include "render_internal.h"
+#include "viewdraw.h"
+
+#include <ghoti.io/defiant-core/view.h>
+#include <ghoti.io/cutil/allocator.h>
+#include <ghoti.io/defiant-storage/model.h>
+
+#include <stdint.h>
+#include <string.h>
+
+/* The template's budget when the caller names none: a base, and an amount for
+ * each node and byte of the value. */
+#define VIEWDRAW_FUEL_BASE 1000000ull
+#define VIEWDRAW_FUEL_PER_NODE 64ull
+#define VIEWDRAW_FUEL_PER_BYTE 1ull
+
+#define NONE SIZE_MAX
+
+enum { kCell, kRecord, kList };
+
+/* One key below a record or an item, merged from every shown path. */
+typedef struct Shape {
+  const char * key;
+  int kind;
+  size_t field;     /* a cell's shown field */
+  size_t record;    /* the query node of the record; NONE */
+  size_t list_node; /* a list's resolved node */
+  size_t first;     /* what is under it */
+  size_t next;      /* the next key beside it */
+} Shape;
+
+typedef struct Draw {
+  GDEFCORE_Catalog * catalog;
+  const VdQuery * q;
+  const VdRows * rows;
+  GLTANG_ValueDescription * d;
+  Shape * shape; /* shape[0] is the row itself */
+  size_t shapes;
+  /* For each row: the row it is under, its first item row and the next of its
+   * holder's. */
+  size_t * parent;
+  size_t * child;
+  size_t * sibling;
+  GDEFCORE_Result rc;
+} Draw;
+
+static void said(Draw * b, GLTANG_Result rc) {
+  if (rc == GLTANG_OK || b->rc != GDEFCORE_OK) {
+    return;
+  }
+  b->rc = rc == GLTANG_ERR_LIMIT   ? GDEFCORE_ERR_LIMIT
+          : rc == GLTANG_ERR_OOM   ? GDEFCORE_ERR_OOM
+          : rc == GLTANG_ERR_INVALID ? GDEFCORE_ERR_INVALID
+                                     : GDEFCORE_ERR_INTERNAL;
+}
+
+/* ---- the nodes ----------------------------------------------------------- */
+
+static GLTANG_ValueRef null_of(Draw * b) {
+  GLTANG_ValueRef out = {0, 0};
+  if (b->rc == GDEFCORE_OK) {
+    said(b, gltang_value_null(b->d, &out));
+  }
+  return out;
+}
+
+static GLTANG_ValueRef bool_of(Draw * b, int value) {
+  GLTANG_ValueRef out = {0, 0};
+  if (b->rc == GDEFCORE_OK) {
+    said(b, gltang_value_bool(b->d, value != 0, &out));
+  }
+  return out;
+}
+
+static GLTANG_ValueRef count_of(Draw * b, uint64_t value) {
+  GLTANG_ValueRef out = {0, 0};
+  if (b->rc == GDEFCORE_OK) {
+    said(b, gltang_value_integer(b->d,
+                value > INT64_MAX ? INT64_MAX : (int64_t)value, &out));
+  }
+  return out;
+}
+
+static GLTANG_ValueRef integer_of(Draw * b, int64_t value) {
+  GLTANG_ValueRef out = {0, 0};
+  if (b->rc == GDEFCORE_OK) {
+    said(b, gltang_value_integer(b->d, value, &out));
+  }
+  return out;
+}
+
+/* The one place a string is made. */
+static GLTANG_ValueRef text_of(Draw * b, const char * s, size_t n) {
+  GLTANG_ValueRef out = {0, 0};
+  if (b->rc == GDEFCORE_OK) {
+    said(b, gltang_value_string(b->d, s == NULL ? "" : s, s == NULL ? 0 : n,
+                GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE, &out));
+  }
+  return out;
+}
+
+static GLTANG_ValueRef name_of(Draw * b, const char * s) {
+  return text_of(b, s, s == NULL ? 0 : strlen(s));
+}
+
+/* A string, or null where there is none. */
+static GLTANG_ValueRef maybe_of(Draw * b, const char * s, size_t n) {
+  return s == NULL ? null_of(b) : text_of(b, s, n);
+}
+
+static GLTANG_ValueRef map_of(Draw * b) {
+  GLTANG_ValueRef out = {0, 0};
+  if (b->rc == GDEFCORE_OK) {
+    said(b, gltang_value_map(b->d, &out));
+  }
+  return out;
+}
+
+static GLTANG_ValueRef array_of(Draw * b) {
+  GLTANG_ValueRef out = {0, 0};
+  if (b->rc == GDEFCORE_OK) {
+    said(b, gltang_value_array(b->d, &out));
+  }
+  return out;
+}
+
+/* The one place a key is set. */
+static void set(Draw * b, GLTANG_ValueRef map, const char * key,
+    GLTANG_ValueRef value) {
+  if (b->rc == GDEFCORE_OK) {
+    said(b, gltang_value_map_set(b->d, map, key, strlen(key),
+                GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE, value));
+  }
+}
+
+static void push(Draw * b, GLTANG_ValueRef array, GLTANG_ValueRef value) {
+  if (b->rc == GDEFCORE_OK) {
+    said(b, gltang_value_array_push(b->d, array, value));
+  }
+}
+
+/* ---- the shape ----------------------------------------------------------- */
+
+/* The key @p step under @p at, made if it is not there. Two paths that want
+ * one key to be two things are a defect upstream, never merged. */
+static size_t under(Draw * b, size_t at, const VdPathStep * step, int kind,
+    size_t field) {
+  size_t * link = &b->shape[at].first;
+  Shape * s;
+  while (*link != NONE) {
+    s = &b->shape[*link];
+    if (strcmp(s->key, step->key) != 0) {
+      link = &s->next;
+      continue;
+    }
+    if (s->kind != kind ||
+        (kind == kList && s->list_node != step->list_node) ||
+        (kind != kCell && step->record != NONE && s->record != NONE &&
+            s->record != step->record)) {
+      b->rc = GDEFCORE_ERR_INTERNAL;
+    }
+    if (kind != kCell && s->record == NONE) {
+      s->record = step->record;
+    }
+    return *link;
+  }
+  *link = b->shapes++;
+  s = &b->shape[*link];
+  s->key = step->key;
+  s->kind = kind;
+  s->field = field;
+  s->record = kind == kCell ? NONE : step->record;
+  s->list_node = step->list_node;
+  s->first = NONE;
+  s->next = NONE;
+  return *link;
+}
+
+static void shape_of(Draw * b) {
+  const GDEFCORE_Allocator * alloc = b->catalog->alloc;
+  size_t count = 1;
+  size_t f;
+  size_t i;
+  for (f = 0; f < b->q->view->field_count; f++) {
+    count += b->q->paths[f].count;
+  }
+  b->shape = (Shape *)gcu_allocator_calloc(alloc, count, sizeof *b->shape);
+  if (b->shape == NULL) {
+    b->rc = GDEFCORE_ERR_OOM;
+    return;
+  }
+  b->shape[0].first = NONE;
+  b->shape[0].next = NONE;
+  b->shapes = 1;
+  for (f = 0; b->rc == GDEFCORE_OK && f < b->q->view->field_count; f++) {
+    const VdPath * path = &b->q->paths[f];
+    size_t at = 0;
+    for (i = 0; b->rc == GDEFCORE_OK && i < path->count; i++) {
+      const VdPathStep * step = &path->steps[i];
+      at = under(b, at, step,
+          i + 1 == path->count ? kCell : step->list ? kList : kRecord, f);
+    }
+  }
+}
+
+/* ---- the rows ------------------------------------------------------------ */
+
+/* The rows are depth first: each one's holder is the last row one level up,
+ * which must be of the list it names. */
+static void tree_of(Draw * b) {
+  const GDEFCORE_Allocator * alloc = b->catalog->alloc;
+  size_t n = b->rows->count;
+  size_t stack[GDEFSTOR_NESTED_MAX_DEPTH + 1];
+  size_t depth = 0;
+  size_t * last;
+  size_t r;
+  b->parent = (size_t *)gcu_allocator_calloc(alloc, n + 1, sizeof *b->parent);
+  b->child = (size_t *)gcu_allocator_calloc(alloc, n + 1, sizeof *b->child);
+  b->sibling =
+      (size_t *)gcu_allocator_calloc(alloc, n + 1, sizeof *b->sibling);
+  last = (size_t *)gcu_allocator_calloc(alloc, n + 1, sizeof *last);
+  if (b->parent == NULL || b->child == NULL || b->sibling == NULL ||
+      last == NULL) {
+    b->rc = GDEFCORE_ERR_OOM;
+    n = 0;
+  }
+  for (r = 0; r < n; r++) {
+    b->child[r] = NONE;
+    b->sibling[r] = NONE;
+    last[r] = NONE;
+  }
+  for (r = 0; r < n; r++) {
+    const VdRow * row = &b->rows->rows[r];
+    size_t d = row->pair_count;
+    size_t holder;
+    if (d > GDEFSTOR_NESTED_MAX_DEPTH || d > depth ||
+        (d == 0) != (row->node == 0)) {
+      b->rc = GDEFCORE_ERR_INTERNAL;
+      break;
+    }
+    b->parent[r] = NONE;
+    stack[d] = r;
+    depth = d + 1;
+    if (d == 0) {
+      continue;
+    }
+    holder = stack[d - 1];
+    if (row->node != row->list_node[d - 1] ||
+        b->rows->rows[holder].node != (d == 1 ? 0 : row->list_node[d - 2])) {
+      b->rc = GDEFCORE_ERR_INTERNAL;
+      break;
+    }
+    b->parent[r] = holder;
+    if (last[holder] == NONE) {
+      b->child[holder] = r;
+    } else {
+      b->sibling[last[holder]] = r;
+    }
+    last[holder] = r;
+  }
+  gcu_allocator_free(alloc, last);
+}
+
+/* ---- the value ----------------------------------------------------------- */
+
+static const char * type_name(int type) {
+  switch (type) {
+  case GDEFSTOR_FIELD_TEXT:
+    return "text";
+  case GDEFSTOR_FIELD_INTEGER:
+    return "integer";
+  case GDEFSTOR_FIELD_DECIMAL:
+    return "decimal";
+  case GDEFSTOR_FIELD_FLOAT:
+    return "float";
+  case GDEFSTOR_FIELD_BOOLEAN:
+    return "boolean";
+  case GDEFSTOR_FIELD_DATE:
+    return "date";
+  case GDEFSTOR_FIELD_DATETIME:
+    return "datetime";
+  case GDEFSTOR_FIELD_REFERENCE:
+    return "reference";
+  default:
+    return "";
+  }
+}
+
+/* The record of query node @p node that @p row, or a row it is under, holds. */
+static const VdRowRecord * record_of(const Draw * b, size_t row, size_t node) {
+  while (row != NONE) {
+    const VdRow * r = &b->rows->rows[row];
+    size_t i;
+    for (i = 0; i < r->record_count; i++) {
+      if (r->records[i].node == node) {
+        return &r->records[i];
+      }
+    }
+    row = b->parent[row];
+  }
+  return NULL;
+}
+
+static GLTANG_ValueRef cell_value(Draw * b, const VdCell * cell, int scale) {
+  GDEFCORE_Text text = {NULL, 0};
+  GLTANG_ValueRef out;
+  GDEFCORE_Result rc;
+  if (cell->value.subject != NULL) {
+    /* Still sealed: sealed or not, it is not printed. */
+    b->rc = GDEFCORE_ERR_INTERNAL;
+    return null_of(b);
+  }
+  switch (cell->value.type) {
+  case 0:
+    return null_of(b);
+  case GDEFSTOR_FIELD_BOOLEAN:
+    return bool_of(b, cell->value.integer != 0);
+  case GDEFSTOR_FIELD_INTEGER:
+    return integer_of(b, cell->value.integer);
+  default:
+    break;
+  }
+  rc = gdefcore_ent_value_text(b->catalog->alloc, &cell->value, scale, &text);
+  if (rc != GDEFCORE_OK) {
+    b->rc = rc;
+    return null_of(b);
+  }
+  out = text_of(b, text.p, text.n);
+  gcu_allocator_free(b->catalog->alloc, text.p);
+  return out;
+}
+
+static GLTANG_ValueRef cell_of(Draw * b, size_t row, size_t field) {
+  const VdCell * cell = &b->rows->rows[row].cells[field];
+  GLTANG_ValueRef map = map_of(b);
+  if (cell->locked) {
+    set(b, map, "value", null_of(b));
+    set(b, map, "lang", null_of(b));
+  } else {
+    set(b, map, "value",
+        cell_value(b, cell, b->q->view->fields[field].leaf.scale));
+    set(b, map, "lang",
+        maybe_of(b, cell->value.type == 0 ? NULL : cell->language,
+            cell->language_len));
+  }
+  set(b, map, "locked", bool_of(b, cell->locked));
+  return map;
+}
+
+static void keys_of(Draw * b, size_t row, size_t at, GLTANG_ValueRef map);
+
+/* A record at @p row: the row itself when @p own, which is what actions are
+ * answered about. */
+static GLTANG_ValueRef record_value(Draw * b, size_t row, size_t at,
+    size_t node, int own) {
+  const VdRow * r = &b->rows->rows[row];
+  const VdRowRecord * record = node == NONE ? NULL : record_of(b, row, node);
+  const char * id = record == NULL ? NULL : record->id;
+  GLTANG_ValueRef map = map_of(b);
+  GLTANG_ValueRef can = map_of(b);
+  size_t a;
+  if (node != NONE && record == NULL) {
+    b->rc = GDEFCORE_ERR_INTERNAL;
+  }
+  set(b, map, "#id", maybe_of(b, id, id == NULL ? 0 : strlen(id)));
+  set(b, map, "#type",
+      id == NULL ? null_of(b) : name_of(b, record->type));
+  for (a = 0; a < b->q->action_count; a++) {
+    set(b, can, b->q->actions[a],
+        bool_of(b, own && id != NULL && r->has_actions &&
+                       (r->actions >> a & 1u) != 0));
+  }
+  set(b, map, "#can", can);
+  keys_of(b, row, at, map);
+  return map;
+}
+
+static GLTANG_ValueRef list_value(Draw * b, size_t row, const Shape * s,
+    size_t at) {
+  const VdRow * r = &b->rows->rows[row];
+  GLTANG_ValueRef map = map_of(b);
+  GLTANG_ValueRef items = array_of(b);
+  uint64_t total = 0;
+  int locked = 0;
+  size_t item;
+  size_t i;
+  for (i = 0; i < r->locked_count; i++) {
+    locked |= r->locked[i] == s->list_node;
+  }
+  for (item = b->child[row]; b->rc == GDEFCORE_OK && item != NONE;
+      item = b->sibling[item]) {
+    if (b->rows->rows[item].node != s->list_node) {
+      continue;
+    }
+    total = b->rows->rows[item].list_total;
+    push(b, items, record_value(b, item, at, s->record, 1));
+  }
+  set(b, map, "items", items);
+  set(b, map, "total", count_of(b, total));
+  set(b, map, "locked", bool_of(b, locked));
+  return map;
+}
+
+/* Every key under @p at, from @p row, into @p map. */
+static void keys_of(Draw * b, size_t row, size_t at, GLTANG_ValueRef map) {
+  size_t i;
+  for (i = b->shape[at].first; b->rc == GDEFCORE_OK && i != NONE;
+      i = b->shape[i].next) {
+    const Shape * s = &b->shape[i];
+    if (s->kind == kCell) {
+      set(b, map, s->key, cell_of(b, row, s->field));
+    } else if (s->kind == kList) {
+      set(b, map, s->key, list_value(b, row, s, i));
+    } else {
+      set(b, map, s->key, record_value(b, row, i, s->record, 0));
+    }
+  }
+}
+
+static GLTANG_ValueRef columns_value(Draw * b) {
+  GLTANG_ValueRef out = array_of(b);
+  size_t f;
+  size_t i;
+  for (f = 0; b->rc == GDEFCORE_OK && f < b->q->view->field_count; f++) {
+    const VdShown * shown = &b->q->view->fields[f];
+    const VdPath * path = &b->q->paths[f];
+    GLTANG_ValueRef column = map_of(b);
+    GLTANG_ValueRef steps = array_of(b);
+    set(b, column, "key", name_of(b, shown->path));
+    set(b, column, "label",
+        name_of(b, shown->label != NULL && shown->label[0] != '\0'
+                       ? shown->label
+                       : shown->path));
+    set(b, column, "type", name_of(b, type_name(shown->leaf.type)));
+    for (i = 0; i < path->count; i++) {
+      GLTANG_ValueRef step = map_of(b);
+      set(b, step, "key", name_of(b, path->steps[i].key));
+      set(b, step, "list", bool_of(b, path->steps[i].list));
+      push(b, steps, step);
+    }
+    set(b, column, "steps", steps);
+    push(b, out, column);
+  }
+  return out;
+}
+
+static void view_value(Draw * b) {
+  const GDEFCORE_ViewDef_Resolved * v = b->q->view;
+  GLTANG_ValueRef view = map_of(b);
+  GLTANG_ValueRef sorts = array_of(b);
+  GLTANG_ValueRef args = map_of(b);
+  GLTANG_ValueRef rows = array_of(b);
+  size_t i;
+  set(b, view, "name", name_of(b, v->name));
+  set(b, view, "total",
+      b->rows->has_total ? count_of(b, b->rows->total) : null_of(b));
+  set(b, view, "page", count_of(b, b->q->page));
+  set(b, view, "page_size", count_of(b, v->page_size));
+  set(b, view, "sort", name_of(b, b->q->sort_name));
+  for (i = 0; b->rc == GDEFCORE_OK && i < v->sort_count; i++) {
+    GLTANG_ValueRef sort = map_of(b);
+    set(b, sort, "name", name_of(b, v->sorts[i].name));
+    set(b, sort, "label", name_of(b, v->sorts[i].label));
+    push(b, sorts, sort);
+  }
+  set(b, view, "sorts", sorts);
+  /* What a visitor may give; never the principal or a fixed value. */
+  for (i = 0; b->rc == GDEFCORE_OK && i < v->arg_count; i++) {
+    if (v->args[i].source == GDEFCORE_VIEW_SOURCE_URL ||
+        v->args[i].source == GDEFCORE_VIEW_SOURCE_EXPOSED) {
+      set(b, args, v->args[i].name,
+          text_of(b, b->q->arg_values[i], b->q->arg_lens[i]));
+    }
+  }
+  set(b, view, "args", args);
+  set(b, view, "columns", columns_value(b));
+  for (i = 0; b->rc == GDEFCORE_OK && i < b->rows->count; i++) {
+    if (b->rows->rows[i].node == 0) {
+      push(b, rows,
+          record_value(b, i, 0,
+              b->q->record_node_count > 0 ? b->q->record_nodes[0] : NONE, 1));
+    }
+  }
+  set(b, view, "rows", rows);
+  if (b->rc == GDEFCORE_OK) {
+    said(b, gltang_value_set_root(b->d, view));
+  }
+}
+
+/* The description of @p rows, sealed by whoever is handed it. */
+static GDEFCORE_Result describe(GDEFCORE_Catalog * catalog,
+    const VdQuery * query, const VdRows * rows,
+    GLTANG_ValueDescription ** out) {
+  const GDEFCORE_Allocator * alloc = catalog->alloc;
+  GLTANG_ValueLimits limits = {sizeof limits, GLTANG_VALUE_MAX_NODES,
+      GLTANG_VALUE_MAX_BYTES, GLTANG_VALUE_MAX_DEPTH};
+  Draw b;
+  *out = NULL;
+  memset(&b, 0, sizeof b);
+  b.catalog = catalog;
+  b.q = query;
+  b.rows = rows;
+  b.rc = GDEFCORE_OK;
+  said(&b, gltang_value_description_create(&limits, &b.d));
+  if (b.rc == GDEFCORE_OK) {
+    shape_of(&b);
+  }
+  if (b.rc == GDEFCORE_OK) {
+    tree_of(&b);
+  }
+  if (b.rc == GDEFCORE_OK) {
+    view_value(&b);
+  }
+  gcu_allocator_free(alloc, b.shape);
+  gcu_allocator_free(alloc, b.parent);
+  gcu_allocator_free(alloc, b.child);
+  gcu_allocator_free(alloc, b.sibling);
+  if (b.rc != GDEFCORE_OK) {
+    gltang_value_description_release(b.d);
+    return b.rc;
+  }
+  *out = b.d;
+  return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_viewdraw(GDEFCORE_Catalog * catalog,
+    const VdQuery * query, const VdRows * rows, uint64_t fuel,
+    char ** out_html, size_t * out_len, int * out_truncated) {
+  GLTANG_ValueDescription * value = NULL;
+  const char * name;
+  char * html = NULL;
+  size_t len = 0;
+  int truncated = 0;
+  GDEFCORE_Result rc;
+  if (catalog == NULL || query == NULL || query->view == NULL ||
+      query->request == NULL || rows == NULL || out_html == NULL ||
+      out_len == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  rc = describe(catalog, query, rows, &value);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  if (fuel == 0) {
+    fuel = VIEWDRAW_FUEL_BASE +
+           VIEWDRAW_FUEL_PER_NODE * gltang_value_description_nodes(value) +
+           VIEWDRAW_FUEL_PER_BYTE * gltang_value_description_bytes(value);
+  }
+  name = query->view->template_name;
+  rc = gdefcore_render_described(catalog, query->request, name, strlen(name),
+      "core.viewresult", "view", value, fuel, &html, &len, &truncated);
+  gltang_value_description_release(value);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  if (truncated) {
+    gdefcore_request_mark_uncacheable(query->request);
+  }
+  if (out_truncated != NULL) {
+    *out_truncated = truncated;
+  }
+  *out_html = html;
+  *out_len = len;
+  return GDEFCORE_OK;
+}
+
+/* ---- the sample ---------------------------------------------------------- */
+
+GDEFCORE_Result gdefcore_viewdraw_sample(GDEFCORE_Catalog * catalog,
+    GLTANG_ValueDescription ** out) {
+  /* A result made by hand, so that a sample cannot differ in shape from a
+   * run's: a title, a list of tags and a locked summary. */
+  static const VdPathStep title[] = {{"title", 0, 0, SIZE_MAX}};
+  static const VdPathStep tags[] = {{"tags", 1, 1, 1}, {"label", 0, 0, SIZE_MAX}};
+  static const VdPathStep summary[] = {{"summary", 0, 0, SIZE_MAX}};
+  static const VdPath paths[] = {{title, 1}, {tags, 2}, {summary, 1}};
+  static const char * const actions[] = {"update"};
+  static const size_t record_nodes[] = {0, 1};
+  VdShown fields[3];
+  VdSort sort;
+  GDEFCORE_ViewDef_Resolved view;
+  VdQuery query;
+  VdRows rows;
+  VdRow row[2];
+  VdCell cells[2][3];
+  VdRowRecord records[2] = {
+      {0, "sample-row", "sample.type", 0}, {1, "sample-tag", "sample.tag", 0}};
+  static const char kTitle[] = "Sample title";
+  static const char kTag[] = "Sample tag";
+  if (catalog == NULL || out == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  memset(fields, 0, sizeof fields);
+  fields[0].path = "title";
+  fields[0].label = "Title";
+  fields[0].leaf.type = GDEFSTOR_FIELD_TEXT;
+  fields[1].path = "tags.label";
+  fields[1].label = "Tags";
+  fields[1].leaf.type = GDEFSTOR_FIELD_TEXT;
+  fields[2].path = "summary";
+  fields[2].label = "Summary";
+  fields[2].leaf.type = GDEFSTOR_FIELD_TEXT;
+  memset(&sort, 0, sizeof sort);
+  sort.name = "title";
+  sort.label = "By title";
+  memset(&view, 0, sizeof view);
+  view.name = "sample";
+  view.fields = fields;
+  view.field_count = 3;
+  view.sorts = &sort;
+  view.sort_count = 1;
+  view.page_size = 10;
+  memset(cells, 0, sizeof cells);
+  cells[0][0].value.type = GDEFSTOR_FIELD_TEXT;
+  cells[0][0].value.bytes = (const uint8_t *)kTitle;
+  cells[0][0].value.len = sizeof kTitle - 1;
+  cells[0][2].locked = 1;
+  cells[1][1].value.type = GDEFSTOR_FIELD_TEXT;
+  cells[1][1].value.bytes = (const uint8_t *)kTag;
+  cells[1][1].value.len = sizeof kTag - 1;
+  memset(row, 0, sizeof row);
+  row[0].position = 1;
+  row[0].cells = cells[0];
+  row[0].has_actions = 1;
+  row[0].actions = 1;
+  row[0].records = &records[0];
+  row[0].record_count = 1;
+  row[1].node = 1;
+  row[1].position = 1;
+  row[1].pair_count = 1;
+  row[1].list_node[0] = 1;
+  row[1].list_total = 1;
+  row[1].cells = cells[1];
+  row[1].records = &records[1];
+  row[1].record_count = 1;
+  memset(&rows, 0, sizeof rows);
+  rows.rows = row;
+  rows.count = 2;
+  rows.cell_count = 3;
+  rows.total = 1;
+  rows.has_total = 1;
+  memset(&query, 0, sizeof query);
+  query.view = &view;
+  query.paths = (VdPath *)(uintptr_t)paths;
+  query.record_nodes = (size_t *)(uintptr_t)record_nodes;
+  query.record_node_count = 2;
+  query.actions = actions;
+  query.action_count = 1;
+  query.page = 1;
+  query.sort_name = "title";
+  return describe(catalog, &query, &rows, out);
+}

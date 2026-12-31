@@ -1643,6 +1643,11 @@ static GDEFCORE_Result render(const GDEFCORE_Allocator * alloc,
   return text_set(alloc, out, buf, (size_t)n);
 }
 
+GDEFCORE_Result gdefcore_ent_value_text(const GDEFCORE_Allocator * alloc,
+    const GDEFSTOR_Value * value, int scale, GDEFCORE_Text * out) {
+  return render(alloc, value, scale, out);
+}
+
 GDEFCORE_Result gdefcore_ent_value_check(const GDEFCORE_Allocator * alloc,
     const GDEFCORE_Decl * decl, const char * text, size_t len,
     GDEFCORE_Text * out_canonical) {

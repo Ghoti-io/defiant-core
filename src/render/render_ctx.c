@@ -160,13 +160,13 @@ GDEFCORE_Result gdefcore_render_ctx_run(GDEFCORE_RenderCtx * ctx,
     GLTANG_Program * wrap, GLTANG_Library * library, char ** out_bytes,
     size_t * out_len) {
   return gdefcore_render_ctx_run_types(ctx, wrap, library, NULL, 0, out_bytes,
-      out_len);
+      out_len, NULL);
 }
 
 GDEFCORE_Result gdefcore_render_ctx_run_types(GDEFCORE_RenderCtx * ctx,
     GLTANG_Program * wrap, GLTANG_Library * library,
     GLTANG_TypeRegistry * const * types, size_t ntypes, char ** out_bytes,
-    size_t * out_len) {
+    size_t * out_len, int * out_truncated) {
   GLTANG_Execution * execution = NULL;
   long long threshold;
   GRCORE_Outcome outcome = GRCORE_OUTCOME_FINISHED;
@@ -185,6 +185,9 @@ GDEFCORE_Result gdefcore_render_ctx_run_types(GDEFCORE_RenderCtx * ctx,
     return GDEFCORE_ERR_INVALID;
   }
   ctx->running = 1;
+  if (out_truncated != NULL) {
+    *out_truncated = 0;
+  }
   if (gltang_execution_create(ctx->context, wrap, &execution) != GLTANG_OK ||
       gltang_execution_set_libraries(execution, library) != GLTANG_OK ||
       gltang_execution_set_log_all_errors(execution, true) != GLTANG_OK) {
@@ -225,11 +228,28 @@ GDEFCORE_Result gdefcore_render_ctx_run_types(GDEFCORE_RenderCtx * ctx,
    * carries on. For a page that is a failed render, and the limit's name. */
   for (i = 0; i < gltang_execution_error_count(execution); i++) {
     GLTANG_ErrorEntry entry;
-    if (gltang_execution_error(execution, i, &entry) &&
-        entry.kind == GLTANG_ERROR_RECURSION_LIMIT) {
+    if (!gltang_execution_error(execution, i, &entry)) {
+      continue;
+    }
+    if (entry.kind == GLTANG_ERROR_RECURSION_LIMIT) {
       rc = GDEFCORE_ERR_LIMIT;
       goto done;
     }
+    if (out_truncated == NULL) {
+      continue;
+    }
+    if (entry.how == GLTANG_ERROR_HOW_SCOPE_LIMIT) {
+      *out_truncated = 1;
+    } else if (entry.kind == GLTANG_ERROR_OUT_OF_MEMORY) {
+      /* A value that could not be made prints as nothing: not a page. */
+      rc = GDEFCORE_ERR_OOM;
+      goto done;
+    }
+  }
+  /* A full list drops what comes after it, a scope limit included. */
+  if (out_truncated != NULL &&
+      gltang_execution_errors_dropped(execution) > 0) {
+    *out_truncated = 1;
   }
   if (gltang_execution_output_render(execution, out_bytes, out_len) !=
       GLTANG_OK) {

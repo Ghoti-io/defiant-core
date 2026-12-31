@@ -31,6 +31,7 @@
 #include <ghoti.io/defiant-core/render.h>
 #include <ghoti.io/defiant-core/asset.h>
 
+#include <ghoti.io/lang-tang/description.h>
 #include <ghoti.io/lang-tang/execution.h>
 #include <ghoti.io/lang-tang/library.h>
 #include <ghoti.io/lang-tang/program.h>
@@ -104,7 +105,23 @@ GDEFCORE_Result gdefcore_render_ctx_run(GDEFCORE_RenderCtx * ctx,
 GDEFCORE_Result gdefcore_render_ctx_run_types(GDEFCORE_RenderCtx * ctx,
     GLTANG_Program * wrap, GLTANG_Library * library,
     GLTANG_TypeRegistry * const * types, size_t ntypes, char ** out_bytes,
-    size_t * out_len);
+    size_t * out_len, int * out_truncated);
+
+/*
+ * @p out_truncated (NULL: not asked) receives 1 when a template call was
+ * stopped by its budget, or the error list was too full to say it was not.
+ * Asked, a value that could not be made for want of memory is
+ * ::GDEFCORE_ERR_OOM rather than nothing printed.
+ */
+
+/** Run the published template @p tmpl, which must be of kind @p kind, with
+ * @p value bound as @p var where the kind declares it. A template that is not
+ * there, has no kind or is of another kind is ::GDEFCORE_ERR_INVALID. Free
+ * @p out_html with gdefcore_text_free(). */
+GDEFCORE_Result gdefcore_render_described(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * tmpl, size_t tmpl_len,
+    const char * kind, const char * var, GLTANG_ValueDescription * value,
+    uint64_t fuel, char ** out_html, size_t * out_len, int * out_truncated);
 
 /*
  * For the tests that run one template in both tiers (tests/test_tangtypes.cpp):

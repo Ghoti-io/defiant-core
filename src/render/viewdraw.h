@@ -1,0 +1,71 @@
+/*
+ * SPDX-License-Identifier: LGPL-3.0-only
+ *
+ * Copyright (C) 2026 Corey Pennycuff
+ *
+ * This file is part of Ghoti.io Defiant Core.
+ *
+ * Ghoti.io Defiant Core is free software: you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public License version
+ * 3 as published by the Free Software Foundation.
+ *
+ * Ghoti.io Defiant Core is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/**
+ * @file viewdraw.h
+ *
+ * A view's checked result, drawn: the rows are turned into the nested Tang
+ * value `view` and the definition's template, of kind `core.viewresult`,
+ * is run over it.
+ */
+
+#ifndef GHOTI_IO_GDEFCORE_SRC_RENDER_VIEWDRAW_H
+#define GHOTI_IO_GDEFCORE_SRC_RENDER_VIEWDRAW_H
+
+#include <ghoti.io/defiant-core/macros.h>
+
+#include <ghoti.io/lang-tang/description.h>
+
+#include "../view/viewdef_query.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * Draw @p rows, what gdefcore_viewdef_fetched() made of a run of @p query
+ * (a prepared one), with the template the definition names.
+ *
+ * @p fuel is the template's budget; 0 computes it from the size of the value,
+ * which each `use view` copies at the template's expense. A template its
+ * budget stops has drawn part of the page: that is success, with
+ * @p out_truncated (may be NULL) set and the request marked uncacheable.
+ *
+ * ::GDEFCORE_ERR_INVALID for a template that is not there, has no kind or is
+ * of another kind, and for text that is not UTF-8; ::GDEFCORE_ERR_LIMIT when
+ * the value is more than a description holds; ::GDEFCORE_ERR_INTERNAL for a
+ * value still sealed, or a result that does not have the query's shape.
+ * Nothing is written on failure. Free @p out_html with gdefcore_text_free().
+ */
+GDEFCORE_Result gdefcore_viewdraw(GDEFCORE_Catalog * catalog,
+    const VdQuery * query, const VdRows * rows, uint64_t fuel,
+    char ** out_html, size_t * out_len, int * out_truncated);
+
+/** A made-up value of the same shape, for a preview of a template: columns,
+ * one row, a list and a locked cell. Release it with
+ * gltang_value_description_release(). */
+GDEFCORE_Result gdefcore_viewdraw_sample(GDEFCORE_Catalog * catalog,
+    GLTANG_ValueDescription ** out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GHOTI_IO_GDEFCORE_SRC_RENDER_VIEWDRAW_H */

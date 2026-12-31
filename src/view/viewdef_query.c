@@ -814,7 +814,34 @@ static void lower_sort(Lower * l) {
     }
   }
   if (chosen != NULL) {
+    l->out->sort_name = chosen->name;
     lower_keys(l, 0, chosen->keys, chosen->key_count);
+  }
+}
+
+/* The values the arguments had, copied into the plan: what they point at is
+ * the caller's. */
+static void keep_args(Lower * l) {
+  size_t count = l->v->arg_count;
+  size_t i;
+  l->out->arg_values = (const char **)mem(l,
+      count * sizeof *l->out->arg_values);
+  l->out->arg_lens = (size_t *)mem(l, count * sizeof *l->out->arg_lens);
+  for (i = 0; l->rc == GDEFCORE_OK && i < count; i++) {
+    size_t len = l->bound.value[i] == NULL ? 0 : l->bound.len[i];
+    char * copy;
+    l->out->arg_values[i] = NULL;
+    l->out->arg_lens[i] = 0;
+    if (l->bound.value[i] == NULL) {
+      continue;
+    }
+    copy = (char *)mem(l, len + 1);
+    if (copy != NULL) {
+      memcpy(copy, l->bound.value[i], len);
+      copy[len] = '\0';
+      l->out->arg_values[i] = copy;
+      l->out->arg_lens[i] = len;
+    }
   }
 }
 
@@ -1209,6 +1236,9 @@ static GDEFCORE_Result lower_over(GDEFCORE_Catalog * catalog,
   if (l.rc == GDEFCORE_OK) {
     lower_paths(&l);
   }
+  if (l.rc == GDEFCORE_OK) {
+    keep_args(&l);
+  }
   if (l.rc == GDEFCORE_OK && access != NULL) {
     l.rc = gdefcore_view_access_finish(access);
   }
@@ -1219,6 +1249,7 @@ static GDEFCORE_Result lower_over(GDEFCORE_Catalog * catalog,
     return l.rc;
   }
   page = request->page == 0 ? 1 : request->page;
+  l.out->page = page;
   l.out->query.size = sizeof l.out->query;
   l.out->query.nodes = l.nodes;
   l.out->query.node_count = l.node_count;
