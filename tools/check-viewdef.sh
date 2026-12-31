@@ -188,8 +188,8 @@ plant relation-not-noted "$Q" testViewdef_access \
 
 plant value-rule-lifts-rows "$R" testViewdef_access \
   'Stores/AccessRuns.ARuleOnAValueLiftsThatFieldAndNotItsRecordsRules/0,' \
-  '  root.unchecked = o->unchecked;' \
-  '  root.unchecked = o->unchecked || o->rule_count != 0;'
+  '  r->out->unchecked = def->unchecked != 0;' \
+  '  r->out->unchecked = def->unchecked != 0 || def->rule_count != 0;'
 
 plant checked-shares-unchecked "$R" testViewdef_access \
   'Stores/AccessRuns.ARuleOnAPathShowsAndFiltersThatPathOnly/0,' \
@@ -206,8 +206,10 @@ plant callback-asked-unchecked "$Q" testViewdef_access \
 E=src/entity/entity.c
 plant publish-not-asked "$E" testViewdef \
   'UncheckedViews.PublishRevertAndScheduleAreAskedAsASaveIs' \
-  '    if (rc == GDEFCORE_OK && look.has_draft) {' \
-  '    if (rc == GDEFCORE_OK && look.has_draft &&
+  '    rc = gdefcore_ent_lookup(cat, op->id.p, &look);
+    if (rc == GDEFCORE_OK && look.has_draft) {' \
+  '    rc = gdefcore_ent_lookup(cat, op->id.p, &look);
+    if (rc == GDEFCORE_OK && look.has_draft &&
         op->kind != GDEFCORE_OP_PUBLISH) {'
 
 plant revert-not-asked "$E" testViewdef \
