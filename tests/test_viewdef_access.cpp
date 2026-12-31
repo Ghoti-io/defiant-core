@@ -256,6 +256,14 @@ class AccessRuns : public vdfx::ViewDefFixture,
             Ref("related", post, post_len, 1, 1),
             Typed("rating", GDEFSTOR_FIELD_INTEGER), motto, words, group,
             meta, Typed("marks", GDEFSTOR_FIELD_TEXT, 1)};
+    static const char * const either[] = {"site.tag", "core.account"};
+    static const size_t either_len[] = {8, 12};
+    posted.push_back(Ref("either", either, either_len, 2));
+    GDEFCORE_Field owner = Typed("owner", GDEFSTOR_FIELD_REFERENCE);
+    owner.personal = 1;
+    owner.subject = "who";
+    owner.subject_len = 3;
+    posted.push_back(owner);
     if (without_.empty()) {
       Define("site.post", posted);
       return;
@@ -1554,16 +1562,137 @@ TEST_P(AccessRuns, AWholeViewUncheckedKeepsPublication) {
   v.filters.clear();
   got = Run(v, As(""));
   EXPECT_EQ(6u, records(got));
-  /* With checks on, the rule shows an unpublished tag to who may read it. */
-  V checked;
-  checked.fields = {"title", "tags.label"};
-  EXPECT_EQ(std::string::npos,
-      ::testing::PrintToString(Run(checked, As(author_)).rows).find("teal"));
-  checked.Unpublished("tags");
+}
+
+/* With checks on, `unpublished` takes away only what the view asks: a reader
+ * is still given no record that a read of it would refuse. */
+TEST_P(AccessRuns, AnUnpublishedRuleDoesNotPassTheReadersOwnRules) {
+  V v;
+  v.fields = {"title", "tags.label"};
+  v.Unpublished("tags");
+  for (const std::string & who : {std::string(), author_, third_}) {
+    EXPECT_FALSE(May(As(who), "read", "site.tag", tags_[3]));
+    EXPECT_EQ(std::string::npos,
+        ::testing::PrintToString(Run(v, As(who)).rows).find("teal"))
+        << who;
+  }
+  /* Checks off over the same path is what shows it. */
+  v.Unchecked("tags");
+  v.rules = {{"tags", 1, 1}};
   EXPECT_NE(std::string::npos,
-      ::testing::PrintToString(Run(checked, As(author_)).rows).find("teal"));
-  EXPECT_EQ(std::string::npos,
-      ::testing::PrintToString(Run(checked, As(third_)).rows).find("teal"));
+      ::testing::PrintToString(Run(v, As(author_)).rows).find("teal"));
+}
+
+/* A reference that may name either of two types takes the rules of each. */
+TEST_P(AccessRuns, AReferenceToTwoTypesIsReadByEachTypesRules) {
+  const std::pair<std::string, std::string> set[] = {
+      {posts_[0], tags_[0]}, {posts_[1], accounts_[0]}};
+  for (const auto & s : set) {
+    const char * text = s.second.data();
+    const size_t len = s.second.size();
+    GDEFCORE_Value value = {sizeof(GDEFCORE_Value), "either", 6, &text, &len,
+        1};
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_save(cs, s.first.data(),
+                               s.first.size(), "en", 2, &value, 1));
+    Apply(cs, NULL);
+  }
+  V v;
+  v.fields = {"title", "either"};
+  Ran got = Run(v, As(""));
+  EXPECT_EQ(std::vector<std::string>({"1: 0=p0 1=" + tags_[0], "2: 0=p2"}),
+      got.rows)
+      << got.why;
+  got = Run(v, As(author_));
+  const std::string all = ::testing::PrintToString(got.rows);
+  EXPECT_NE(std::string::npos, all.find(tags_[0])) << all;
+  EXPECT_NE(std::string::npos, all.find(accounts_[0])) << all;
+}
+
+/* A personal value comes back sealed, with the subject that opens it. */
+TEST_P(AccessRuns, APersonalCellNamesItsSubject) {
+  V v;
+  v.filters.clear();
+  v.fields = {"title", "secret"};
+  vdfx::Built built(v);
+  VdRequest q;
+  memset(&q, 0, sizeof q);
+  static const GDEFSTOR_QueryLanguage en = {"en", 2};
+  q.languages = &en;
+  q.language_count = 1;
+  q.subjects = subjects_;
+  q.request = Req(author_, "");
+  VdQuery * query = NULL;
+  char why[400] = "";
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_viewdef_prepare(catalog_, &built.def, &q, &query, why,
+          sizeof why))
+      << why;
+  GDEFSTOR_NestedResult * r = NULL;
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_nested_query(store_, kTenant, 1, &query->query, &r));
+  VdRows * rows = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_fetched(catalog_, query, r, &rows));
+  size_t sealed = 0;
+  for (size_t i = 0; i < rows->count; i++) {
+    const GDEFSTOR_Value & value = rows->rows[i].cells[1].value;
+    if (value.type != 0) {
+      ASSERT_NE(nullptr, value.subject);
+      EXPECT_EQ(subject_, std::string((const char *)value.subject,
+                              value.subject_len));
+      sealed += 1;
+    }
+  }
+  EXPECT_GT(sealed, 0u);
+  gdefcore_viewdef_rows_free(catalog_, rows);
+  gdefcore_viewdef_query_free(query);
+}
+
+/* The creator's account is found by its principal, which the reader must be
+ * able to read somewhere. */
+TEST_P(AccessRuns, ACreatorStepNeedsThePrincipalFieldSomewhere) {
+  V v;
+  v.filters.clear();
+  v.fields = {"title"};
+  v.Filter("(= (path \"@creator.username\") \"ann\")");
+  EXPECT_EQ(GDEFCORE_OK, Run(v, As(author_)).prepared);
+  for (const char * role : {"anonymous", "member"}) {
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_access_revoke(catalog_, role,
+                               strlen(role), "Principal ann", 13));
+  }
+  Ran got = Run(v, As(author_));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, got.prepared);
+  EXPECT_NE(std::string::npos, got.why.find("there is no field `principal`"))
+      << got.why;
+}
+
+/* The stored id of a reference no target's rules can be put on. */
+TEST_P(AccessRuns, APersonalOrUntargetedReferenceIsNotGivenToACheckedReader) {
+  Secret(posts_[0], "s0"); /* the subject key exists */
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_subject_save(subjects_, catalog_, subject_.data(),
+          subject_.size(), posts_[0].data(), posts_[0].size(), "owner", 5,
+          "en", 2, accounts_[2].data(), accounts_[2].size()));
+  V v;
+  v.fields = {"title", "who", "owner"};
+  for (const std::string & who : {std::string(), author_}) {
+    Ran got = Run(v, As(who));
+    ASSERT_EQ(GDEFCORE_OK, got.fetched) << got.why;
+    ASSERT_FALSE(got.rows.empty());
+    for (const std::string & row : got.rows) {
+      EXPECT_EQ(std::string::npos, row.find(" 1=")) << row;
+      EXPECT_EQ(std::string::npos, row.find(" 2=")) << row;
+    }
+  }
+  v.Unchecked("who");
+  v.Unchecked("owner");
+  Ran got = Run(v, As(""));
+  ASSERT_FALSE(got.rows.empty()) << got.why;
+  EXPECT_NE(std::string::npos, got.rows[0].find(" 1=" + subject_))
+      << got.rows[0];
+  EXPECT_NE(std::string::npos, got.rows[0].find(" 2=")) << got.rows[0];
 }
 
 TEST_P(AccessRuns, WhatARuleMayNotSayIsRefused) {
@@ -1602,8 +1731,11 @@ class SizeRuns : public AccessRuns {
 
   static GDEFSTOR_Result Check(
       void * ctx, void * txn, const GDEFSTOR_ModelNestedPlan * plan) {
-    return refuse_ ? GDEFSTOR_ERR_LIMIT : check_(ctx, txn, plan);
+    return refuse_ || (one_language_ && plan->query->language_count > 1)
+               ? GDEFSTOR_ERR_LIMIT
+               : check_(ctx, txn, plan);
   }
+  static inline bool one_language_ = false;
 
   static void Wrap(GDEFSTOR_ModelBackend * backend) {
     check_ = backend->nested_check;
@@ -1612,6 +1744,7 @@ class SizeRuns : public AccessRuns {
 
   void SetUp() override {
     refuse_ = false;
+    one_language_ = false;
     wrap_ = Wrap;
     AccessRuns::SetUp();
     refuse_ = true;
@@ -1641,6 +1774,45 @@ TEST_F(SizeRuns, AGrantTheStoreWouldNotTakeIsRefused) {
   EXPECT_NE(std::string::npos,
       last_error_.find("its condition is too large to compile"))
       << last_error_;
+}
+
+TEST_F(SizeRuns, ALimitIsPutDownToTheViewOrTheLanguages) {
+  V v;
+  v.fields = {"title"};
+  vdfx::Built built(v);
+  const GDEFSTOR_QueryLanguage langs[2] = {{"fr", 2}, {"en", 2}};
+  VdRequest q;
+  memset(&q, 0, sizeof q);
+  q.languages = langs;
+  q.language_count = 2;
+  q.request = Req(author_, "");
+  EXPECT_STREQ("The view needs more than one query holds.",
+      gdefcore_viewdef_limit_reason(catalog_, &built.def, &q));
+  refuse_ = false;
+  one_language_ = true;
+  EXPECT_STREQ("The view in these languages needs more than one query holds.",
+      gdefcore_viewdef_limit_reason(catalog_, &built.def, &q));
+}
+
+/* What takes something away, and the site's languages, are never refused. */
+TEST_F(SizeRuns, RevokingDisablingAndLanguagesAreNeverRefused) {
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_access_revoke(catalog_, "anonymous", 9, "Posts open", 10));
+  EXPECT_EQ(GDEFCORE_OK, Disable("t"));
+  EXPECT_EQ(GDEFCORE_OK, DeclareLanguages(catalog_, "en fr de"));
+}
+
+/* A type's name may be 128 bytes, and a grant on it is sized like any. */
+TEST_F(SizeRuns, AGrantOnTheLongestTypeNameIsSized) {
+  const std::string name = "site." + std::string(123, 'a');
+  ASSERT_EQ(128u, name.size());
+  refuse_ = false;
+  Define(name.c_str(), {gfx::Field("teaser")});
+  refuse_ = true;
+  const GDEFCORE_Permission large = Perm("Too large", "read", 0, name.c_str(),
+      NULL, "(= field.teaser \"open\")");
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_access_declare(catalog_, &large));
 }
 
 /* ---- callbacks ------------------------------------------------------------ */
@@ -1733,6 +1905,147 @@ TEST_P(CallbackRuns, AListIsNotChosenByAGovernedField) {
   EXPECT_NE(std::string::npos,
       got.why.find("decided by an access callback"))
       << got.why;
+}
+
+/* A callback on a group governs the reference inside it too. */
+TEST_P(CallbackRuns, AListIsNotChosenByAFieldOfAGovernedGroup) {
+  V v;
+  v.filters.clear();
+  v.base = "site.tag";
+  v.fields = {"label", "<site.post:lines.product>.title"};
+  EXPECT_EQ("", Why(v));
+  EXPECT_EQ(GDEFCORE_OK, Run(v, As(author_)).prepared);
+  ModDef * m = NewMod("billing");
+  m->Perm("Paid lines", "read", GDEFCORE_ACCESS_ANY, kPost, "lines");
+  m->Callback("lines", GDEFCORE_CALLBACK_FIELD, "Paid lines", kPost, "lines",
+      PaidCallback, &paid_);
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK,
+      Enable("billing",
+          {"Module billing decides Paid lines per entity with its callback "
+           "lines (field scope, high risk): its breadth cannot be judged."}))
+      << last_error_;
+  EXPECT_NE(std::string::npos, Why(v).find("is governed")) << Why(v);
+  Ran got = Run(v, As(author_));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, got.prepared);
+  EXPECT_NE(std::string::npos, got.why.find("is governed")) << got.why;
+}
+
+TEST_P(CallbackRuns, TheConfirmationNamesAGovernedFieldReadUnchecked) {
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_declare(catalog_));
+  Billing();
+  V v;
+  v.name = "open";
+  v.filters.clear();
+  v.fields = {"title", "rating"};
+  v.unchecked = true;
+  vdfx::Built built(v);
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &built.def));
+  Apply(cs, "core.viewdef\nView `open`: access checks are off for the whole "
+            "view. Governed fields it reads without asking their callback: "
+            "`rating`.");
+}
+
+TEST_P(CallbackRuns, ACreatorIsNotFoundByAGovernedPrincipal) {
+  V v;
+  v.filters.clear();
+  v.fields = {"title", "@creator.username"};
+  EXPECT_EQ(GDEFCORE_OK, Run(v, As(author_)).prepared);
+  ModDef * m = NewMod("billing");
+  m->Perm("Paid principal", "read", GDEFCORE_ACCESS_ANY, "core.account",
+      "principal");
+  m->Callback("principal", GDEFCORE_CALLBACK_FIELD, "Paid principal",
+      "core.account", "principal", PaidCallback, &paid_);
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK,
+      Enable("billing",
+          {"Module billing decides Paid principal per entity with its "
+           "callback principal (field scope, high risk): its breadth cannot "
+           "be judged."}))
+      << last_error_;
+  Ran got = Run(v, As(author_));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, got.prepared);
+  EXPECT_NE(std::string::npos,
+      got.why.find("the creator's account cannot be found by it"))
+      << got.why;
+}
+
+/* An enable is not refused for a stored view, so its confirmation names the
+ * views whose runs it will stop. */
+TEST_P(CallbackRuns, AnEnableNamesTheStoredViewsItWouldStop) {
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_declare(catalog_));
+  V v;
+  v.name = "bylines";
+  v.base = "core.account";
+  v.filters.clear();
+  v.fields = {"username", "<site.post:author>.title"};
+  vdfx::Built built(v);
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &built.def));
+  Apply(cs, "core.viewdef");
+  ModDef * m = NewMod("billing");
+  m->Perm("Paid author", "read", GDEFCORE_ACCESS_ANY, kPost, "author");
+  m->Callback("author", GDEFCORE_CALLBACK_FIELD, "Paid author", kPost,
+      "author", PaidCallback, &paid_);
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  const std::string governed =
+      "Module billing decides Paid author per entity with its callback "
+      "author (field scope, high risk): its breadth cannot be judged.";
+  EXPECT_NE(GDEFCORE_OK, Enable("billing", {governed}));
+  /* The view's line comes last, which is where it sorts too. */
+  EXPECT_EQ(GDEFCORE_OK,
+      Enable("billing",
+          {governed,
+              "View `bylines`: with this enabled, a run of it is refused: "
+              "Path `<site.post:author>.title`: `author` of `site.post` is "
+              "governed, and records cannot be listed by it."}))
+      << last_error_;
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, Run(v, As(author_)).prepared);
+}
+
+/* A save measures the columns a run builds: a governed field's tests and ids,
+ * and a callback's beside each action. */
+TEST_P(CallbackRuns, AViewIsMeasuredAsARunIsBuilt) {
+  Billing();
+  V v;
+  v.filters.clear();
+  v.fields = {"title", "rating", "tags.label", "author.username"};
+  vdfx::Built built(v);
+  static const char * const actions[] = {"read", "update"};
+  VdRequest q;
+  memset(&q, 0, sizeof q);
+  static const GDEFSTOR_QueryLanguage en = {"en", 2};
+  q.languages = &en;
+  q.language_count = 1;
+  q.actions = actions;
+  q.action_count = 2;
+  q.request = Req(author_, "");
+  VdQuery * run = NULL;
+  char why[400] = "";
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_viewdef_prepare(catalog_, &built.def, &q, &run, why,
+          sizeof why))
+      << why;
+  GDEFCORE_ViewDef_Resolved * resolved = Resolve(v);
+  char principal[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_id_generate(principal));
+  q.request = NULL;
+  q.principal = principal;
+  q.principal_len = GDEFCORE_PUBLIC_ID_LEN;
+  q.measure = 1;
+  VdQuery * measured = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_viewdef_lower(catalog_, resolved, &q, &measured));
+  EXPECT_EQ(run->query.column_count, measured->query.column_count);
+  EXPECT_EQ(run->guard_count, measured->guard_count);
+  gdefcore_viewdef_query_free(measured);
+  gdefcore_viewdef_query_free(run);
+  gdefcore_viewdef_resolved_destroy(resolved);
 }
 
 TEST_P(CallbackRuns, ACallbackIsNotAskedWhereChecksAreOff) {
@@ -1849,6 +2162,54 @@ TEST_F(CountedRuns, TenRowsAndTwoHundredCostTheSame) {
   }
   EXPECT_EQ(counts[0], counts[1]);
   EXPECT_GT(counts[0], 0u);
+}
+
+/* What is held of a batch's versions for callback answers is read again by
+ * the next run in the same request. */
+TEST_F(CountedRuns, TheNextRunReadsTheVersionsAgain) {
+  ModDef * m = NewMod("billing");
+  m->Perm("Paid rating", "read", GDEFCORE_ACCESS_ANY, kPost, "rating");
+  m->Callback("rating", GDEFCORE_CALLBACK_FIELD, "Paid rating", kPost,
+      "rating", PaidCallback, &paid_);
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK,
+      Enable("billing",
+          {"Module billing decides Paid rating per entity with its callback "
+           "rating (field scope, high risk): its breadth cannot be judged."}))
+      << last_error_;
+  V v;
+  v.filters.clear();
+  v.fields = {"title", "rating"};
+  vdfx::Built built(v);
+  VdRequest q;
+  memset(&q, 0, sizeof q);
+  static const GDEFSTOR_QueryLanguage en = {"en", 2};
+  q.languages = &en;
+  q.language_count = 1;
+  q.request = Req(other_, "");
+  VdQuery * query = NULL;
+  char why[400] = "";
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_viewdef_prepare(catalog_, &built.def, &q, &query, why,
+          sizeof why))
+      << why;
+  size_t versions[2] = {0, 0};
+  for (int i = 0; i < 2; i++) {
+    GDEFSTOR_NestedResult * r = NULL;
+    VdRows * rows = NULL;
+    ASSERT_EQ(GDEFSTOR_OK,
+        gdefstor_nested_query(store_, kTenant, 1, &query->query, &r));
+    logged_.clear();
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_viewdef_fetched(catalog_, query, r, &rows));
+    for (const std::string & s : logged_) {
+      versions[i] += s.find("dss_seq") != std::string::npos;
+    }
+    gdefcore_viewdef_rows_free(catalog_, rows);
+  }
+  gdefcore_viewdef_query_free(query);
+  EXPECT_GT(versions[0], 0u) << ::testing::PrintToString(logged_);
+  EXPECT_EQ(versions[0], versions[1]) << ::testing::PrintToString(logged_);
 }
 
 INSTANTIATE_TEST_SUITE_P(Stores, AccessRuns,

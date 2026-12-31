@@ -80,6 +80,10 @@ GDEFCORE_Result gdefcore_access_action_declared(GDEFCORE_Catalog * catalog,
 
 typedef struct GDEFCORE_View_Access GDEFCORE_View_Access;
 
+/* Forget the entity versions @p request holds for callback answers: what is
+ * read next is a new read, as a list's page is. */
+void gdefcore_access_versions_drop(GDEFCORE_Request * request);
+
 /* The state of one field or group of a type, for this reader. */
 enum {
   GDEFCORE_VIEW_FIELD_ALL = 1, /* every row may read it: no condition */

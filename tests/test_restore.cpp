@@ -57,6 +57,9 @@
 
 #include "keystore_rig.h"
 #include "size_structs.h"
+extern "C" {
+#include "../src/entity/entity_internal.h"
+}
 
 #include <stdint.h>
 #include <stdio.h>
@@ -1185,6 +1188,131 @@ TEST_F(Restore, ARestoredViewWithChecksOffIsHeldWithThemOn) {
     ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_get(there, "open", 4, &got));
     EXPECT_EQ(0, got->unchecked);
     gdefcore_viewdef_def_free(got);
+    gdefcore_catalog_destroy(there);
+  }
+}
+
+/* Turning checks back on keeps everything else: a view's other path rules, a
+ * draft that does not read as a definition, and a view that no longer
+ * resolves. */
+TEST_F(Restore, AHeldViewKeepsItsDraftAndTheRestOfIt) {
+  Populate();
+  ASSERT_FALSE(HasFatalFailure());
+  const struct {
+    const char * name, * base, * shown;
+    int whole;
+  } views[] = {{"ruled", kPost, "title", 0}, {"stale", kPost, "title", 1}};
+  for (const auto & v : views) {
+    GDEFCORE_ViewDef_Field field = {sizeof field, v.shown, strlen(v.shown),
+        NULL, 0};
+    GDEFCORE_ViewDef_PathRule rule = {sizeof rule, "title", 5, 1, 0};
+    GDEFCORE_ViewDef def;
+    gdefcore_viewdef_init(&def);
+    def.name = v.name;
+    def.name_len = strlen(v.name);
+    def.base = v.base;
+    def.base_len = strlen(v.base);
+    def.fields = &field;
+    def.field_count = 1;
+    def.unchecked = v.whole;
+    def.rules = v.whole ? NULL : &rule;
+    def.rule_count = v.whole ? 0 : 1;
+    const std::string confirm = std::string("core.viewdef\nView `") + v.name +
+        "`: access checks are off for " +
+        (v.whole ? "the whole view" : "`title`") + ".";
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &def));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_apply(cs, confirm.data(), confirm.size()))
+        << v.name;
+    gdefcore_changeset_destroy(cs);
+  }
+  /* A draft of `ruled` that is no definition here: its page size is no number.
+   * No apply takes one, so it is written as a restore writes, unvetted. */
+  char ** ids = NULL;
+  size_t count = 0;
+  std::string ruled;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_ids(catalog_, "core.viewdef", 12, &ids, &count));
+  for (size_t i = 0; i < count; i++) {
+    GDEFCORE_Tree * tree = NULL;
+    const char * text = NULL;
+    size_t len = 0;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_tree(catalog_, NULL, GDEFCORE_VIEW_CURRENT, ids[i],
+            strlen(ids[i]), "en", 2, &tree));
+    if (gdefcore_tree_get(tree, 0, "name", 4, &text, &len) == GDEFCORE_OK &&
+        std::string(text, len) == "ruled") {
+      ruled = ids[i];
+      GDEFCORE_Changeset * cs = NULL;
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_tree_set(tree, 0, "page_size", 9, "many", 4));
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+      cs->views_held = 1;
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_save_draft(cs, ids[i],
+          strlen(ids[i]), "en", 2, tree));
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_changeset_apply(cs, "core.viewdef", 12));
+      gdefcore_changeset_destroy(cs);
+    }
+    if (ruled != ids[i]) {
+      /* `stale` is over a type that is not there: it resolves no more, as a
+       * view a removed module left behind does not. */
+      GDEFCORE_Changeset * cs = NULL;
+      const char * confirm =
+          "core.viewdef\nView `stale`: access checks are off for the whole "
+          "view.";
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_tree_set(tree, 0, "base", 4, "site.gone", 9));
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+      cs->views_held = 1;
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_save(cs, ids[i], strlen(ids[i]),
+          "en", 2, tree));
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_changeset_apply(cs, confirm, strlen(confirm)));
+      gdefcore_changeset_destroy(cs);
+    }
+    gdefcore_tree_free(tree);
+  }
+  gdefcore_ids_free(catalog_, ids, count);
+  ASSERT_FALSE(ruled.empty());
+  Bytes data = Snapshot();
+  Bytes keys = Keyset();
+  for (int backend : Backends()) {
+    SCOPED_TRACE(BackendName(backend));
+    Dest d(backend);
+    d.Install(Blog<1>);
+    GDEFCORE_Restore * report = NULL;
+    ASSERT_EQ(GDEFCORE_OK, RestoreInto(&d, data, keys, &report))
+        << Reason(report);
+    EXPECT_EQ(2u, gdefcore_restore_held_view_count(report));
+    gdefcore_restore_free(report);
+    GDEFCORE_Catalog * there = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(d.store,
+        (const uint8_t *)kTenant, 1, NULL, NULL, &there));
+    for (const auto & v : views) {
+      GDEFCORE_ViewDef * got = NULL;
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_viewdef_get(there, v.name, strlen(v.name), &got))
+          << v.name;
+      EXPECT_EQ(0, got->unchecked) << v.name;
+      EXPECT_EQ(0u, got->rule_count) << v.name;
+      gdefcore_viewdef_def_free(got);
+    }
+    GDEFCORE_Tree * draft = NULL;
+    const char * text = NULL;
+    size_t len = 0;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_tree(there, NULL, GDEFCORE_VIEW_DRAFT, ruled.data(),
+            ruled.size(), "en", 2, &draft));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_tree_get(draft, 0, "page_size", 9, &text, &len));
+    EXPECT_EQ("many", std::string(text == NULL ? "" : text, len));
+    gdefcore_tree_free(draft);
     gdefcore_catalog_destroy(there);
   }
 }

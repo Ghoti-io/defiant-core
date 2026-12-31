@@ -1584,6 +1584,49 @@ TEST_F(UncheckedViews, PublishRevertAndScheduleAreAskedAsASaveIs) {
   EXPECT_EQ("", Apply(back, Line("open")));
 }
 
+TEST_F(StoredViews, TheAdminSeedHoldsThePermissionForChecksOff) {
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_admin_seed(catalog_));
+  const std::string admin = Principal("admin");
+  EXPECT_NE(0, gdefcore_access_permits(catalog_, Req(admin),
+                   GDEFCORE_VIEW_UNCHECKED, strlen(GDEFCORE_VIEW_UNCHECKED)));
+}
+
+/* Unpublishing takes a view down whatever its draft says: the draft goes into
+ * the history, and what is current stays as it was. */
+TEST_F(UncheckedViews, UnpublishingIsNeverRefusedForTheDraft) {
+  ASSERT_EQ("", Put(Open(false), opener_, kViewDef));
+  const std::string id = IdOf("open");
+  GDEFCORE_Changeset * cs = Changeset();
+  gdefcore_changeset_set_request(cs, Req(opener_));
+  Stored(cs, 1);
+  ASSERT_EQ("", Apply(cs, Line("open")));
+  cs = Changeset();
+  gdefcore_changeset_set_request(cs, Req(editor_));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_unpublish(cs, id.data(), id.size()));
+  ASSERT_EQ("", Apply(cs, kViewDef));
+  /* What is stored, and runnable, still has its checks. */
+  GDEFCORE_ViewDef * got = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_get(catalog_, "open", 4, &got));
+  EXPECT_EQ(0, got->unchecked);
+  gdefcore_viewdef_def_free(got);
+  EXPECT_EQ("", Publish(editor_, kViewDef));
+  /* The revision the draft became still asks. */
+  uint64_t asked = 0;
+  for (uint64_t s = 1; s < 8 && asked == 0; s++) {
+    GDEFCORE_Changeset * back = NULL;
+    if (gdefcore_changeset_revert_to(catalog_, id.data(), id.size(), s,
+            NULL, 0, &back) != GDEFCORE_OK) {
+      continue;
+    }
+    gdefcore_changeset_set_request(back, Req(editor_));
+    if (Apply(back, Line("open")) == kNotUnchecked) {
+      asked = s;
+    }
+  }
+  EXPECT_NE(0u, asked);
+}
+
 /* ---- too large alone ------------------------------------------------------ */
 
 /* Views at the edge of the predicate nodes one query holds: in the filters,
@@ -1737,6 +1780,33 @@ TEST_F(LargeViews, ATypeChangeThatWouldMakeAViewTooLargeIsRefused) {
   EXPECT_EQ("View `wide`: it would need more than one query holds after this "
             "type change.",
       Apply(cs, "site.big"));
+  /* Neither an unpublish nor a draft of the view replaces what is current, so
+   * it is measured beside them too. */
+  const std::string id = IdOf("wide");
+  for (int draft = 0; draft < 2; draft++) {
+    SCOPED_TRACE(draft);
+    GDEFCORE_Tree * tree = NULL;
+    cs = Changeset();
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_define(cs, "site.big", 8, GDEFCORE_TYPE_CONTENT,
+            fields_.data(), fields_.size()));
+    if (draft == 0) {
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_entity_unpublish(cs, id.data(), id.size()));
+    } else {
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_entity_tree(catalog_, NULL, GDEFCORE_VIEW_CURRENT,
+              id.data(), id.size(), "en", 2, &tree));
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_tree_set(tree, 0, "page_size", 9, "7", 1));
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_tree_save_draft(cs, id.data(), id.size(), "en", 2, tree));
+      gdefcore_tree_free(tree);
+    }
+    /* The view's own write is named beside the type. */
+    const std::string got = Apply(cs, "core.viewdef\nsite.big");
+    EXPECT_NE(std::string::npos, got.find("View `wide`: ")) << got;
+  }
 }
 
 TEST_F(StoredViews, WhatASaveRefuses) {

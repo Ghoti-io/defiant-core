@@ -2121,6 +2121,12 @@ static void versions_release(void * data) {
   gcu_allocator_free(NULL, data);
 }
 
+void gdefcore_access_versions_drop(GDEFCORE_Request * request) {
+  if (request != NULL) {
+    (void)gdefcore_request_attach(request, kVersionsKey, NULL, NULL);
+  }
+}
+
 /* The request's held versions, emptied if they are stale; NULL if there is no
  * memory or no room to hold them, and each is then read when asked. */
 static Versions * versions_of(Eval * ev) {
@@ -6105,7 +6111,7 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
     (void)gdefcore_request_set_batch(request, local.type_name,
         local.type_name_len, (const char * const *)*out_ids, *out_count);
     /* A new list is a new read: its versions are read again. */
-    (void)gdefcore_request_attach(request, kVersionsKey, NULL, NULL);
+    gdefcore_access_versions_drop(request);
   }
   if (out_total != NULL) {
     *out_total = total;

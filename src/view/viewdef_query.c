@@ -36,6 +36,7 @@
 
 #include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/entity.h>
+#include <ghoti.io/defiant-core/module.h>
 #include <ghoti.io/defiant-core/relation.h>
 #include <ghoti.io/defiant-core/viewdef.h>
 #include <ghoti.io/defiant-storage/model.h>
@@ -78,6 +79,10 @@ typedef struct Lower {
   const VdCond * cond;
   const VdFilter * filter;
   GDEFCORE_View_Access * access; /* NULL: no access rules */
+  /* With no access rules, measuring: the callbacks a run would ask, so that
+   * the query has the columns a run's has. */
+  const GDEFCORE_Module_Declared_Callback ** callbacks;
+  size_t callback_count;
   Made * made;
   GuardTests * guard_tests;
   size_t guard_cap;
@@ -265,6 +270,53 @@ static size_t guard_for(Lower * l, size_t at, const char * path, size_t len) {
   return out->guard_count++;
 }
 
+/* Whether a callback a run would ask governs the first @p len bytes of
+ * @p path of @p target; *out_locks says whether it marks what it takes. */
+static int measured_governed(const Lower * l,
+    const GDEFSTOR_NestedTarget * target, const char * path, size_t len,
+    int * out_locks) {
+  int governed = 0;
+  size_t i;
+  *out_locks = 0;
+  for (i = 0; i < l->callback_count; i++) {
+    const GDEFCORE_Module_Declared_Callback * c = l->callbacks[i];
+    if (c->scope == GDEFCORE_CALLBACK_FIELD &&
+        c->type_name_len == target->type_len &&
+        memcmp(c->type_name, target->type, target->type_len) == 0 &&
+        c->field_len == len && memcmp(c->field, path, len) == 0) {
+      governed = 1;
+      *out_locks |= (c->flags & GDEFCORE_CALLBACK_LOCKED) != 0;
+    }
+  }
+  return governed;
+}
+
+/* How many operations of @p target callbacks decide, each permission once. */
+static size_t measured_operations(const Lower * l,
+    const GDEFSTOR_NestedTarget * target) {
+  size_t n = 0;
+  size_t i;
+  size_t k;
+  for (i = 0; i < l->callback_count; i++) {
+    const GDEFCORE_Module_Declared_Callback * c = l->callbacks[i];
+    int seen = 0;
+    if (c->scope != GDEFCORE_CALLBACK_OPERATION ||
+        c->type_name_len != target->type_len ||
+        memcmp(c->type_name, target->type, target->type_len) != 0) {
+      continue;
+    }
+    for (k = 0; k < i; k++) {
+      const GDEFCORE_Module_Declared_Callback * o = l->callbacks[k];
+      seen |= o->scope == c->scope && o->type_name_len == c->type_name_len &&
+              memcmp(o->type_name, c->type_name, c->type_name_len) == 0 &&
+              o->permission_len == c->permission_len &&
+              memcmp(o->permission, c->permission, c->permission_len) == 0;
+    }
+    n += !seen;
+  }
+  return n;
+}
+
 /* Node @p at reads @p path of its record: the field conditions of every
  * group on the way and of the field, on each type of the record that holds
  * them. A level a callback governs takes no condition; it is put on @p guards
@@ -276,8 +328,8 @@ static void reads(Lower * l, size_t at, const char * path, size_t lift,
   size_t t;
   size_t i;
   size_t len;
-  if (l->access == NULL || path == NULL || path[0] == '\0' ||
-      at == SIZE_MAX) {
+  if ((l->access == NULL && l->callback_count == 0) || path == NULL ||
+      path[0] == '\0' || at == SIZE_MAX) {
     return;
   }
   record = record_of(l, at);
@@ -293,8 +345,24 @@ static void reads(Lower * l, size_t at, const char * path, size_t lift,
       if (i >= lift) {
         break;
       }
-      rc = gdefcore_view_access_field(l->access, target->type,
-          target->type_len, path, i, &f);
+      if (l->access != NULL) {
+        rc = gdefcore_view_access_field(l->access, target->type,
+            target->type_len, path, i, &f);
+      } else {
+        /* Measured: the rules are constants, and a governed field has the
+         * columns a run gives it. */
+        int locks = 0;
+        memset(&f, 0, sizeof f);
+        rc = GDEFCORE_OK;
+        if (measured_governed(l, target, path, i, &locks)) {
+          f.state = GDEFCORE_VIEW_FIELD_GOVERNED;
+          f.held = gdefcore_plan_constant(l->plan, 1);
+          f.ceiling = f.held;
+          f.callback = 1;
+          f.locks = locks;
+          rc = f.held == NULL ? GDEFCORE_ERR_OOM : GDEFCORE_OK;
+        }
+      }
       if (rc != GDEFCORE_OK) {
         l->rc = rc;
       } else if (f.state == GDEFCORE_VIEW_FIELD_NONE ||
@@ -770,16 +838,24 @@ static void lower_columns(Lower * l) {
   size_t i;
   for (i = 0; l->rc == GDEFCORE_OK && i < l->v->field_count; i++) {
     GDEFSTOR_QueryOperand operand;
-    if (!leaf_operand(l, &l->v->fields[i].leaf, &operand,
-            &l->out->column_guards[i])) {
+    const VdLeaf * leaf = &l->v->fields[i].leaf;
+    if (!leaf_operand(l, leaf, &operand, &l->out->column_guards[i])) {
       return;
     }
+    /* A stored id no target's rules can be put on (a personal reference, or
+     * one that declares no target) is not shown to a checked reader. */
+    l->out->column_blank[i] = l->access != NULL && !leaf->unchecked &&
+                              leaf->fact == kFactNone &&
+                              leaf->type == GDEFSTOR_FIELD_REFERENCE &&
+                              (leaf->personal || leaf->target_count == 0);
     l->out->column_of[i] = add_column(l, &operand, NULL, 0);
   }
 }
 
 /* The `where` of every target: the reader's rows, and, for every record node
- * but the base, publication. */
+ * but the base, publication. A path rule's `unpublished` drops only what the
+ * view itself asks: where the reader's row rules hold, so does what
+ * gdefcore_access_can() of `read` asks, publication included. */
 static void lower_targets(Lower * l) {
   size_t at;
   size_t t;
@@ -798,7 +874,7 @@ static void lower_targets(Lower * l) {
           return;
         }
       }
-      if (at != 0 && !l->unpublished[at] &&
+      if (at != 0 && !(l->unpublished[at] && l->unchecked[at]) &&
           (l->access != NULL || l->q->measure)) {
         where = both(l, where, gdefcore_plan_published(l->plan));
         if (where == NULL) {
@@ -863,7 +939,6 @@ static void lower_record(Lower * l, size_t at) {
   size_t a;
   size_t t;
   r->node = at;
-  r->published_col = SIZE_MAX;
   for (a = 0; l->rc == GDEFCORE_OK && a < l->out->action_count; a++) {
     const char * action = l->out->actions[a];
     const GDEFSTOR_QueryNode ** held =
@@ -890,6 +965,10 @@ static void lower_record(Lower * l, size_t at) {
       } else {
         answer.held = gdefcore_plan_constant(l->plan, 1);
         answer.ceiling = answer.held;
+        /* Which actions a run asks is not known: as many of them as there
+         * are operations a callback decides. */
+        answer.callback =
+            a < measured_operations(l, &l->nodes[at].targets[t]);
       }
       held[t] = answer.held;
       ceiling[t] = answer.ceiling;
@@ -900,17 +979,10 @@ static void lower_record(Lower * l, size_t at) {
     if (!asks) {
       continue;
     }
+    /* No callback decides `read`, which is a row action (access.c), so
+     * publication is all in `held`. */
     r->ceiling_col[a] = test_column(l, at, ceiling);
     asked_columns(l, at);
-    /* A callback's yes to `read` is still only about what readers see. */
-    if (strcmp(action, "read") == 0 && r->published_col == SIZE_MAX) {
-      GDEFSTOR_QueryOperand operand;
-      memset(&operand, 0, sizeof operand);
-      operand.node = at;
-      operand.kind = GDEFSTOR_QUERY_META;
-      operand.meta = GDEFSTOR_META_PUBLISHED;
-      r->published_col = add_column(l, &operand, NULL, 0);
-    }
   }
 }
 
@@ -985,10 +1057,10 @@ static GDEFCORE_Result lower_over(GDEFCORE_Catalog * catalog,
     GDEFCORE_Plan * plan, GDEFCORE_View_Access * access, VdQuery ** out) {
   Lower l;
   GDEFCORE_Result rc;
+  GDEFCORE_Host * host = gdefcore_catalog_host(catalog);
   uint64_t page;
   size_t i;
   memset(&l, 0, sizeof l);
-  (void)catalog;
   l.v = resolved;
   l.q = request;
   l.plan = plan;
@@ -1013,6 +1085,7 @@ static GDEFCORE_Result lower_over(GDEFCORE_Catalog * catalog,
         GDEFSTOR_NESTED_MAX_NODES * sizeof *l.out->node_guards);
     l.out->column_guards = (VdGuards *)mem(&l,
         resolved->field_count * sizeof *l.out->column_guards);
+    l.out->column_blank = (uint8_t *)mem(&l, resolved->field_count);
     l.out->id_col = (size_t *)mem(&l,
         GDEFSTOR_NESTED_MAX_NODES * sizeof *l.out->id_col);
     l.out->type_col = (size_t *)mem(&l,
@@ -1032,6 +1105,15 @@ static GDEFCORE_Result lower_over(GDEFCORE_Catalog * catalog,
       l.out->id_col[i] = SIZE_MAX;
       l.out->type_col[i] = SIZE_MAX;
     }
+  }
+  if (l.rc == GDEFCORE_OK && access == NULL && request->measure &&
+      host != NULL) {
+    size_t tenant_len = 0;
+    const uint8_t * tenant = gdefcore_catalog_tenant(catalog, &tenant_len);
+    l.rc = gdefcore_module_callbacks(host, tenant, tenant_len,
+        request->projection, &l.callbacks, &l.callback_count);
+  }
+  if (l.rc == GDEFCORE_OK) {
     lower_nodes(&l);
   }
   /* A named path's condition on the record it reaches. */
@@ -1064,6 +1146,9 @@ static GDEFCORE_Result lower_over(GDEFCORE_Catalog * catalog,
   }
   if (l.rc == GDEFCORE_OK && access != NULL) {
     l.rc = gdefcore_view_access_finish(access);
+  }
+  if (l.callbacks != NULL) {
+    gdefcore_module_declared_free(host, l.callbacks);
   }
   if (l.rc != GDEFCORE_OK) {
     return l.rc;

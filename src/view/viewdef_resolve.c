@@ -497,8 +497,46 @@ static int add_type(const char ** set, size_t * count, const char * name) {
 }
 
 static int governed(R * r, const char * type, const char * field) {
-  return gdefcore_access_field_governed(r->catalog, type, strlen(type), field,
-      strlen(field));
+  GDEFCORE_Host * host = gdefcore_catalog_host(r->catalog);
+  const GDEFCORE_Module_Declared_Callback ** items = NULL;
+  const uint8_t * tenant;
+  size_t tenant_len = 0;
+  size_t count = 0;
+  size_t i;
+  int found = 0;
+  if (r->source == NULL || !r->source->projected_callbacks || host == NULL) {
+    return gdefcore_access_field_governed(r->catalog, type, strlen(type),
+        field, strlen(field));
+  }
+  tenant = gdefcore_catalog_tenant(r->catalog, &tenant_len);
+  fail(r, gdefcore_module_callbacks(host, tenant, tenant_len,
+              r->source->changeset, &items, &count));
+  for (i = 0; i < count; i++) {
+    const GDEFCORE_Module_Declared_Callback * c = items[i];
+    found |= c->scope == GDEFCORE_CALLBACK_FIELD &&
+             gdefcore_ent_span_eq(c->type_name, c->type_name_len, type,
+                 strlen(type)) &&
+             gdefcore_ent_span_eq(c->field, c->field_len, field,
+                 strlen(field));
+  }
+  if (items != NULL) {
+    gdefcore_module_declared_free(host, items);
+  }
+  return found;
+}
+
+/* Whether a callback governs @p field of @p type or a group it is in, as a
+ * read of it asks (reads() in viewdef_query.c). */
+static int governed_within(R * r, const char * type, const char * field) {
+  size_t len = strlen(field);
+  size_t i;
+  for (i = 1; i <= len; i++) {
+    if ((i == len || field[i] == '.') &&
+        governed(r, type, vd_dup(r, field, i))) {
+      return 1;
+    }
+  }
+  return 0;
 }
 
 /* Whether no row could let the run's reader read @p path of @p type. */
@@ -916,7 +954,7 @@ static void walk_reverse(R * r, Ctx * c, const VdStep * step,
   }
   /* A callback must not choose which records a list holds: the list's total
    * would count the ones it refuses. */
-  if (governed(r, type, found->path)) {
+  if (governed_within(r, type, found->path)) {
     refuse(r,
         "Path `%s`: `%s` of `%s` is governed, and records cannot be listed by "
         "it.",

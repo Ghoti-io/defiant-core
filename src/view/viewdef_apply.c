@@ -67,7 +67,9 @@ static int of_type(const char * type, size_t len, const char * name) {
 
 /* The stored view the @p index-th touched record of @p changeset will be:
  * *out is NULL when it is none, or its op leaves no definition. *out_id
- * receives its id. */
+ * receives its id. Unpublishing writes none: a view's draft goes into its
+ * history only (a view is configuration), so what is current stays, and
+ * taking one down is never refused for what its draft says. */
 static GDEFCORE_Result written_view(const GDEFCORE_Changeset * changeset,
     size_t index, char out_id[GDEFCORE_PUBLIC_ID_LEN + 1],
     GDEFCORE_ViewDef ** out) {
@@ -82,6 +84,7 @@ static GDEFCORE_Result written_view(const GDEFCORE_Changeset * changeset,
   if (gdefcore_changeset_touched_at(changeset, index, &id, &id_len, &type,
           &type_len, &op) != GDEFCORE_OK ||
       !of_type(type, type_len, kViewType) || op == GDEFCORE_TOUCH_CLEAR ||
+      op == GDEFCORE_TOUCH_UNPUBLISH ||
       gdefcore_id_canonical(id, id_len, out_id) != GDEFCORE_OK) {
     return GDEFCORE_OK;
   }
@@ -149,7 +152,8 @@ GDEFCORE_Result gdefcore_viewdef_authorize(GDEFCORE_Changeset * changeset,
 }
 
 /* The definition in @p id: its draft, or (@p draft 0) what it is now. *out is
- * NULL when it is none. */
+ * NULL when it is none. @p out_tree, when not NULL, is given the tree that was
+ * read, whether or not it is a definition. */
 static GDEFCORE_Result stored_view(GDEFCORE_Catalog * catalog,
     const char * id, int draft, GDEFCORE_Tree ** out_tree,
     GDEFCORE_ViewDef ** out) {
@@ -164,7 +168,7 @@ static GDEFCORE_Result stored_view(GDEFCORE_Catalog * catalog,
   if (rc == GDEFCORE_ERR_INVALID) {
     rc = GDEFCORE_OK;
   }
-  if (out_tree != NULL && *out != NULL) {
+  if (out_tree != NULL) {
     *out_tree = tree;
   } else {
     gdefcore_tree_free(tree);
@@ -298,6 +302,9 @@ static void unchecked_values(const GDEFCORE_ViewDef_Resolved * r,
   }
 }
 
+static GDEFCORE_Result confirm_enabled(const GDEFCORE_Changeset * changeset,
+    void (*line)(void * ctx, const char * text, size_t len), void * ctx);
+
 GDEFCORE_Result gdefcore_viewdef_confirm(const GDEFCORE_Changeset * changeset,
     void (*line)(void * ctx, const char * text, size_t len), void * ctx) {
   GDEFCORE_Catalog * catalog = changeset->catalog;
@@ -309,7 +316,7 @@ GDEFCORE_Result gdefcore_viewdef_confirm(const GDEFCORE_Changeset * changeset,
     char id[GDEFCORE_PUBLIC_ID_LEN + 1];
     GDEFCORE_ViewDef * def = NULL;
     GDEFCORE_ViewDef_Resolved * resolved = NULL;
-    VdSource source = {changeset, 1, NULL, NULL, NULL, 0};
+    VdSource source = {changeset, 1, NULL, NULL, NULL, 0, 0};
     Names text = {catalog->alloc, NULL, 0, 0, 0};
     Names part = {catalog->alloc, NULL, 0, 0, 0};
     Names personal = {catalog->alloc, NULL, 0, 0, 0};
@@ -363,12 +370,16 @@ GDEFCORE_Result gdefcore_viewdef_confirm(const GDEFCORE_Changeset * changeset,
     gdefcore_viewdef_resolved_destroy(resolved);
     gdefcore_viewdef_def_free(def);
   }
+  if (rc == GDEFCORE_OK) {
+    rc = confirm_enabled(changeset, line, ctx);
+  }
   return rc;
 }
 
 /* ---- what a restore brings ---------------------------------------------- */
 
-/* Take checks off out of @p tree, the definition @p def was read from. */
+/* Take checks off out of @p tree, a stored definition. A path rule left
+ * saying nothing is emptied whole, which is read as no rule. */
 static GDEFCORE_Result check_again(GDEFCORE_Tree * tree) {
   size_t n = gdefcore_tree_child_count(tree, 0, "rules", 5);
   size_t i;
@@ -389,6 +400,19 @@ static GDEFCORE_Result check_again(GDEFCORE_Tree * tree) {
             GDEFCORE_OK &&
         text != NULL) {
       rc = gdefcore_tree_set(tree, at, "unchecked", 9, "0", 1);
+    }
+    text = NULL;
+    if (rc == GDEFCORE_OK &&
+        (gdefcore_tree_get(tree, at, "unpublished", 11, &text, &len) !=
+                GDEFCORE_OK ||
+            text == NULL || (len == 1 && text[0] == '0'))) {
+      rc = gdefcore_tree_set(tree, at, "path", 4, NULL, 0);
+      if (rc == GDEFCORE_OK) {
+        rc = gdefcore_tree_set(tree, at, "unchecked", 9, NULL, 0);
+      }
+      if (rc == GDEFCORE_OK) {
+        rc = gdefcore_tree_set(tree, at, "unpublished", 11, NULL, 0);
+      }
     }
   }
   return rc;
@@ -471,6 +495,9 @@ GDEFCORE_Result gdefcore_viewdef_hold_unchecked(GDEFCORE_Catalog * catalog,
 
 /* ---- too large alone ---------------------------------------------------- */
 
+/* The longest a type's name may be (entity.c, machine_ok()). */
+enum { kTypeNameMax = 128 };
+
 /* One query the apply's write must take. */
 typedef struct Size {
   struct Size * next;
@@ -485,7 +512,7 @@ typedef struct Size {
   GDEFSTOR_NestedNode node;
   GDEFSTOR_NestedColumn column;
   GDEFSTOR_NestedQuery grant;
-  char type[GDEFCORE_PUBLIC_ID_LEN * 4];
+  char type[kTypeNameMax + 1];
 } Size;
 
 struct GDEFCORE_ViewSizes {
@@ -573,7 +600,7 @@ static GDEFCORE_Result view_queries(GDEFCORE_Catalog * catalog,
     GDEFCORE_ViewSizes * sizes, const GDEFCORE_Changeset * changeset,
     const GDEFCORE_ViewDef * def, const char * before, const char * after,
     Size ** into) {
-  VdSource source = {changeset, 1, NULL, NULL, NULL, 0};
+  VdSource source = {changeset, 1, NULL, NULL, NULL, 0, 0};
   size_t sorts = def->sort_count > 0 ? def->sort_count : 1;
   size_t i;
   GDEFCORE_Result rc = GDEFCORE_OK;
@@ -706,6 +733,123 @@ static GDEFCORE_Result size_stored(GDEFCORE_Changeset * changeset,
   return rc;
 }
 
+/* Whether every query of the view @p def fits now, and not as @p changeset
+ * leaves the site. */
+static GDEFCORE_Result outgrown(const GDEFCORE_Changeset * changeset,
+    GDEFCORE_ViewSizes * sizes, const GDEFCORE_ViewDef * def, int * out) {
+  GDEFCORE_Catalog * catalog = changeset->catalog;
+  Size * now = NULL;
+  Size * then = NULL;
+  int fits = 0;
+  GDEFCORE_Result rc = view_queries(catalog, sizes, NULL, def, "View ",
+      kTooLarge, &now);
+  *out = 0;
+  if (rc == GDEFCORE_OK) {
+    rc = fit_now(catalog, now, &fits);
+  }
+  if (rc == GDEFCORE_OK && fits) {
+    rc = view_queries(catalog, sizes, changeset, def, "View ", kTooLarge,
+        &then);
+    if (rc == GDEFCORE_OK) {
+      rc = fit_now(catalog, then, &fits);
+      *out = rc == GDEFCORE_OK && !fits;
+    } else if (rc == GDEFCORE_ERR_LIMIT) {
+      *out = 1;
+    }
+  }
+  size_list_free(sizes->alloc, now);
+  size_list_free(sizes->alloc, then);
+  return rc == GDEFCORE_ERR_LIMIT || rc == GDEFCORE_ERR_INVALID ? GDEFCORE_OK
+                                                                 : rc;
+}
+
+/* A line for each stored view that runs now and would be refused once the
+ * modules the changeset enables are on. An enable is never refused for one,
+ * so the person confirming it is told. */
+static GDEFCORE_Result confirm_enabled(const GDEFCORE_Changeset * changeset,
+    void (*line)(void * ctx, const char * text, size_t len), void * ctx) {
+  GDEFCORE_Catalog * catalog = changeset->catalog;
+  GDEFCORE_ViewSizes sizes;
+  char ** ids = NULL;
+  size_t nids = 0;
+  size_t i;
+  size_t k;
+  int enables = 0;
+  int kind = 0;
+  GDEFCORE_Result rc;
+  for (i = 0; i < changeset->nops; i++) {
+    enables |= changeset->ops[i].kind == GDEFCORE_OP_ENABLE;
+  }
+  if (!enables || changeset->views_held ||
+      gdefcore_type_kind(catalog, kViewType, sizeof kViewType - 1, &kind) !=
+          GDEFCORE_OK) {
+    return GDEFCORE_OK;
+  }
+  memset(&sizes, 0, sizeof sizes);
+  sizes.alloc = catalog->alloc;
+  rc = gdefcore_id_generate(sizes.principal);
+  if (rc == GDEFCORE_OK) {
+    rc = longest_chain(catalog, &sizes.chain);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_entity_ids(catalog, kViewType, sizeof kViewType - 1, &ids,
+        &nids);
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < nids; i++) {
+    GDEFCORE_ViewDef * def = NULL;
+    GDEFCORE_ViewDef_Resolved * resolved = NULL;
+    VdSource source = {changeset, 1, NULL, NULL, NULL, 0, 1};
+    char why[512] = "";
+    char text[1024];
+    int written = 0;
+    int over = 0;
+    for (k = 0; k < changeset->nops; k++) {
+      written |= changeset->ops[k].id.p != NULL &&
+                 gdefcore_ent_span_eq(changeset->ops[k].id.p,
+                     changeset->ops[k].id.n, ids[i], strlen(ids[i]));
+    }
+    if (!written) {
+      rc = stored_view(catalog, ids[i], 0, NULL, &def);
+    }
+    if (rc == GDEFCORE_OK && def != NULL) {
+      /* One that does not resolve now is not this enable's doing. */
+      rc = gdefcore_viewdef_resolve_from(catalog, NULL, def, &resolved, NULL,
+          0);
+      gdefcore_viewdef_resolved_destroy(resolved);
+      resolved = NULL;
+      if (rc == GDEFCORE_OK) {
+        rc = gdefcore_viewdef_resolve_from(catalog, &source, def, &resolved,
+            why, sizeof why);
+        gdefcore_viewdef_resolved_destroy(resolved);
+        if (rc == GDEFCORE_OK) {
+          rc = outgrown(changeset, &sizes, def, &over);
+          if (over) {
+            (void)snprintf(why, sizeof why, "%s", kTooLarge);
+          }
+        } else if (rc == GDEFCORE_ERR_INVALID) {
+          over = 1;
+          rc = GDEFCORE_OK;
+        }
+        if (rc == GDEFCORE_OK && over) {
+          int n = snprintf(text, sizeof text,
+              "View `%.*s`: with this enabled, a run of it is refused: %s",
+              (int)(def->name_len > 200 ? 200 : def->name_len), def->name,
+              why);
+          line(ctx, text,
+              n < 0 ? 0
+              : (size_t)n < sizeof text ? (size_t)n
+                                        : sizeof text - 1);
+        }
+      } else if (rc == GDEFCORE_ERR_INVALID) {
+        rc = GDEFCORE_OK;
+      }
+    }
+    gdefcore_viewdef_def_free(def);
+  }
+  gdefcore_ids_free(catalog, ids, nids);
+  return rc;
+}
+
 /* A condition a grant of @p label on @p type would be read by. */
 static GDEFCORE_Result size_grant(GDEFCORE_Changeset * changeset,
     GDEFCORE_ViewSizes * sizes, const char * label, size_t label_len,
@@ -724,6 +868,7 @@ static GDEFCORE_Result size_grant(GDEFCORE_Changeset * changeset,
     return GDEFCORE_ERR_OOM;
   }
   if (type_len == 0 || type_len >= sizeof s->type) {
+    /* No type has such a name: what refuses that is not this check. */
     size_drop(sizes->alloc, s);
     return GDEFCORE_OK;
   }
@@ -916,8 +1061,12 @@ GDEFCORE_Result gdefcore_viewdef_size_prepare(GDEFCORE_Changeset * changeset,
         &nids);
     for (i = 0; rc == GDEFCORE_OK && i < nids; i++) {
       int written = 0;
+      /* Only an op that replaces what is current leaves it unsized here: an
+       * unpublish or a draft beside a type change keeps it. */
       for (k = 0; k < changeset->nops; k++) {
         written |= changeset->ops[k].id.p != NULL &&
+                   changeset->ops[k].kind != GDEFCORE_OP_UNPUBLISH &&
+                   changeset->ops[k].kind != GDEFCORE_OP_DRAFT &&
                    gdefcore_ent_span_eq(changeset->ops[k].id.p,
                        changeset->ops[k].id.n, ids[i], strlen(ids[i]));
       }

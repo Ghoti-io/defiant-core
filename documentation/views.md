@@ -197,6 +197,10 @@ an access callback decides:
   they refuse is emptied (and marked locked where the field asks for that), a
   list they refuse is gone and its row stays.
 - A personal value comes back sealed, with the subject that opens it.
+- A reference that is personal, or that declares no target type, is a stored id
+  no record's rules can be put on: a shown one is empty. Turning the field's
+  checks off shows it. Filtering and sorting on such a field follow the field's
+  own rules, as for any value.
 - The view's permission decides who may run it at all, before anything about
   the request is looked at.
 
@@ -227,10 +231,13 @@ sorting on a governed field stay refused, personal values come back sealed and
 actions are answered as for any view. Where checks are off for a field its
 callbacks are not asked.
 
-**Publication** is not an access check and stays. The base has the published
-rule among its filters, which a builder may remove. Every other record a view
-reaches must be published, the account of a creator included, unless a path
-rule on that record path says `unpublished`.
+**Publication** stays. The base has the published rule among its filters, which
+a builder may remove. Every other record a view reaches must be published, the
+account of a creator included, unless a path rule on that record path says
+`unpublished`. The rule drops only what the view itself asks. Where the
+reader's rules hold, they still do: a `read` of a record that is not published
+is refused (`gdefcore_access_can()`), so `unpublished` shows one only where the
+records of that path also have their checks off.
 
 Writing a view with checks off (creating it, changing it, saving a draft,
 publishing, reverting or scheduling a publish) takes the permission
@@ -243,9 +250,15 @@ core.viewdef
 View `bylines`: access checks are off for `author`.
 ```
 
+Unpublishing a view is never refused for its draft. A view is configuration, so
+the draft goes into the history and what is current stays; reverting to it, or
+publishing, is asked as any write is.
+
 A restore brings every view back with checks on and reports the ones it
 changed (`gdefcore_restore_held_view()`): somebody who holds
-`core.view.unchecked` here turns them off again.
+`core.view.unchecked` here turns them off again. A path rule that only turned
+checks off is emptied; drafts are kept, whether or not they read as a
+definition.
 
 ### What is refused
 
@@ -267,3 +280,18 @@ At the apply, naming the view and the path:
 
 A run that only the reader's grants together make too large ends in a limit
 that says so.
+
+A module enable is never refused for a stored view, and it can stop one that
+runs today:
+
+- a field callback on a field the view filters, trims or sorts by, or on the
+  field (or a group holding it) that a reverse step goes back over, or on
+  `principal` of `core.account` where the view takes `@creator`: the run is
+  refused, naming the field;
+- the columns a callback adds to the query can take a view that fits one query
+  past it: the run ends in a limit.
+
+The enable's confirmation has a line for each stored view it would stop in
+either way. A disable or an update of a module that removes a path or filter a
+view uses is not refused either, and that view's run then says what is
+missing.

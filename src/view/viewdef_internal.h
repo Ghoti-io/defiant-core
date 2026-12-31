@@ -294,6 +294,9 @@ typedef struct VdSource {
   /* The offered sort the run chose, by name; empty for the first. */
   const char * sort;
   size_t sort_len;
+  /* Which fields are governed is asked of the modules as @ref changeset would
+   * leave them, not as they are: what an enable will refuse. */
+  int projected_callbacks;
 } VdSource;
 
 /* Resolve @p def against @p source (NULL: what is committed). ::GDEFCORE_ERR_INVALID with @p why on a refusal. Free with

@@ -107,7 +107,6 @@ typedef struct VdGuards {
 /* A record node whose rows carry action answers. SIZE_MAX: no such column. */
 typedef struct VdRecord {
   size_t node;
-  size_t published_col;
   size_t held_col[VD_MAX_ACTIONS];
   size_t ceiling_col[VD_MAX_ACTIONS];
   uint8_t callback[VD_MAX_ACTIONS][GDEFSTOR_NESTED_MAX_TARGETS];
@@ -127,6 +126,7 @@ typedef struct VdQuery {
   size_t guard_count;
   VdGuards * node_guards;   /* for each query node, what it was reached by */
   VdGuards * column_guards; /* for each shown field, what reads its value */
+  uint8_t * column_blank; /* for each shown field, its value is not given */
   VdRecord * records;
   size_t record_count;
   /* For each query node, the hidden columns of its record; SIZE_MAX none. */

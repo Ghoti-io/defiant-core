@@ -1041,6 +1041,8 @@
   GHOTIIO_DEFCORE(gdefcore_condition_view_word)
 #define gdefcore_access_action_declared \
   GHOTIIO_DEFCORE(gdefcore_access_action_declared)
+#define gdefcore_access_versions_drop \
+  GHOTIIO_DEFCORE(gdefcore_access_versions_drop)
 #define gdefcore_decl_path_check GHOTIIO_DEFCORE(gdefcore_decl_path_check)
 #define gdefcore_decl_paths GHOTIIO_DEFCORE(gdefcore_decl_paths)
 #define gdefcore_decl_filters GHOTIIO_DEFCORE(gdefcore_decl_filters)

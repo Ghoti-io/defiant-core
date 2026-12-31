@@ -60,7 +60,7 @@ plant_control testCondition 'Cond.PathsAndArgumentsAreOnlyAViews'
 plant_control testViewdef 'UncheckedViews.*'
 plant_control testViewdef 'LargeViews.*'
 plant_control testViewdef_access '*'
-plant_control testRestore 'Restore.ARestoredViewWithChecksOff*'
+plant_control testRestore 'Restore.*View*'
 
 R=src/view/viewdef_resolve.c
 
@@ -146,9 +146,24 @@ plant callback-ceiling-dropped "$F" testViewdef_access \
   'guard->callback[t]'
 
 plant follow-not-published "$Q" testViewdef_access "$SWEEP" \
-  'if (at != 0 && !l->unpublished[at] &&' \
-  'if (at != 0 && !l->unpublished[at] &&
+  'if (at != 0 && !(l->unpublished[at] && l->unchecked[at]) &&' \
+  'if (at != 0 && !(l->unpublished[at] && l->unchecked[at]) &&
           l->nodes[at].kind != GDEFSTOR_NESTED_FOLLOW &&'
+
+plant unpublished-over-the-reader "$Q" testViewdef_access \
+  'Stores/AccessRuns.AnUnpublishedRuleDoesNotPassTheReadersOwnRules/0,' \
+  'if (at != 0 && !(l->unpublished[at] && l->unchecked[at]) &&' \
+  'if (at != 0 && !l->unpublished[at] &&'
+
+plant stored-id-given "$Q" testViewdef_access \
+  'Stores/AccessRuns.APersonalOrUntargetedReferenceIsNotGivenToACheckedReader/0,' \
+  '(leaf->personal || leaf->target_count == 0);' \
+  '0;'
+
+plant governed-group-reverse "$R" testViewdef_access \
+  'Stores/CallbackRuns.AListIsNotChosenByAFieldOfAGovernedGroup/0,' \
+  '  if (governed_within(r, type, found->path)) {' \
+  '  if (governed(r, type, found->path)) {'
 
 plant grant-read-in-language "$A" testViewdef_access "$SWEEP" \
   '  gdefcore_plan_read_source(va->plan, 1);
@@ -176,9 +191,9 @@ plant governed-list-kept "$F" testViewdef_access \
 
 plant governed-reverse-accepted "$R" testViewdef_access \
   'Stores/CallbackRuns.AListIsNotChosenByAGovernedField/0,' \
-  '  if (governed(r, type, found->path)) {
+  '  if (governed_within(r, type, found->path)) {
     refuse(r,' \
-  '  if (governed(r, type, found->path) && !r) {
+  '  if (governed_within(r, type, found->path) && !r) {
     refuse(r,'
 
 plant relation-not-noted "$Q" testViewdef_access \
@@ -237,5 +252,35 @@ plant restore-not-held src/subject/subject.c testRestore \
   'Restore.ARestoredViewWithChecksOffIsHeldWithThemOn' \
   '      rc = gdefcore_viewdef_hold_unchecked(catalog, on_held_view, report);' \
   '      rc = GDEFCORE_OK;'
+
+plant measured-without-callbacks "$Q" testViewdef_access \
+  'Stores/CallbackRuns.AViewIsMeasuredAsARunIsBuilt/0,' \
+  '  if (l.rc == GDEFCORE_OK && access == NULL && request->measure &&' \
+  '  if (l.rc == GDEFCORE_OK && access == NULL && !request->measure &&'
+
+plant enable-not-named src/view/viewdef_apply.c testViewdef_access \
+  'Stores/CallbackRuns.AnEnableNamesTheStoredViewsItWouldStop/0,' \
+  '    rc = confirm_enabled(changeset, line, ctx);' \
+  '    (void)confirm_enabled;'
+
+plant versions-kept-across-runs "$F" testViewdef_access \
+  'CountedRuns.TheNextRunReadsTheVersionsAgain' \
+  '  gdefcore_access_versions_drop(query->request);' \
+  '  ;'
+
+plant unpublish-asked-of-its-draft src/view/viewdef_apply.c testViewdef \
+  'UncheckedViews.UnpublishingIsNeverRefusedForTheDraft' \
+  '      op == GDEFCORE_TOUCH_UNPUBLISH ||' \
+  ''
+
+plant unpublish-hides-from-type-change src/view/viewdef_apply.c testViewdef \
+  'LargeViews.ATypeChangeThatWouldMakeAViewTooLargeIsRefused' \
+  '                   changeset->ops[k].kind != GDEFCORE_OP_UNPUBLISH &&' \
+  ''
+
+plant restore-loses-a-draft src/view/viewdef_apply.c testRestore \
+  'Restore.AHeldViewKeepsItsDraftAndTheRestOfIt' \
+  '  if (out_tree != NULL) {' \
+  '  if (out_tree != NULL && *out != NULL) {'
 
 plant_finish

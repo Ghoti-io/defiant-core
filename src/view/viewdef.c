@@ -119,7 +119,7 @@ GDEFCORE_Result gdefcore_viewdef_declare(GDEFCORE_Catalog * catalog) {
   group_field(&fields[7], "filters", filter, 4);
   group_field(&fields[8], "args", arg, 3);
   text_field(&fields[9], "unchecked", 0);
-  text_field(&rule[0], "path", 1);
+  text_field(&rule[0], "path", 0); /* none: emptied by a restore */
   text_field(&rule[1], "unchecked", 0);
   text_field(&rule[2], "unpublished", 0);
   group_field(&fields[10], "rules", rule, 3);
@@ -383,12 +383,23 @@ static void read_def(Owned * o, const GDEFCORE_Tree * tree) {
     for (i = 0; o->rc == GDEFCORE_OK && i < n; i++) {
       size_t at = child(o, tree, 0, "rules", i);
       GDEFCORE_ViewDef_PathRule * rule = &rules[d->rule_count];
+      const char * path = NULL;
+      size_t path_len = 0;
+      /* One a restore emptied holds nothing at all. A rule with a path and
+       * neither flag is kept, for the resolver to refuse. */
+      if (gdefcore_tree_get(tree, at, "path", 4, &path, &path_len) !=
+              GDEFCORE_OK ||
+          path == NULL || path_len == 0) {
+        if (!flag(o, tree, at, "unchecked") &&
+            !flag(o, tree, at, "unpublished")) {
+          continue;
+        }
+      }
       rule->size = sizeof *rule;
       rule->path = need(o, tree, at, "path", &rule->path_len);
       rule->unchecked = flag(o, tree, at, "unchecked");
       rule->unpublished = flag(o, tree, at, "unpublished");
-      /* One a restore emptied says nothing now. */
-      d->rule_count += rule->unchecked || rule->unpublished;
+      d->rule_count += 1;
     }
   }
 }
@@ -777,7 +788,7 @@ GDEFCORE_Result gdefcore_viewdef_stage(GDEFCORE_Changeset * changeset,
   static const char kNotAllowed[] = "That edit is not allowed.";
   GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(changeset);
   GDEFCORE_ViewDef_Resolved * resolved = NULL;
-  VdSource source = {changeset, 1, NULL, NULL, NULL, 0};
+  VdSource source = {changeset, 1, NULL, NULL, NULL, 0, 0};
   char why[kWhy];
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];
   Put p = {NULL, GDEFCORE_OK};
@@ -872,7 +883,7 @@ static GDEFCORE_Result vet_written(GDEFCORE_Changeset * changeset, int op,
   GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(changeset);
   GDEFCORE_ViewDef * def = NULL;
   GDEFCORE_ViewDef_Resolved * resolved = NULL;
-  VdSource source = {changeset, 1, NULL, NULL, NULL, 0};
+  VdSource source = {changeset, 1, NULL, NULL, NULL, 0, 0};
   char why[kWhy];
   GDEFCORE_Result rc = GDEFCORE_ERR_INVALID;
   if (op == GDEFCORE_TOUCH_PUBLISH) {
@@ -916,7 +927,7 @@ static GDEFCORE_Result vet_stored(GDEFCORE_Changeset * changeset,
   GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(changeset);
   GDEFCORE_ViewDef * def = NULL;
   GDEFCORE_ViewDef_Resolved * resolved = NULL;
-  VdSource source = {changeset, 1, NULL, NULL, NULL, 0};
+  VdSource source = {changeset, 1, NULL, NULL, NULL, 0, 0};
   char why[kWhy];
   GDEFCORE_Result rc = load(catalog, NULL, GDEFCORE_VIEW_CURRENT, id,
       strlen(id), &def);

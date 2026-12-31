@@ -320,8 +320,7 @@ GDEFCORE_API GDEFCORE_Result gdefcore_condition_explain(
  * exist, an id that is not an id, or a NULL argument is "does not hold" and
  * sets nothing (a hidden entity and a missing one answer alike). Anything
  * else that goes wrong (an allocation, a storage error, a field that is
- * personal or gone from the type, a field with more than 64 values) is
- * "does not hold" too, even under `not`, and sets @p out_failed to 1.
+ * personal or gone from the type) is "does not hold" too, even under `not`, and sets @p out_failed to 1.
  * @p out_failed is set to 0 first and may be NULL.
  *
  * @return 1 when the condition holds, else 0. Never an error.

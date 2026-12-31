@@ -267,9 +267,7 @@ static void decide_actions(Fetch * f) {
             f->in[r].actions |= (uint32_t)1 << a;
             continue;
           }
-          if (!rec->callback[a][t] || !is_true(f, r, rec->ceiling_col[a]) ||
-              (strcmp(action, "read") == 0 &&
-                  !is_true(f, r, rec->published_col))) {
+          if (!rec->callback[a][t] || !is_true(f, r, rec->ceiling_col[a])) {
             continue;
           }
           id = id_of(f, r, rec->node);
@@ -378,6 +376,9 @@ static void cell_of(Fetch * f, size_t row, size_t field, VdCell * out) {
   }
   if (no != NULL) {
     out->locked = locks;
+    return;
+  }
+  if (q->column_blank[field]) {
     return;
   }
   out->value = v.value;
@@ -507,6 +508,7 @@ GDEFCORE_Result gdefcore_viewdef_fetched(GDEFCORE_Catalog * catalog,
     return GDEFCORE_ERR_INVALID;
   }
   *out = NULL;
+  gdefcore_access_versions_drop(query->request);
   memset(&f, 0, sizeof f);
   f.catalog = catalog;
   f.q = query;
