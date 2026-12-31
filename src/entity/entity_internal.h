@@ -309,6 +309,9 @@ struct GDEFCORE_Changeset {
   /* Set while a parsed patch stages an op that is not a plain save: its
    * required fields are asked when it is applied. */
   int unchecked;
+  /* A restore taking checks-off out of stored views: they are written as
+   * they are, resolving or not (viewdef.c). */
+  int views_held;
   /* The records whose drafts the last apply dropped, one per line. */
   GDEFCORE_Text dropped;
   GDEFCORE_SealNote * notes;
@@ -320,6 +323,14 @@ struct GDEFCORE_Changeset {
   int64_t job_now;
   int job_outcome;
 };
+
+/* The values the @p index-th touched record of @p changeset will have once
+ * its op is applied: what a save or a draft stages, the revision a revert
+ * copies, the draft a publish applies (or what is published when there is
+ * none), and the draft an unpublish writes. *out_tree is NULL when the op
+ * leaves no values. Free with gdefcore_tree_free(). */
+GDEFCORE_Result gdefcore_ent_written_tree(const GDEFCORE_Changeset * changeset,
+    size_t index, GDEFCORE_Tree ** out_tree);
 
 /* GDEFCORE_Op::unpublish. */
 #define GDEFCORE_UNPUBLISH_PLAIN 0   /* no draft */

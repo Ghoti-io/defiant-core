@@ -3687,6 +3687,68 @@ static GDEFCORE_Result doc_tree(GDEFCORE_Catalog * cat, const char * type,
   return rc;
 }
 
+static int touch_op(int kind);
+
+GDEFCORE_Result gdefcore_ent_written_tree(const GDEFCORE_Changeset * cs,
+    size_t index, GDEFCORE_Tree ** out_tree) {
+  GDEFCORE_Catalog * cat = cs->catalog;
+  const GDEFCORE_Op * op = NULL;
+  const GDEFCORE_Doc * from = NULL;
+  GDEFCORE_EntLook look;
+  GDEFCORE_Doc doc;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  size_t seen = 0;
+  size_t i;
+  int read = 0;
+  *out_tree = NULL;
+  for (i = 0; op == NULL && i < cs->nops; i++) {
+    if (touch_op(cs->ops[i].kind) && seen++ == index) {
+      op = &cs->ops[i];
+    }
+  }
+  if (op == NULL || op->id.p == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  memset(&doc, 0, sizeof doc);
+  switch (op->kind) {
+  case GDEFCORE_OP_SAVE:
+  case GDEFCORE_OP_DRAFT:
+    from = &op->staged;
+    break;
+  case GDEFCORE_OP_REVERT:
+    rc = gdefcore_ent_read_doc(cat, op->id.p, op->target_seq, 0, &doc);
+    read = 1;
+    break;
+  case GDEFCORE_OP_PUBLISH:
+  case GDEFCORE_OP_UNPUBLISH:
+    rc = gdefcore_ent_lookup(cat, op->id.p, &look);
+    if (rc == GDEFCORE_OK && look.has_draft) {
+      rc = gdefcore_ent_read_doc(cat, op->id.p, 0, 1, &doc);
+      read = 1;
+    } else if (rc == GDEFCORE_OK && op->kind == GDEFCORE_OP_PUBLISH &&
+               look.exists && look.revision > 0) {
+      rc = gdefcore_ent_read_doc(cat, op->id.p, 0, 0, &doc);
+      read = 1;
+    } else if (rc == GDEFCORE_ERR_INVALID) {
+      return GDEFCORE_OK;
+    }
+    break;
+  default:
+    return GDEFCORE_OK;
+  }
+  if (rc == GDEFCORE_OK && (read || from != NULL)) {
+    rc = doc_tree(cat, op->type_name.p, op->type_name.n,
+        read ? &doc : from, "en", 2, out_tree);
+    if (rc == GDEFCORE_ERR_INVALID) {
+      rc = GDEFCORE_OK; /* no values: nothing to judge */
+    }
+  }
+  if (read) {
+    doc_free(cat->alloc, &doc);
+  }
+  return rc;
+}
+
 GDEFCORE_Result gdefcore_entity_tree(GDEFCORE_Catalog * catalog,
     const GDEFCORE_Changeset * changeset, int view, const char * id,
     size_t id_len, const char * lang, size_t lang_len,
@@ -5217,6 +5279,14 @@ static GDEFCORE_Result append_confirm_lines(Grow * g,
   return GDEFCORE_OK;
 }
 
+static void confirm_line(void * ctx, const char * line, size_t len) {
+  Grow * g = (Grow *)ctx;
+  if (g->n > 0) {
+    grow_add(g, "\n", 1);
+  }
+  grow_add(g, line, len);
+}
+
 static GDEFCORE_Result confirm_text(const GDEFCORE_Changeset * cs, char ** out,
     size_t * out_len) {
   char ** names = NULL;
@@ -5280,9 +5350,20 @@ static GDEFCORE_Result confirm_text(const GDEFCORE_Changeset * cs, char ** out,
     gcu_allocator_free(alloc, g.p);
     return GDEFCORE_ERR_OOM;
   }
-  if (append_confirm_lines(&g, cs) != GDEFCORE_OK) {
-    gcu_allocator_free(alloc, g.p);
-    return GDEFCORE_ERR_OOM;
+  {
+    /* Each stored view the changeset leaves with access checks off, derived
+     * from the values it will have, however they were staged. */
+    GDEFCORE_Result rc = append_confirm_lines(&g, cs);
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_viewdef_confirm(cs, confirm_line, &g);
+    }
+    if (rc == GDEFCORE_OK && g.oom) {
+      rc = GDEFCORE_ERR_OOM;
+    }
+    if (rc != GDEFCORE_OK) {
+      gcu_allocator_free(alloc, g.p);
+      return rc;
+    }
   }
   if (g.p == NULL) {
     g.p = dup_span(alloc, "", 0);
@@ -6316,6 +6397,7 @@ GDEFCORE_Result gdefcore_changeset_apply(GDEFCORE_Changeset * changeset,
   GDEFSTOR_Write * write = NULL;
   GDEFCORE_Result rc;
   size_t i;
+  GDEFCORE_ViewSizes * sizes = NULL;
   char * expect = NULL;
   size_t expect_len = 0;
   int conflict = 0;
@@ -6454,7 +6536,12 @@ GDEFCORE_Result gdefcore_changeset_apply(GDEFCORE_Changeset * changeset,
       return rc;
     }
   }
-  rc = dropped_room(changeset);
+  /* The queries of the views and grants this writes, lowered before the
+   * write begins and checked inside it. */
+  rc = gdefcore_viewdef_size_prepare(changeset, &sizes);
+  if (rc == GDEFCORE_OK) {
+    rc = dropped_room(changeset);
+  }
   if (rc == GDEFCORE_OK) {
     rc = map_stor(gdefstor_write_begin(changeset->catalog->store,
         (const char *)changeset->catalog->tenant,
@@ -6464,6 +6551,7 @@ GDEFCORE_Result gdefcore_changeset_apply(GDEFCORE_Changeset * changeset,
     if (changeset->catalog->host != NULL) {
       gdefcore_module_clear_pending(changeset->catalog->host);
     }
+    gdefcore_viewdef_size_free(sizes);
     return rc;
   }
   /* The tenant's writes queue behind this one now: what is committed cannot
@@ -6487,6 +6575,7 @@ GDEFCORE_Result gdefcore_changeset_apply(GDEFCORE_Changeset * changeset,
       if (changeset->catalog->host != NULL) {
         gdefcore_module_clear_pending(changeset->catalog->host);
       }
+      gdefcore_viewdef_size_free(sizes);
       return GDEFCORE_OK;
     }
   }
@@ -6520,6 +6609,12 @@ GDEFCORE_Result gdefcore_changeset_apply(GDEFCORE_Changeset * changeset,
     /* A setting written here may change which language copies are wanted. */
     rc = gdefcore_language_copies_apply(changeset, write);
   }
+  if (rc == GDEFCORE_OK && !conflict) {
+    /* A view or a grant too large alone is refused now, not when run. */
+    rc = gdefcore_viewdef_size_check(changeset, sizes, write);
+  }
+  gdefcore_viewdef_size_free(sizes);
+  sizes = NULL;
   if (rc == GDEFCORE_OK && !conflict) {
     /* The config epoch moves in the write that applies the changeset
      * (AD-31). An aborted write may leave a gap; only committed values

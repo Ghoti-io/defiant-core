@@ -226,6 +226,8 @@ typedef struct Ctx {
   const char * field; /* the field's path within the record; "" for an item */
   VField value;
   int governed;
+  const char * spelled; /* the path to the record, "" at the base */
+  const char * value_spelled; /* at a value: the path to it */
 } Ctx;
 
 typedef struct R {
@@ -250,6 +252,11 @@ typedef struct R {
   int deferred;
   /* Nonzero while the walk is for a predicate or a sort (VdSource). */
   int using_;
+  /* Inside the hops of a named path, which is one step: its own spelling is
+   * all a rule can name. */
+  int in_hops;
+  /* Walking a rule's own path: rules are not applied yet. */
+  int spelling_rules;
 } R;
 
 static void * vd_alloc(R * r, size_t n) {
@@ -504,13 +511,93 @@ static int unreadable(R * r, const char * type, const char * path) {
   return no;
 }
 
+/* ---- access checks ------------------------------------------------------ */
+
+/* Whether the path @p spelled starts with that of @p rule. */
+static int under(const char * spelled, const char * rule) {
+  size_t n = strlen(rule);
+  return strncmp(spelled, rule, n) == 0 &&
+         (spelled[n] == '\0' || spelled[n] == '.');
+}
+
+/* Whether the access rules are off at @p spelled. A rule that covers it is a
+ * rule the view uses. */
+static int covered(R * r, const char * spelled) {
+  size_t i;
+  int off = r->out->unchecked;
+  if (r->spelling_rules) {
+    return 0;
+  }
+  for (i = 0; i < r->out->rule_count; i++) {
+    VdRule * rule = &r->out->rules[i];
+    if (under(spelled, rule->path)) {
+      rule->used = 1;
+      off |= rule->unchecked;
+    }
+  }
+  return off;
+}
+
+/* Whether a rule says records reached by @p spelled need not be published. */
+static int may_be_unpublished(R * r, const char * spelled) {
+  size_t i;
+  for (i = 0; i < r->out->rule_count; i++) {
+    const VdRule * rule = &r->out->rules[i];
+    if (rule->unpublished && strcmp(spelled, rule->path) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* VdNode::lift of the field @p path of the record at @p spelled. */
+static size_t lift_of(R * r, const char * spelled, const char * path) {
+  size_t len = strlen(path);
+  size_t i;
+  for (i = 1; r->rc == GDEFCORE_OK && i <= len; i++) {
+    if (i < len && path[i] != '.') {
+      continue;
+    }
+    /* Inside a named path's hops only the path itself can be named. */
+    if (covered(r,
+            r->in_hops ? spelled
+                       : vd_join(r, spelled, path, i))) {
+      return i;
+    }
+  }
+  return SIZE_MAX;
+}
+
+/* The path to the field @p path of the record at @p spelled. */
+static const char * field_spelled(R * r, const char * spelled,
+    const char * path) {
+  return r->in_hops ? spelled : vd_join(r, spelled, path, strlen(path));
+}
+
 /* Whether @p path is absent for a use (VdSource): some type of @p c has it
- * and the reader can read it in none of those that do. */
+ * and the reader can read it in none of those that do. A use that a rule
+ * takes the checks off is not asked. */
 static int hidden_from_use(R * r, const Ctx * c, const char * path) {
   size_t i;
   int has = 0;
-  if (r->using_ == 0) {
+  size_t asked;
+  size_t lift;
+  const char * checked = path;
+  if (r->using_ == 0 || r->source == NULL || r->source->unreadable == NULL) {
     return 0;
+  }
+  /* The longest prefix still under its field rules. */
+  lift = lift_of(r, c->spelled, path);
+  asked = strlen(path);
+  if (lift != SIZE_MAX) {
+    asked = lift;
+    while (asked > 0 && path[asked - 1] != '.') {
+      asked -= 1;
+    }
+    if (asked == 0) {
+      return 0;
+    }
+    checked = vd_dup(r, path, asked - 1);
   }
   for (i = 0; i < c->type_count; i++) {
     const VType * t = type_of(r, c->types[i]);
@@ -518,7 +605,7 @@ static int hidden_from_use(R * r, const Ctx * c, const char * path) {
       continue;
     }
     has = 1;
-    if (!unreadable(r, c->types[i], path)) {
+    if (!unreadable(r, c->types[i], checked)) {
       return 0;
     }
   }
@@ -607,6 +694,8 @@ static size_t node_for(R * r, const VdNode * wanted) {
         !same_text(n->type, want->type) || !same_text(n->near, want->near) ||
         !same_text(n->far, want->far) ||
         !same_text(n->cond_key, r->cond_key) ||
+        n->unchecked != want->unchecked ||
+        n->unpublished != want->unpublished || n->lift != want->lift ||
         n->where_count != want->where_count) {
       continue;
     }
@@ -658,6 +747,9 @@ static void enter_items(R * r, Ctx * c, const char * path, const VField * f,
   want.group = f->type == GDEFSTOR_FIELD_GROUP;
   want.governed = c->governed;
   node_types(&want, c);
+  want.spelled = c->spelled;
+  want.unchecked = covered(r, field_spelled(r, c->spelled, path));
+  want.lift = lift_of(r, c->spelled, path);
   if (!want.group) {
     want.value_type = f->type;
     want.value_scale = f->scale;
@@ -694,6 +786,11 @@ static void follow(R * r, Ctx * c, const char * path) {
   want.parent = c->node;
   want.field = c->field;
   want.governed = c->governed;
+  want.unchecked = covered(r, c->value_spelled);
+  want.unpublished = may_be_unpublished(r, c->value_spelled);
+  want.lift = lift_of(r, c->spelled, c->field);
+  want.spelled = c->value_spelled;
+  c->spelled = c->value_spelled;
   for (i = 0; i < c->value.target_count; i++) {
     want.types[i] = c->value.targets[i];
     c->types[i] = c->value.targets[i];
@@ -721,6 +818,8 @@ static void walk_field(R * r, Ctx * c, const VdStep * step, const char * path,
     return;
   }
   c->governed |= hidden;
+  c->value_spelled = field_spelled(r, c->spelled, at);
+  (void)covered(r, c->value_spelled);
   if (f.many || f.per_language) {
     enter_items(r, c, at, &f, last_list);
   }
@@ -751,6 +850,17 @@ static int points_here(const Ctx * c, const VField * f) {
   return 0;
 }
 
+/* The path a reverse step over @p field of @p type gives from @p c. */
+static const char * reversed(R * r, const Ctx * c, const char * type,
+    const char * field) {
+  char step[2 * GDEFCORE_VIEWDEF_MAX_PATH];
+  if (r->in_hops) {
+    return c->spelled;
+  }
+  (void)snprintf(step, sizeof step, "<%s:%s>", type, field);
+  return vd_join(r, c->spelled, step, strlen(step));
+}
+
 /* A reverse step. Writes its full form into @p full. */
 static void walk_reverse(R * r, Ctx * c, const VdStep * step,
     const char * path, char * full, size_t full_cap) {
@@ -774,7 +884,8 @@ static void walk_reverse(R * r, Ctx * c, const VdStep * step,
     const char * name = vd_dup(r, step->field, step->field_len);
     found = field_at(t, name);
     if (found == NULL || closed_field(type, name) || !points_here(c, found) ||
-        (r->using_ != 0 && unreadable(r, type, name))) {
+        (r->using_ != 0 && !covered(r, reversed(r, c, type, name)) &&
+            unreadable(r, type, name))) {
       refuse(r, "Path `%s`: `%s` has no field `%s` that refers here.", path,
           type, name);
       return;
@@ -784,7 +895,9 @@ static void walk_reverse(R * r, Ctx * c, const VdStep * step,
     for (i = 0; i < t->count; i++) {
       if (!points_here(c, &t->fields[i]) ||
           closed_field(type, t->fields[i].path) ||
-          (r->using_ != 0 && unreadable(r, type, t->fields[i].path))) {
+          (r->using_ != 0 &&
+              !covered(r, reversed(r, c, type, t->fields[i].path)) &&
+              unreadable(r, type, t->fields[i].path))) {
         continue;
       }
       if (found != NULL) {
@@ -819,6 +932,11 @@ static void walk_reverse(R * r, Ctx * c, const VdStep * step,
   want.list = 1;
   want.types[0] = type;
   want.type_count = 1;
+  want.spelled = reversed(r, c, type, found->path);
+  want.unchecked = covered(r, want.spelled);
+  want.unpublished = may_be_unpublished(r, want.spelled);
+  want.lift = want.unchecked ? 0 : SIZE_MAX;
+  c->spelled = want.spelled;
   c->node = node_for(r, &want);
   c->types[0] = type;
   c->type_count = 1;
@@ -1078,6 +1196,10 @@ static void hop_relation(R * r, Ctx * c, const GDEFCORE_Module_Hop * hop,
     want.where = where;
     want.where_count = hop->where_count;
     want.list = 1;
+    want.unchecked = covered(r, c->spelled);
+    want.unpublished = may_be_unpublished(r, c->spelled);
+    want.lift = SIZE_MAX;
+    want.spelled = c->spelled;
     for (i = 0; i < far->target_count; i++) {
       want.types[i] = vd_dup(r, far->targets[i], far->target_lens[i]);
       c->types[i] = want.types[i];
@@ -1193,7 +1315,17 @@ static void walk_named(R * r, Ctx * c, const char * name, const char * path,
     refuse(r, "Path `%s`: `{%s}` starts at `%s`.", path, named, p->type);
     return;
   }
-  walk_hops(r, c, p, path, last_list);
+  {
+    char braced[GDEFCORE_VIEWDEF_MAX_PATH + 3];
+    int inside = r->in_hops;
+    if (!inside) {
+      (void)snprintf(braced, sizeof braced, "{%.256s}", named);
+      c->spelled = vd_join(r, c->spelled, braced, strlen(braced));
+    }
+    r->in_hops = 1;
+    walk_hops(r, c, p, path, last_list);
+    r->in_hops = inside;
+  }
   r->cond_key = outer;
 }
 
@@ -1243,7 +1375,9 @@ static int walk(R * r, Ctx * c, const char * path, size_t len, char * full,
       if (fact == kFactCreator) {
         /* The one account whose principal the creator is. */
         VdNode want;
-        if (r->using_ != 0 && unreadable(r, kAccount, "principal")) {
+        const char * creator = field_spelled(r, c->spelled, "@creator");
+        int off = covered(r, creator);
+        if (r->using_ != 0 && !off && unreadable(r, kAccount, "principal")) {
           refuse(r, "Path `%s`: there is no field `principal`.", text);
           break;
         }
@@ -1260,6 +1394,11 @@ static int walk(R * r, Ctx * c, const char * path, size_t len, char * full,
         want.governed = c->governed;
         want.types[0] = kAccount;
         want.type_count = 1;
+        want.unchecked = off;
+        want.unpublished = may_be_unpublished(r, creator);
+        want.lift = off ? 0 : SIZE_MAX;
+        want.spelled = creator;
+        c->spelled = creator;
         c->node = node_for(r, &want);
         c->types[0] = kAccount;
         c->type_count = 1;
@@ -1310,6 +1449,7 @@ static int walk(R * r, Ctx * c, const char * path, size_t len, char * full,
     return 0;
   }
   leaf->node = c->node;
+  leaf->lift = SIZE_MAX;
   if (fact != kFactNone) {
     leaf->field = "";
     leaf->fact = fact;
@@ -1318,8 +1458,18 @@ static int walk(R * r, Ctx * c, const char * path, size_t len, char * full,
                  : fact == kFactPublished ? GDEFSTOR_FIELD_BOOLEAN
                                           : GDEFSTOR_FIELD_DATETIME;
     leaf->governed = c->governed;
+    {
+      static const char * const facts[] = {"", "@id", "@creator", "@created",
+          "@published", "@value"};
+      const char * at = field_spelled(r, c->spelled, facts[fact]);
+      leaf->unchecked = covered(r, at);
+      leaf->unpublished = may_be_unpublished(r, at);
+    }
   } else if (c->is_value) {
     leaf->field = c->field;
+    leaf->unchecked = covered(r, c->value_spelled);
+    leaf->unpublished = may_be_unpublished(r, c->value_spelled);
+    leaf->lift = lift_of(r, c->spelled, c->field);
     leaf->type = c->value.type;
     leaf->scale = c->value.scale;
     leaf->personal = c->value.personal;
@@ -1344,10 +1494,12 @@ static void at_base(const R * r, Ctx * c) {
   c->field = "";
   c->types[0] = r->out->base;
   c->type_count = 1;
+  c->spelled = "";
+  c->value_spelled = "";
 }
 
 /* The walk start at an item of the list node @p node. */
-static void at_node(const R * r, size_t node, Ctx * c) {
+static void at_node(R * r, size_t node, Ctx * c) {
   const VdNode * n = &r->out->nodes[node];
   size_t i;
   memset(c, 0, sizeof *c);
@@ -1359,6 +1511,8 @@ static void at_node(const R * r, size_t node, Ctx * c) {
   }
   c->type_count = n->type_count;
   c->governed = n->governed;
+  c->spelled = n->spelled != NULL ? n->spelled : "";
+  c->value_spelled = c->spelled;
   if (n->kind != kNodeItems) {
     return;
   }
@@ -1367,6 +1521,7 @@ static void at_node(const R * r, size_t node, Ctx * c) {
     return;
   }
   c->is_value = 1;
+  c->value_spelled = field_spelled(r, c->spelled, n->field);
   c->value.type = n->value_type;
   c->value.scale = n->value_scale;
   c->value.personal = n->value_personal;
@@ -1982,7 +2137,14 @@ static uint32_t resolve_lists(R * r, const GDEFCORE_ViewDef * def) {
     /* The list's item. A named path may go on past the list's node to a
      * record, which is then what its keys and trim are relative to. */
     if (c.is_value || c.node == node) {
+      const char * spelled = c.spelled;
+      const char * value_spelled = c.value_spelled;
+      int is_value = c.is_value;
       at_node(r, node, &c);
+      c.spelled = spelled;
+      if (is_value) {
+        c.value_spelled = value_spelled;
+      }
     }
     r->using_ += 1;
     for (k = 0; r->rc == GDEFCORE_OK && k < l->sort_count; k++) {
@@ -2255,6 +2417,70 @@ static void resolve_permission(R * r, const GDEFCORE_ViewDef * def) {
   }
 }
 
+/* Each rule's path in full, and whether it is a record path: walked as a use
+ * would be, and the nodes the walk made taken away again. */
+static void resolve_rules(R * r, const GDEFCORE_ViewDef * def) {
+  GDEFCORE_ViewDef_Resolved * o = r->out;
+  VdRule * rules;
+  size_t i;
+  size_t k;
+  if (def->rule_count == 0) {
+    return;
+  }
+  rules = (VdRule *)vd_alloc(r, def->rule_count * sizeof *rules);
+  for (i = 0; r->rc == GDEFCORE_OK && i < def->rule_count; i++) {
+    const GDEFCORE_ViewDef_PathRule * in = &def->rules[i];
+    VdRule * out = &rules[i];
+    char full[GDEFCORE_VIEWDEF_MAX_PATH + 1];
+    VdLeaf leaf;
+    size_t last = SIZE_MAX;
+    Ctx c;
+    int value;
+    if (in->size != sizeof *in) {
+      refuse(r, "Path rule %zu: that is not one.", i + 1);
+      return;
+    }
+    at_base(r, &c);
+    r->spelling_rules = 1;
+    value = walk(r, &c, in->path, in->path_len, full, &leaf, &last);
+    r->spelling_rules = 0;
+    o->node_count = 1;
+    if (r->rc != GDEFCORE_OK) {
+      if (r->rc == GDEFCORE_ERR_INVALID && r->why != NULL && r->why_cap > 0) {
+        prefix_why(r, "A path rule");
+      }
+      return;
+    }
+    out->path = vd_dup(r, full, strlen(full));
+    out->unchecked = in->unchecked != 0;
+    out->unpublished = in->unpublished != 0;
+    /* What ends at no value is a record, or a group of one. */
+    out->record = value
+                      ? leaf.fact == kFactCreator ||
+                            (leaf.fact == kFactNone &&
+                                leaf.type == GDEFSTOR_FIELD_REFERENCE &&
+                                leaf.target_count > 0 && !leaf.personal)
+                      : c.prefix[0] == '\0';
+    if (!out->unchecked && !out->unpublished) {
+      refuse(r, "Path rule `%s` says nothing.", out->path);
+    } else if (out->unpublished && !out->record) {
+      refuse(r,
+          "Path rule `%s`: only records are unpublished, and the path ends at "
+          "a value.",
+          out->path);
+    }
+    for (k = 0; r->rc == GDEFCORE_OK && k < i; k++) {
+      if (strcmp(rules[k].path, out->path) == 0) {
+        refuse(r, "Path rule `%s` is given twice.", out->path);
+      }
+    }
+  }
+  if (r->rc == GDEFCORE_OK) {
+    o->rules = rules;
+    o->rule_count = def->rule_count;
+  }
+}
+
 static void resolve_base(R * r, const GDEFCORE_ViewDef * def) {
   const VType * t;
   VdNode root;
@@ -2282,6 +2508,9 @@ static void resolve_base(R * r, const GDEFCORE_ViewDef * def) {
   root.parent = SIZE_MAX;
   root.types[0] = o->base;
   root.type_count = 1;
+  root.unchecked = o->unchecked;
+  root.lift = SIZE_MAX;
+  root.spelled = "";
   (void)node_for(r, &root);
 }
 
@@ -2300,7 +2529,9 @@ static void resolve(R * r, const GDEFCORE_ViewDef * def) {
       !ARRAY_OK(r, def->sorts, def->sort_count, GDEFCORE_VIEWDEF_MAX_SORTS,
           "sorts") ||
       !ARRAY_OK(r, def->args, def->arg_count, GDEFCORE_VIEWDEF_MAX_ARGS,
-          "arguments")) {
+          "arguments") ||
+      !ARRAY_OK(r, def->rules, def->rule_count, GDEFCORE_VIEWDEF_MAX_RULES,
+          "path rules")) {
     return;
   }
   if (!name_ok(def->name, def->name_len)) {
@@ -2321,7 +2552,11 @@ static void resolve(R * r, const GDEFCORE_ViewDef * def) {
   }
   r->out->name = vd_dup(r, def->name, def->name_len);
   r->out->page_size = def->page_size;
+  r->out->unchecked = def->unchecked != 0;
   resolve_base(r, def);
+  if (r->rc == GDEFCORE_OK) {
+    resolve_rules(r, def);
+  }
   if (r->rc == GDEFCORE_OK) {
     resolve_args(r, def);
   }
@@ -2336,6 +2571,15 @@ static void resolve(R * r, const GDEFCORE_ViewDef * def) {
   }
   if (r->rc == GDEFCORE_OK) {
     resolve_sorts(r, def);
+  }
+  if (r->rc == GDEFCORE_OK) {
+    size_t i;
+    for (i = 0; i < r->out->rule_count; i++) {
+      if (!r->out->rules[i].used) {
+        refuse(r, "Path rule `%s` names a path the view does not use.",
+            r->out->rules[i].path);
+      }
+    }
   }
   if (r->rc == GDEFCORE_OK) {
     check_args(r, used);

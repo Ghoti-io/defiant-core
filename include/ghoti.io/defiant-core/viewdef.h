@@ -75,6 +75,14 @@
  * A personal field may be shown, and compared with `=`, `!=` and `in` against
  * constants and arguments only. A field an access callback governs is shown
  * but never filtered, trimmed or sorted by.
+ *
+ * **Access checks** are on unless the definition says otherwise: a run lists
+ * only what its reader may see. GDEFCORE_ViewDef::unchecked turns the row and
+ * field rules off for the whole view, and a path rule
+ * (::GDEFCORE_ViewDef_PathRule) for one path of it. A rule covers every path
+ * that starts with its spelling: a path written another way, a named path for
+ * one, is not covered. Writing a view with checks off takes the permission
+ * ::GDEFCORE_VIEW_UNCHECKED beside ::GDEFCORE_VIEW_EDIT.
  */
 
 #ifndef GHOTI_IO_GDEFCORE_VIEWDEF_H
@@ -95,6 +103,13 @@ extern "C" {
 /** The configuration type a definition is stored as. */
 #define GDEFCORE_VIEWDEF_TYPE "core.viewdef"
 
+/** The permission to write a view with access checks off. */
+#define GDEFCORE_VIEW_UNCHECKED "core.view.unchecked"
+/** Its label. */
+#define GDEFCORE_VIEW_UNCHECKED_LABEL "Turn off access checks in views"
+
+/** Most path rules. */
+#define GDEFCORE_VIEWDEF_MAX_RULES 32
 /** Most shown paths. */
 #define GDEFCORE_VIEWDEF_MAX_FIELDS 64
 /** Most filters. */
@@ -196,6 +211,26 @@ typedef struct GDEFCORE_ViewDef_Arg {
   size_t value_len;   ///< Length of @ref value.
 } GDEFCORE_ViewDef_Arg;
 
+/**
+ * @brief How one path of a view is checked.
+ *
+ * The path is one the view uses. A **record path** ends at records: a
+ * reference, a list of records, a reverse step, a relation, a named path or
+ * `@creator`. Any other is a **value path**.
+ */
+typedef struct GDEFCORE_ViewDef_PathRule {
+  size_t size;       ///< `sizeof(GDEFCORE_ViewDef_PathRule)`.
+  const char * path; ///< The path from the base.
+  size_t path_len;   ///< Length of @ref path.
+  /** Non-zero: access checks are off. On a record path, for that step and
+   * everything below it; on a value path, for that field's rule only and not
+   * for the rules that choose its record. */
+  int unchecked;
+  /** Non-zero: records reached by this path need not be published. On a
+   * record path only. */
+  int unpublished;
+} GDEFCORE_ViewDef_PathRule;
+
 /** A view definition. Nothing is copied: the pointers are the caller's. */
 typedef struct GDEFCORE_ViewDef {
   size_t size;       ///< `sizeof(GDEFCORE_ViewDef)`.
@@ -217,6 +252,10 @@ typedef struct GDEFCORE_ViewDef {
   const char * permission;
   size_t permission_len; ///< Length of @ref permission.
   uint64_t page_size;    ///< Rows in a page, at least 1.
+  /** Non-zero: the reader's row and field rules are off for the whole view. */
+  int unchecked;
+  const GDEFCORE_ViewDef_PathRule * rules; ///< Path rules.
+  size_t rule_count; ///< At most ::GDEFCORE_VIEWDEF_MAX_RULES.
 } GDEFCORE_ViewDef;
 
 /** A definition that has been checked. Opaque. */

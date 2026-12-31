@@ -76,6 +76,12 @@ typedef struct VdRequest {
    * with its access rules as constants, to measure what the view alone
    * needs. */
   int measure;
+  /* With @ref measure: every filter and trim applied, an argument with no
+   * value given one of its kind, as the check of a view alone does. */
+  int full;
+  /* gdefcore_viewdef_lower() only: types and relations are read as this
+   * changeset would leave them. May be NULL. */
+  const GDEFCORE_Changeset * projection;
 } VdRequest;
 
 /* A governed field a row or a cell hangs on: its two test columns, read at

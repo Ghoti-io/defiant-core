@@ -76,7 +76,8 @@ GDEFCORE_Result gdefcore_viewdef_declare(GDEFCORE_Catalog * catalog) {
   GDEFCORE_Field filter[4];
   GDEFCORE_Field arg[3];
   GDEFCORE_Field column[1];
-  GDEFCORE_Field fields[9];
+  GDEFCORE_Field rule[3];
+  GDEFCORE_Field fields[11];
   int kind = 0;
   if (catalog == NULL) {
     return GDEFCORE_ERR_INVALID;
@@ -117,8 +118,13 @@ GDEFCORE_Result gdefcore_viewdef_declare(GDEFCORE_Catalog * catalog) {
   group_field(&fields[6], "sorts", sort, 3);
   group_field(&fields[7], "filters", filter, 4);
   group_field(&fields[8], "args", arg, 3);
+  text_field(&fields[9], "unchecked", 0);
+  text_field(&rule[0], "path", 1);
+  text_field(&rule[1], "unchecked", 0);
+  text_field(&rule[2], "unpublished", 0);
+  group_field(&fields[10], "rules", rule, 3);
   return gdefcore_type_define(catalog, kType, sizeof kType - 1,
-      GDEFCORE_TYPE_CONFIG, fields, 9);
+      GDEFCORE_TYPE_CONFIG, fields, 11);
 }
 
 /* ---- a definition read back --------------------------------------------- */
@@ -215,7 +221,7 @@ static uint64_t number(Owned * o, const char * text, size_t len) {
   return v;
 }
 
-/* A flag: absent, or `1`. */
+/* A flag: absent, `1`, or `0` where a restore has taken it off. */
 static int flag(Owned * o, const GDEFCORE_Tree * tree, size_t item,
     const char * field) {
   size_t len = 0;
@@ -223,10 +229,10 @@ static int flag(Owned * o, const GDEFCORE_Tree * tree, size_t item,
   if (text == NULL) {
     return 0;
   }
-  if (len != 1 || text[0] != '1') {
+  if (len != 1 || (text[0] != '1' && text[0] != '0')) {
     o->rc = o->rc == GDEFCORE_OK ? GDEFCORE_ERR_INVALID : o->rc;
   }
-  return 1;
+  return text[0] == '1';
 }
 
 /* The items under @p field of @p item, and room for one struct of @p size
@@ -368,6 +374,23 @@ static void read_def(Owned * o, const GDEFCORE_Tree * tree) {
     a->source = source <= 1000 ? (int)source : -1;
     a->value = take(o, tree, at, "value", &a->value_len);
   }
+  d->unchecked = flag(o, tree, 0, "unchecked");
+  {
+    size_t n = 0;
+    GDEFCORE_ViewDef_PathRule * rules = (GDEFCORE_ViewDef_PathRule *)items(o,
+        tree, 0, "rules", sizeof *rules, &n);
+    d->rules = rules;
+    for (i = 0; o->rc == GDEFCORE_OK && i < n; i++) {
+      size_t at = child(o, tree, 0, "rules", i);
+      GDEFCORE_ViewDef_PathRule * rule = &rules[d->rule_count];
+      rule->size = sizeof *rule;
+      rule->path = need(o, tree, at, "path", &rule->path_len);
+      rule->unchecked = flag(o, tree, at, "unchecked");
+      rule->unpublished = flag(o, tree, at, "unpublished");
+      /* One a restore emptied says nothing now. */
+      d->rule_count += rule->unchecked || rule->unpublished;
+    }
+  }
 }
 
 /* The definition stored in entity @p id as @p view reads it through
@@ -376,7 +399,6 @@ static GDEFCORE_Result load(GDEFCORE_Catalog * catalog,
     const GDEFCORE_Changeset * changeset, int view, const char * id,
     size_t id_len, GDEFCORE_ViewDef ** out) {
   GDEFCORE_Tree * tree = NULL;
-  Owned * o;
   GDEFCORE_Result rc;
   *out = NULL;
   rc = gdefcore_entity_tree(catalog, changeset, view, id, id_len, kLang, 2,
@@ -384,14 +406,22 @@ static GDEFCORE_Result load(GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
+  rc = gdefcore_viewdef_of_tree(catalog, tree, out);
+  gdefcore_tree_free(tree);
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_viewdef_of_tree(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_Tree * tree, GDEFCORE_ViewDef ** out) {
+  Owned * o;
+  GDEFCORE_Result rc;
+  *out = NULL;
   o = (Owned *)gcu_allocator_calloc(catalog->alloc, 1, sizeof *o);
   if (o == NULL) {
-    gdefcore_tree_free(tree);
     return GDEFCORE_ERR_OOM;
   }
   o->alloc = catalog->alloc;
   read_def(o, tree);
-  gdefcore_tree_free(tree);
   rc = o->rc;
   if (rc != GDEFCORE_OK) {
     gdefcore_viewdef_def_free(&o->def);
@@ -667,6 +697,13 @@ static void put_def(Put * p, const GDEFCORE_ViewDef * def,
     put_number(p, at, "source", (uint64_t)a->source);
     put(p, at, "value", a->value, a->value_len);
   }
+  put_text(p, 0, "unchecked", r->unchecked ? "1" : "");
+  for (i = 0; i < r->rule_count; i++) {
+    size_t at = add(p, 0, "rules");
+    put_text(p, at, "path", r->rules[i].path);
+    put_text(p, at, "unchecked", r->rules[i].unchecked ? "1" : "");
+    put_text(p, at, "unpublished", r->rules[i].unpublished ? "1" : "");
+  }
 }
 
 static GDEFCORE_Result refuse(GDEFCORE_Changeset * changeset,
@@ -781,6 +818,18 @@ GDEFCORE_Result gdefcore_viewdef_stage(GDEFCORE_Changeset * changeset,
     if (rc == GDEFCORE_ERR_INVALID ||
         (rc == GDEFCORE_OK && cleared_in(changeset, id))) {
       rc = gdefcore_entity_create(catalog, kType, sizeof kType - 1, id, NULL);
+    }
+  }
+  /* Checks off takes a permission of its own, judged on this view. */
+  if (rc == GDEFCORE_OK && changeset->request != NULL &&
+      gdefcore_viewdef_checks_off(def)) {
+    int allowed = 0;
+    rc = gdefcore_viewdef_may_uncheck(catalog, changeset->request, id,
+        &allowed);
+    if (rc == GDEFCORE_OK && !allowed) {
+      rc = refuse(changeset, "View ", def->name, def->name_len,
+          "access checks off take the permission " GDEFCORE_VIEW_UNCHECKED
+          ".");
     }
   }
   if (rc == GDEFCORE_OK) {
@@ -910,6 +959,11 @@ GDEFCORE_Result gdefcore_viewdef_vet(GDEFCORE_Changeset * changeset) {
     if (written == NULL) {
       return GDEFCORE_ERR_OOM;
     }
+  }
+  /* A restore writes a view it took checks off out of as it is, broken or
+   * not: it was so before. */
+  if (changeset->views_held) {
+    touched = 0;
   }
   for (i = 0; rc == GDEFCORE_OK && i < touched; i++) {
     const char * id = NULL;

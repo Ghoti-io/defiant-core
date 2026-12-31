@@ -125,6 +125,13 @@ typedef struct VdNode {
   int per_language;
   int shown;         /* a shown path goes through it */
   int group;         /* ITEMS of a group */
+  /* Access checks (the definition's `unchecked` and its path rules). */
+  int unchecked;     /* the records of this node have no row rules */
+  int unpublished;   /* and need not be published */
+  /* The shortest prefix of @ref field, in bytes, whose field rule is off:
+   * that one and every longer one. SIZE_MAX: none. */
+  size_t lift;
+  const char * spelled; /* the path to the record @ref types are of */
   /* The record types the node's context is: of the record itself, or for
    * ITEMS of the record that holds the items. */
   const char * types[GDEFCORE_VD_TARGETS];
@@ -147,6 +154,11 @@ typedef struct VdLeaf {
   int personal;
   int governed;       /* it, or a step to it, is governed by a callback */
   int translatable;
+  /* Its whole path is covered by a rule, and a record it names is read with
+   * no row rules; or need not be published. */
+  int unchecked;
+  int unpublished;
+  size_t lift; /* as VdNode::lift, of @ref field */
   /* A reference: the types it may name. */
   const char * targets[GDEFCORE_VD_TARGETS];
   size_t target_count;
@@ -223,6 +235,14 @@ typedef struct VdArg {
   int scale;
 } VdArg;
 
+typedef struct VdRule {
+  const char * path; /* in full */
+  int unchecked;
+  int unpublished;
+  int record; /* a record path */
+  int used;
+} VdRule;
+
 typedef struct VdBlock {
   struct VdBlock * next;
 } VdBlock;
@@ -250,6 +270,9 @@ struct GDEFCORE_ViewDef_Resolved {
   size_t filter_count;
   VdArg * args;
   size_t arg_count;
+  int unchecked; /* row and field rules are off for the whole view */
+  VdRule * rules;
+  size_t rule_count;
 };
 
 /* What the schema is read from: the committed types and enabled modules, and
@@ -282,6 +305,60 @@ GDEFCORE_Result gdefcore_viewdef_resolve_from(GDEFCORE_Catalog * catalog,
 /* What an apply refuses of the views a changeset writes or would break
  * (viewdef.c). */
 GDEFCORE_Result gdefcore_viewdef_vet(GDEFCORE_Changeset * changeset);
+
+/* ---- access checks off (viewdef_apply.c) -------------------------------- */
+
+/* Whether @p def turns access checks off anywhere. */
+int gdefcore_viewdef_checks_off(const GDEFCORE_ViewDef * def);
+
+/* Whether @p request may write the view @p id with checks off: the permission
+ * ::GDEFCORE_VIEW_UNCHECKED, decided on that view, or on a new one. */
+GDEFCORE_Result gdefcore_viewdef_may_uncheck(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * id, int * out_allowed);
+
+/* Whether @p request may write, as it will be, each stored view @p changeset
+ * leaves with access checks off: ::GDEFCORE_ERR_INVALID with the changeset's
+ * refusal set. */
+GDEFCORE_Result gdefcore_viewdef_authorize(GDEFCORE_Changeset * changeset,
+    GDEFCORE_Request * request);
+
+/* The same for a scheduled publish of the view @p canon by @p who (empty:
+ * nobody, who is asked nothing). */
+GDEFCORE_Result gdefcore_viewdef_may_schedule(GDEFCORE_Catalog * catalog,
+    const char * canon, const char * who);
+
+/* A line of an apply's confirmation for each stored view it leaves with access
+ * checks off, naming what is unchecked and which of it is personal or
+ * governed. */
+GDEFCORE_Result gdefcore_viewdef_confirm(const GDEFCORE_Changeset * changeset,
+    void (*line)(void * ctx, const char * text, size_t len), void * ctx);
+
+/* A restore's step: take access checks off out of every stored view, and its
+ * draft, telling @p held each view it took them from. */
+GDEFCORE_Result gdefcore_viewdef_hold_unchecked(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Result (*held)(void * ctx, const char * name, size_t name_len),
+    void * ctx);
+
+/* ---- too large alone (viewdef_apply.c) ---------------------------------- */
+
+typedef struct GDEFCORE_ViewSizes GDEFCORE_ViewSizes;
+
+/* The queries an apply must find the store able to run: of each view it
+ * writes, of each stored view that fits now when it defines types, and of
+ * each condition grant it writes or enables. Before the write begins. */
+GDEFCORE_Result gdefcore_viewdef_size_prepare(GDEFCORE_Changeset * changeset,
+    GDEFCORE_ViewSizes ** out);
+
+/* Check them in the apply's write: ::GDEFCORE_ERR_INVALID with the refusal
+ * naming the view or permission that is too large. */
+GDEFCORE_Result gdefcore_viewdef_size_check(GDEFCORE_Changeset * changeset,
+    const GDEFCORE_ViewSizes * sizes, GDEFSTOR_Write * write);
+
+void gdefcore_viewdef_size_free(GDEFCORE_ViewSizes * sizes);
+
+/* The definition a tree of the stored type holds (viewdef.c). */
+GDEFCORE_Result gdefcore_viewdef_of_tree(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_Tree * tree, GDEFCORE_ViewDef ** out);
 
 /* ---- values for the arguments ------------------------------------------- */
 

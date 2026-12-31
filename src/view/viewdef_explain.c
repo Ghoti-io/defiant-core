@@ -155,6 +155,12 @@ static void leaf(Text * t, const VdLeaf * l) {
   str(t, l->personal ? " personal" : "");
   str(t, l->governed ? " governed" : "");
   str(t, l->translatable ? " translatable" : "");
+  str(t, l->unchecked ? " unchecked" : "");
+  str(t, l->unpublished ? " unpublished" : "");
+  if (l->lift != SIZE_MAX) {
+    str(t, " lifted ");
+    num(t, l->lift);
+  }
 }
 
 static void condition_lines(Text * t, const VdCond * c) {
@@ -227,6 +233,12 @@ static void node_line(Text * t, const GDEFCORE_ViewDef_Resolved * r,
   str(t, n->per_language ? " per-language" : "");
   str(t, n->group ? " group" : "");
   str(t, n->shown ? " shown" : "");
+  str(t, n->unchecked ? " unchecked" : "");
+  str(t, n->unpublished ? " unpublished" : "");
+  if (n->lift != SIZE_MAX && n->kind != kNodeRoot) {
+    str(t, " lifted ");
+    num(t, n->lift);
+  }
   if (n->cond_key != NULL && n->cond == NULL) {
     str(t, " under");
     quoted(t, n->cond_key);
@@ -252,6 +264,16 @@ static void write_view(Text * t, const GDEFCORE_ViewDef_Resolved * r) {
   str(t, "\npermission");
   quoted(t, r->permission);
   str(t, "\n");
+  if (r->unchecked) {
+    str(t, "unchecked\n");
+  }
+  for (i = 0; i < r->rule_count; i++) {
+    str(t, "rule");
+    quoted(t, r->rules[i].path);
+    str(t, r->rules[i].unchecked ? " unchecked" : "");
+    str(t, r->rules[i].unpublished ? " unpublished" : "");
+    str(t, "\n");
+  }
   for (i = 0; i < r->arg_count; i++) {
     const VdArg * a = &r->args[i];
     str(t, "arg $");

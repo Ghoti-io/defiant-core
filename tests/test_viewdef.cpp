@@ -26,6 +26,7 @@
  * `core.viewdef`.
  */
 
+#include <algorithm>
 #include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/defiant-core.h>
 #include <ghoti.io/defiant-core/viewdef.h>
@@ -35,6 +36,10 @@
 #include "grants_fixture.h"
 #include "size_structs.h"
 #include "viewdef_fixture.h"
+
+#include "declare_languages.h"
+
+#include "../src/view/viewdef_query.h"
 
 #include "../src/view/viewdef_internal.h"
 
@@ -1420,6 +1425,360 @@ TEST_F(StoredViews, OnlyARequestThatMayEditViewsWritesOne) {
       gdefcore_tree_save(cs, id.data(), id.size(), "en", 2, tree));
   gdefcore_tree_free(tree);
   EXPECT_EQ("That edit is not allowed.", Apply(cs));
+}
+
+/* ---- access checks off --------------------------------------------------- */
+
+const char kNotUnchecked[] =
+    "View `open`: access checks off take the permission "
+    "core.view.unchecked.";
+
+class UncheckedViews : public StoredViews {
+ protected:
+  std::string editor_, opener_;
+
+  void SetUp() override {
+    StoredViews::SetUp();
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_view_declare_edit(catalog_));
+    Role("editor");
+    Grant("editor", "Edit views");
+    Role("opener");
+    Grant("opener", "Edit views");
+    Grant("opener", "Turn off access checks in views");
+    editor_ = Principal("editor");
+    opener_ = Principal("opener");
+  }
+
+  V Open(bool unchecked = true) {
+    V v = Named_("open");
+    v.unchecked = unchecked;
+    return v;
+  }
+
+  static std::string Line(const std::string & name,
+      const std::string & what = "the whole view") {
+    return std::string(kViewDef) + "\nView `" + name +
+           "`: access checks are off for " + what + ".";
+  }
+
+  /* Stage @p v as @p who and apply it with @p confirm. */
+  std::string Put(const V & v, const std::string & who,
+      const std::string & confirm) {
+    Built built(v);
+    GDEFCORE_Changeset * cs = Changeset();
+    gdefcore_changeset_set_request(cs, Req(who));
+    if (gdefcore_viewdef_stage(cs, &built.def) != GDEFCORE_OK) {
+      std::string why = Refusal(cs);
+      gdefcore_changeset_destroy(cs);
+      return why;
+    }
+    return Apply(cs, confirm);
+  }
+
+  std::string Publish(const std::string & who, const std::string & confirm) {
+    const std::string id = IdOf("open");
+    GDEFCORE_Changeset * cs = Changeset();
+    gdefcore_changeset_set_request(cs, Req(who));
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_publish(cs, id.data(), id.size()));
+    return Apply(cs, confirm);
+  }
+
+  /* Staged on the stored view `open`, its values with checks off. */
+  void Stored(GDEFCORE_Changeset * cs, int draft) {
+    const std::string id = IdOf("open");
+    GDEFCORE_Tree * tree = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_tree(catalog_, NULL, GDEFCORE_VIEW_CURRENT, id.data(),
+            id.size(), "en", 2, &tree));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_tree_set(tree, 0, "unchecked", 9, "1", 1));
+    ASSERT_EQ(GDEFCORE_OK,
+        (draft ? gdefcore_tree_save_draft : gdefcore_tree_save)(cs, id.data(),
+            id.size(), "en", 2, tree));
+    gdefcore_tree_free(tree);
+  }
+};
+
+TEST_F(UncheckedViews, WritingOneTakesItsOwnPermission) {
+  EXPECT_EQ(kNotUnchecked, Put(Open(), editor_, Line("open")));
+  EXPECT_TRUE(Names().empty());
+  EXPECT_EQ("", Put(Open(false), editor_, kViewDef));
+  EXPECT_EQ(kNotUnchecked, Put(Open(), editor_, Line("open")));
+  EXPECT_EQ("", Put(Open(), opener_, Line("open")));
+  /* One already unchecked is not saved again without it either. */
+  V again = Open();
+  again.page = 3;
+  EXPECT_EQ(kNotUnchecked, Put(again, editor_, Line("open")));
+  /* Turning checks on again asks only to edit views. */
+  EXPECT_EQ("", Put(Open(false), editor_, kViewDef));
+}
+
+TEST_F(UncheckedViews, TheConfirmationNamesWhatIsUnchecked) {
+  V v = Open();
+  EXPECT_EQ("refused", Put(v, opener_, kViewDef));
+  EXPECT_TRUE(Names().empty());
+  v.unchecked = false;
+  v.Unchecked("author");
+  EXPECT_EQ("", Put(v, opener_, Line("open", "`author`")));
+  /* A personal field is said to be one. */
+  V secret = Open();
+  secret.name = "secrets";
+  secret.fields = {"secret"};
+  secret.lists.clear();
+  secret.sorts.clear();
+  secret.args.clear();
+  secret.filters.clear();
+  EXPECT_EQ("", Put(secret, opener_,
+                    Line("secrets") + " Personal values it reads: `secret`."));
+}
+
+TEST_F(UncheckedViews, APlainSaveIsAskedAndConfirmedToo) {
+  ASSERT_EQ("", Put(Open(false), opener_, kViewDef));
+  for (const std::string & who : {editor_, opener_}) {
+    GDEFCORE_Changeset * cs = Changeset();
+    gdefcore_changeset_set_request(cs, Req(who));
+    Stored(cs, 0);
+    EXPECT_EQ(who == editor_ ? kNotUnchecked : "",
+        Apply(cs, Line("open")));
+  }
+}
+
+TEST_F(UncheckedViews, PublishRevertAndScheduleAreAskedAsASaveIs) {
+  ASSERT_EQ("", Put(Open(false), opener_, kViewDef));
+  const std::string id = IdOf("open");
+  /* A draft with checks off. */
+  GDEFCORE_Changeset * cs = Changeset();
+  gdefcore_changeset_set_request(cs, Req(opener_));
+  Stored(cs, 1);
+  ASSERT_EQ("", Apply(cs, Line("open")));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_entity_schedule_publish(catalog_, editor_.data(),
+          editor_.size(), id.data(), id.size(), 1000));
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_entity_schedule_publish(catalog_, opener_.data(),
+          opener_.size(), id.data(), id.size(), 1000));
+  EXPECT_EQ(kNotUnchecked, Publish(editor_, Line("open")));
+  EXPECT_EQ("refused", Publish(opener_, kViewDef));
+  EXPECT_EQ("", Publish(opener_, Line("open")));
+  /* Back to checks, then a revert to the revision without them. */
+  ASSERT_EQ("", Put(Open(false), opener_, kViewDef));
+  uint64_t seq = 0;
+  for (uint64_t s = 1; s < 8 && seq == 0; s++) {
+    GDEFCORE_Changeset * back = NULL;
+    if (gdefcore_changeset_revert_to(catalog_, id.data(), id.size(), s,
+            NULL, 0, &back) != GDEFCORE_OK) {
+      continue;
+    }
+    gdefcore_changeset_set_request(back, Req(editor_));
+    if (Apply(back, Line("open")) == kNotUnchecked) {
+      seq = s;
+    }
+  }
+  ASSERT_NE(0u, seq);
+  GDEFCORE_Changeset * back = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_revert_to(catalog_, id.data(), id.size(), seq, NULL,
+          0, &back));
+  gdefcore_changeset_set_request(back, Req(opener_));
+  EXPECT_EQ("", Apply(back, Line("open")));
+}
+
+/* ---- too large alone ------------------------------------------------------ */
+
+/* Views at the edge of the predicate nodes one query holds: in the filters,
+ * comparisons of a field across a reference, and in the trims of lists ones of
+ * each list's own value. */
+class LargeViews : public StoredViews {
+ protected:
+  static constexpr int kEachHeavy = 36; /* pairs in one condition */
+  static constexpr int kEachLight = 36;
+  static constexpr int kHeavy = GDEFCORE_VIEWDEF_MAX_FILTERS * kEachHeavy;
+  static constexpr int kLight = GDEFCORE_VIEWDEF_MAX_LISTS * kEachLight;
+
+  std::string extra_; /* one more shown path */
+  std::vector<std::string> names_;
+  std::vector<GDEFCORE_Field> fields_;
+
+  void SetUp() override {
+    StoredViews::SetUp();
+    static const char * const targets[] = {"site.tag"};
+    static const size_t lens[] = {8};
+    for (int i = 0; i < GDEFCORE_VIEWDEF_MAX_LISTS; i++) {
+      names_.push_back("m" + std::to_string(i));
+    }
+    for (const std::string & n : names_) {
+      fields_.push_back(Typed(n.c_str(), GDEFSTOR_FIELD_TEXT, 1));
+    }
+    fields_.push_back(Ref("to", targets, lens, 1));
+    Define("site.big", fields_);
+  }
+
+  /* Pairs of comparisons, each with its own constant: equal ones are
+   * lowered once. */
+  static std::string Any(const std::string & path, int clauses) {
+    std::string text = "(or";
+    for (int k = 0; k < clauses; k++) {
+      const std::string left = "(!= (path \"" + path + "\") \"";
+      text += " (and " + left + std::to_string(2 * k) + "\") " + left +
+          std::to_string(2 * k + 1) + "\"))";
+    }
+    return text + ")";
+  }
+
+  /* @p heavy comparisons over 16 filters and @p light over the trims of 32
+   * lists. */
+  V Wide(int heavy, int light) {
+    V v;
+    v.name = "wide";
+    v.base = "site.big";
+    v.filters.clear();
+    for (int i = 0; i < GDEFCORE_VIEWDEF_MAX_LISTS; i++) {
+      const std::string m = "m" + std::to_string(i);
+      v.fields.push_back(m);
+      const int mine = std::min(light, kEachLight);
+      light -= mine;
+      if (mine > 0) {
+        v.lists.push_back({m, 0, {}, Any("@value", mine), 0});
+      }
+    }
+    for (int i = 0; i < GDEFCORE_VIEWDEF_MAX_FILTERS && heavy > 0; i++) {
+      const int mine = std::min(heavy, kEachHeavy);
+      heavy -= mine;
+      v.Filter(Any("to.label", mine));
+    }
+    if (!extra_.empty()) {
+      v.fields.push_back(extra_);
+    }
+    return v;
+  }
+
+  /* The most of @p at most that @p fits takes, at least 0. */
+  template <typename F>
+  static int Largest(int at_most, const F & fits) {
+    int low = 0, high = at_most;
+    while (low < high) {
+      const int mid = (low + high + 1) / 2;
+      if (fits(mid)) {
+        low = mid;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return low;
+  }
+
+  /* The view at the edge: as many filter comparisons as are saved, then as
+   * many trim comparisons. */
+  V Edge() {
+    const int heavy = Largest(kHeavy,
+        [&](int n) { return Store(Wide(n, 0)).empty(); });
+    const int light = Largest(kLight,
+        [&](int n) { return Store(Wide(heavy, n)).empty(); });
+    EXPECT_GT(heavy, 0);
+    EXPECT_LT(light, kLight);
+    return Wide(heavy, light);
+  }
+};
+
+TEST_F(LargeViews, AViewOverOneQueryAloneIsNotSaved) {
+  EXPECT_EQ("", Store(Wide(1, 32)));
+  EXPECT_EQ("View `wide`: it needs more than one query holds.",
+      Store(Wide(kHeavy, kLight)));
+  EXPECT_EQ(Explain(Wide(1, 32)), ExplainStored("wide"));
+}
+
+TEST_F(LargeViews, WhatIsSavedRunsWithEightActions) {
+  const V v = Edge();
+  /* At the edge of what is saved, a run that asks eight actions of every
+   * record still fits. */
+  ASSERT_EQ("", Store(v));
+  GDEFCORE_ViewDef_Resolved * resolved = Resolve(v);
+  static const char * const actions[] = {"a", "b", "c", "d", "e", "f", "g",
+      "h"};
+  static const GDEFSTOR_QueryLanguage en = {"en", 2};
+  VdRequest q;
+  memset(&q, 0, sizeof q);
+  q.actions = actions;
+  q.action_count = VD_MAX_ACTIONS;
+  q.measure = 1;
+  q.languages = &en;
+  q.language_count = 1;
+  char principal[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_id_generate(principal));
+  q.principal = principal;
+  q.principal_len = GDEFCORE_PUBLIC_ID_LEN;
+  VdQuery * query = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_viewdef_lower(catalog_, resolved, &q, &query));
+  GDEFSTOR_NestedResult * r = NULL;
+  EXPECT_EQ(GDEFSTOR_OK,
+      gdefstor_nested_query(store_, kTenant, 1, &query->query, &r));
+  gdefstor_nested_result_free(r);
+  gdefcore_viewdef_query_free(query);
+  gdefcore_viewdef_resolved_destroy(resolved);
+}
+
+TEST_F(LargeViews, ATypeChangeThatWouldMakeAViewTooLargeIsRefused) {
+  static const char * const targets[] = {"site.tag", "site.t1", "site.t2",
+      "site.t3", "site.t4", "site.t5", "site.t6", "site.t7"};
+  static const size_t lens[] = {8, 7, 7, 7, 7, 7, 7, 7};
+  for (int i = 1; i <= 7; i++) {
+    Define(targets[i], {gfx::Field("label")});
+  }
+  extra_ = "to.label";
+  const V v = Edge();
+  ASSERT_EQ("", Store(v));
+  fields_.back() = Ref("to", targets, lens, 8);
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_define(cs, "site.big", 8, GDEFCORE_TYPE_CONTENT,
+          fields_.data(), fields_.size()));
+  EXPECT_EQ("View `wide`: it would need more than one query holds after this "
+            "type change.",
+      Apply(cs, "site.big"));
+}
+
+TEST_F(StoredViews, WhatASaveRefuses) {
+  /* A range and a sort on a personal field. */
+  V v = Named_("p");
+  v.Filter("(< (path \"secret\") \"x\")");
+  EXPECT_NE(std::string::npos,
+      Store(v).find("a personal field is compared only"))
+      << Store(v);
+  v = Named_("p");
+  v.sorts = {{"s", "S", {{"secret", 0}}}};
+  EXPECT_NE(std::string::npos, Store(v).find("is personal"));
+  /* A condition over its caps. */
+  std::string large = "(or";
+  for (int i = 0; i < 100; i++) {
+    large += " (= (path \"title\") \"a\")";
+  }
+  v = Named_("p");
+  v.Filter(large + ")");
+  EXPECT_NE(std::string::npos, Store(v).find("more than 256 nodes"));
+  EXPECT_TRUE(Names().empty());
+  /* A type added to a list that gives a shown field two kinds. */
+  static const char * const targets[] = {"site.page", "site.odd"};
+  static const size_t lens[] = {9, 8};
+  Define("site.odd", {Typed("title", GDEFSTOR_FIELD_INTEGER)});
+  Define("site.list", {Ref("to", targets, lens, 1)});
+  v = V();
+  v.name = "listed";
+  v.base = "site.list";
+  v.fields = {"to.title"};
+  v.filters.clear();
+  ASSERT_EQ("", Store(v));
+  const GDEFCORE_Field f[] = {Ref("to", targets, lens, 2)};
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_define(cs, "site.list", 9, GDEFCORE_TYPE_CONTENT, f,
+          1));
+  const std::string why = Apply(cs, "site.list");
+  EXPECT_NE(std::string::npos,
+      why.find("The type change would break the view `listed`: "))
+      << why;
+  EXPECT_NE(std::string::npos, why.find("not one kind of value")) << why;
 }
 
 TEST_F(StoredViews, AnApplyChecksAViewHoweverItWasWritten) {

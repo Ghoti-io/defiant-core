@@ -40,6 +40,7 @@
 
 #include "../src/view/viewdef_query.h"
 
+#include <set>
 #include <ghoti.io/defiant-storage-sqlite/defiant-storage-sqlite.h>
 #ifdef GDEFCORE_TEST_HAVE_PG
 #include <ghoti.io/defiant-storage-postgres/model.h>
@@ -208,6 +209,14 @@ class AccessRuns : public vdfx::ViewDefFixture,
 #endif
   }
 
+  std::string without_; /* a field DefineTypes() leaves out */
+
+  void Without(const char * field) {
+    without_ = field;
+    DefineTypes();
+    without_.clear();
+  }
+
   /* Instead of the fixture's types: restricted fields of every shape. */
   void DefineTypes() override {
     static const char * const account[] = {"core.account"};
@@ -216,8 +225,10 @@ class AccessRuns : public vdfx::ViewDefFixture,
     static const size_t tag_len[] = {8};
     static const char * const post[] = {"site.post"};
     static const size_t post_len[] = {9};
-    DefineAccount();
-    Define("site.tag", {gfx::Field("label")});
+    if (without_.empty()) {
+      DefineAccount();
+      Define("site.tag", {gfx::Field("label")});
+    }
     GDEFCORE_Field title = gfx::Field("title");
     title.translatable = 1;
     title.indexed = 1;
@@ -238,14 +249,30 @@ class AccessRuns : public vdfx::ViewDefFixture,
     GDEFCORE_Field meta = Typed("meta", GDEFSTOR_FIELD_GROUP);
     meta.children = note;
     meta.child_count = 1;
-    Define("site.post",
-        {title, gfx::Field("teaser"), secret,
+    std::vector<GDEFCORE_Field> posted = {title, gfx::Field("teaser"), secret,
             Typed("who", GDEFSTOR_FIELD_REFERENCE),
             Ref("author", account, account_len, 1),
             Ref("tags", tag, tag_len, 1, 1),
             Ref("related", post, post_len, 1, 1),
             Typed("rating", GDEFSTOR_FIELD_INTEGER), motto, words, group,
-            meta, Typed("marks", GDEFSTOR_FIELD_TEXT, 1)});
+            meta, Typed("marks", GDEFSTOR_FIELD_TEXT, 1)};
+    if (without_.empty()) {
+      Define("site.post", posted);
+      return;
+    }
+    for (size_t i = 0; i < posted.size(); i++) {
+      if (without_ == posted[i].name) {
+        posted.erase(posted.begin() + i);
+        break;
+      }
+    }
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_define(cs, "site.post", 9, GDEFCORE_TYPE_CONTENT,
+            posted.data(), posted.size()));
+    Apply(cs, "site.post");
   }
   void Keys() {
     static const uint8_t root[32] = {7};
@@ -442,6 +469,8 @@ class AccessRuns : public vdfx::ViewDefFixture,
         {ModDef::Reverse("site.post", "related",
             "(= (path \"rating\") 5)")});
     m->Filter("five", kPost, "(= field.rating 5)");
+    /* The hop `author` makes, under another spelling. */
+    m->Path("writer", kPost, {ModDef::Field_("author")});
     ASSERT_EQ(GDEFCORE_OK, Install(m));
     ASSERT_EQ(GDEFCORE_OK,
         Enable("t",
@@ -1287,26 +1316,36 @@ TEST_P(AccessRuns, AHiddenFieldIsAMissingOneInEveryUse) {
   by.sort = "r";
   EXPECT_EQ(GDEFCORE_ERR_INVALID, Run(v, by).prepared);
   /* A module's filter, and its hop's condition. */
-  v = base;
-  v.filters.push_back(vdfx::Filter());
-  v.filters.back().named = "t.five";
-  Ran got = Run(v, As(""));
-  EXPECT_EQ(GDEFCORE_ERR_INVALID, got.prepared);
-  EXPECT_NE(std::string::npos, got.why.find("there is no field `rating`"))
-      << got.why;
-  EXPECT_EQ(GDEFCORE_OK, Run(v, As(author_)).prepared);
-  v = base;
-  v.fields = {"title", "{t.rated}.title"};
-  got = Run(v, As(""));
-  EXPECT_EQ(GDEFCORE_ERR_INVALID, got.prepared);
-  EXPECT_NE(std::string::npos, got.why.find("there is no field `rating`"))
-      << got.why;
+  /* A module's filter, and its hop's condition. */
+  V named = base;
+  named.filters.push_back(vdfx::Filter());
+  named.filters.back().named = "t.five";
+  const Ran filtered = Run(named, As(""));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, filtered.prepared);
+  EXPECT_EQ(GDEFCORE_OK, Run(named, As(author_)).prepared);
+  V hopped = base;
+  hopped.fields = {"title", "{t.rated}.title"};
+  const Ran hop = Run(hopped, As(""));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, hop.prepared);
   /* Shown, not named by a predicate: only empty. */
   v = base;
   v.fields = {"title", "rating"};
-  got = Run(v, As(""));
+  const Ran got = Run(v, As(""));
   EXPECT_EQ(std::vector<std::string>({"1: 0=p0", "2: 0=p2", "3: 0=p4"}),
       got.rows);
+  /* A module cannot declare a filter or a hop over a field that does not
+   * exist, so each one's twin is the same one once the field is gone: byte
+   * for byte what the hidden field gave. */
+  Without("rating");
+  if (HasFatalFailure()) {
+    return;
+  }
+  const Ran no_filter = Run(named, As(author_));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, no_filter.prepared);
+  EXPECT_EQ(no_filter.why, filtered.why);
+  const Ran no_hop = Run(hopped, As(author_));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, no_hop.prepared);
+  EXPECT_EQ(no_hop.why, hop.why);
 }
 
 TEST_P(AccessRuns, TheRunPermissionComesFirstAndActionsAreAtMostEight) {
@@ -1436,6 +1475,141 @@ TEST_P(AccessRuns, AReadersGrantsTooLargeTogetherAreSaidSo) {
       got.why);
 }
 
+/* ---- checks off ------------------------------------------------------------ */
+
+TEST_P(AccessRuns, ARuleOnAPathShowsAndFiltersThatPathOnly) {
+  V v;
+  v.filters.clear();
+  v.fields = {"title", "author.username"};
+  Ran got = Run(v, As(""));
+  EXPECT_EQ(std::vector<std::string>({"1: 0=p0", "2: 0=p2", "3: 0=p4"}),
+      got.rows);
+  v.Unchecked("author");
+  got = Run(v, As(""));
+  EXPECT_EQ(std::vector<std::string>(
+                {"1: 0=p0 1=ann", "2: 0=p2 1=carol", "3: 0=p4 1=bob"}),
+      got.rows);
+  /* And filtered on, by someone who reads no account. */
+  v.args = {{"u", GDEFCORE_VIEW_SOURCE_URL, ""}};
+  v.Filter("(= (path \"author.username\") $u)", 1);
+  Ask ask = As("");
+  ask.args = {{"u", "carol"}};
+  got = Run(v, ask);
+  EXPECT_EQ(std::vector<std::string>({"1: 0=p2 1=carol"}), got.rows)
+      << got.why;
+  /* Accounts reached another way are still checked. */
+  v = V();
+  v.filters.clear();
+  v.fields = {"title", "author.username", "{t.writer}.username"};
+  v.Unchecked("author");
+  got = Run(v, As(""));
+  EXPECT_EQ(std::vector<std::string>(
+                {"1: 0=p0 1=ann", "2: 0=p2 1=carol", "3: 0=p4 1=bob"}),
+      got.rows);
+}
+
+TEST_P(AccessRuns, ARuleOnAValueLiftsThatFieldAndNotItsRecordsRules) {
+  V v;
+  v.fields = {"title", "rating"};
+  v.Unchecked("rating");
+  Ran got = Run(v, As(""));
+  EXPECT_EQ(std::vector<std::string>({"1: 0=p0 1=5", "2: 0=p2 1=3"}),
+      got.rows);
+  v.Filter("(= field.rating 5)");
+  got = Run(v, As(""));
+  EXPECT_EQ(std::vector<std::string>({"1: 0=p0 1=5"}), got.rows) << got.why;
+  /* A group's rule covers what is under it. */
+  V group;
+  group.fields = {"title", "meta.note"};
+  got = Run(group, As(""));
+  EXPECT_EQ(std::vector<std::string>({"1: 0=p0 1=n0", "2: 0=p2 1=n2"}),
+      got.rows);
+}
+
+TEST_P(AccessRuns, AWholeViewUncheckedKeepsPublication) {
+  V v;
+  v.fields = {"title", "tags.label"};
+  v.unchecked = true;
+  /* Records, of which a row with a list item is one more line. */
+  const auto records = [](const Ran & ran) {
+    std::set<std::string> positions;
+    for (const std::string & row : ran.rows) {
+      positions.insert(row.substr(0, row.find_first_of(" :")));
+    }
+    return positions.size();
+  };
+  Ran got = Run(v, As(""));
+  /* p4 is unpublished, and so is the tag teal. */
+  EXPECT_EQ(5u, records(got)) << got.why;
+  for (const std::string & row : got.rows) {
+    EXPECT_EQ(std::string::npos, row.find("teal")) << row;
+    EXPECT_EQ(std::string::npos, row.find("p4")) << row;
+  }
+  v.Unpublished("tags");
+  got = Run(v, As(""));
+  EXPECT_NE(std::string::npos,
+      ::testing::PrintToString(got.rows).find("teal"))
+      << ::testing::PrintToString(got.rows);
+  /* The base's published rule is a filter, and can be removed. */
+  v.filters.clear();
+  got = Run(v, As(""));
+  EXPECT_EQ(6u, records(got));
+  /* With checks on, the rule shows an unpublished tag to who may read it. */
+  V checked;
+  checked.fields = {"title", "tags.label"};
+  EXPECT_EQ(std::string::npos,
+      ::testing::PrintToString(Run(checked, As(author_)).rows).find("teal"));
+  checked.Unpublished("tags");
+  EXPECT_NE(std::string::npos,
+      ::testing::PrintToString(Run(checked, As(author_)).rows).find("teal"));
+  EXPECT_EQ(std::string::npos,
+      ::testing::PrintToString(Run(checked, As(third_)).rows).find("teal"));
+}
+
+TEST_P(AccessRuns, WhatARuleMayNotSayIsRefused) {
+  V v;
+  v.fields = {"title", "rating"};
+  v.Unchecked("teaser");
+  EXPECT_NE(std::string::npos, Why(v).find("does not use")) << Why(v);
+  v.rules = {{"zating", 1, 0}};
+  EXPECT_NE(std::string::npos, Why(v).find("A path rule")) << Why(v);
+  v.rules = {{"rating", 0, 1}};
+  EXPECT_NE(std::string::npos, Why(v).find("only records")) << Why(v);
+  v.rules = {{"rating", 0, 0}};
+  EXPECT_NE(std::string::npos, Why(v).find("says nothing")) << Why(v);
+  v.rules = {{"rating", 1, 0}, {"rating", 1, 0}};
+  EXPECT_NE(std::string::npos, Why(v).find("twice")) << Why(v);
+  v.rules = {{"rating", 1, 0}};
+  EXPECT_EQ("", Why(v));
+  EXPECT_NE(std::string::npos, Explain(v).find("rule \"rating\" unchecked"))
+      << Explain(v);
+}
+
+/* A grant whose condition compiles past what one query holds is refused
+ * where it is written. Only a SQL store has a bound a condition can pass. */
+TEST_P(AccessRuns, AGrantTooLargeOnItsOwnIsRefused) {
+  if (backend_ == kMemory) {
+    GTEST_SKIP() << "no statement to bound";
+  }
+  /* The longest chain of languages, over which a translated value is read. */
+  ASSERT_EQ(GDEFCORE_OK,
+      DeclareLanguages(catalog_,
+          "en aa aa-bb aa-bb-cc aa-bb-cc-dd aa-bb-cc-dd-ee "
+          "aa-bb-cc-dd-ee-ff aa-bb-cc-dd-ee-ff-gg aa-bb-cc-dd-ee-ff-gg-hh"));
+  std::string text = "(or";
+  for (int i = 0; i < 80; i++) {
+    text += " (not (= field.title field.motto))";
+  }
+  text += ")";
+  const GDEFCORE_Permission large = Perm("Too large", "read", 0, kPost, NULL,
+      text.c_str());
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_access_declare(catalog_, &large));
+  const GDEFCORE_Permission small = Perm("Small", "read", 0, kPost, NULL,
+      "(= field.title field.motto)");
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_access_declare(catalog_, &small));
+}
+
 /* ---- callbacks ------------------------------------------------------------ */
 
 class CallbackRuns : public AccessRuns {
@@ -1526,6 +1700,23 @@ TEST_P(CallbackRuns, AListIsNotChosenByAGovernedField) {
   EXPECT_NE(std::string::npos,
       got.why.find("decided by an access callback"))
       << got.why;
+}
+
+TEST_P(CallbackRuns, ACallbackIsNotAskedWhereChecksAreOff) {
+  Billing();
+  V v;
+  v.filters.clear();
+  v.fields = {"title", "rating"};
+  Ran got = Run(v, As(other_));
+  EXPECT_TRUE(Holds(got.rows, "4: 0=p3 1=LOCKED"))
+      << ::testing::PrintToString(got.rows);
+  v.Unchecked("rating");
+  got = Run(v, As(other_));
+  EXPECT_TRUE(Holds(got.rows, "4: 0=p3 1=5"))
+      << ::testing::PrintToString(got.rows);
+  /* Filtering on a governed field stays refused. */
+  v.Filter("(= field.rating 5)");
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, Run(v, As(other_)).prepared);
 }
 
 /* ---- the counts ----------------------------------------------------------- */

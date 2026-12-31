@@ -36,6 +36,8 @@
 #include <ghoti.io/defiant-core/viewdef.h>
 #include <ghoti.io/defiant-storage/value.h>
 
+#include "viewdef_internal.h"
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -739,6 +741,7 @@ GDEFCORE_Result gdefcore_view_declare(GDEFCORE_Catalog * catalog) {
 
 GDEFCORE_Result gdefcore_view_declare_edit(GDEFCORE_Catalog * catalog) {
   GDEFCORE_Permission perm;
+  GDEFCORE_Result rc;
   if (catalog == NULL) {
     return GDEFCORE_ERR_INVALID;
   }
@@ -754,6 +757,17 @@ GDEFCORE_Result gdefcore_view_declare_edit(GDEFCORE_Catalog * catalog) {
     perm.condition = GDEFCORE_ACCESS_ANY;
     perm.type_name = GDEFCORE_VIEW_TYPE;
     perm.type_name_len = sizeof GDEFCORE_VIEW_TYPE - 1;
+    rc = gdefcore_access_declare(catalog, &perm);
+    if (rc != GDEFCORE_OK) {
+      return rc;
+    }
+    /* Writing a stored view with access checks off (viewdef.h). */
+    perm.label = GDEFCORE_VIEW_UNCHECKED_LABEL;
+    perm.label_len = sizeof GDEFCORE_VIEW_UNCHECKED_LABEL - 1;
+    perm.action = GDEFCORE_VIEW_UNCHECKED;
+    perm.action_len = sizeof GDEFCORE_VIEW_UNCHECKED - 1;
+    perm.type_name = GDEFCORE_VIEWDEF_TYPE;
+    perm.type_name_len = sizeof GDEFCORE_VIEWDEF_TYPE - 1;
     return gdefcore_access_declare(catalog, &perm);
   }
 }
@@ -794,7 +808,8 @@ GDEFCORE_Result gdefcore_view_authorize(GDEFCORE_Changeset * changeset,
           sizeof kNotAllowed - 1);
       return GDEFCORE_ERR_INVALID;
     }
-    return GDEFCORE_OK;
+    /* Who may write one with access checks off is a further question. */
+    return gdefcore_viewdef_authorize(changeset, request);
   }
   return GDEFCORE_OK;
 }

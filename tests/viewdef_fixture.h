@@ -74,6 +74,11 @@ struct Filter {
   std::vector<Binding> bindings;
 };
 
+struct Rule {
+  std::string path;
+  int unchecked, unpublished;
+};
+
 /* A definition as strings. */
 struct V {
   std::string name = "posts";
@@ -86,6 +91,16 @@ struct V {
   std::vector<Arg> args;
   std::string permission;
   uint64_t page = 50;
+  bool unchecked = false;
+  std::vector<Rule> rules;
+
+  void Unchecked(const std::string & path) {
+    rules.push_back({path, 1, 0});
+  }
+
+  void Unpublished(const std::string & path) {
+    rules.push_back({path, 0, 1});
+  }
 
   V() {
     vdfx::Filter published;
@@ -118,6 +133,7 @@ struct Built {
   std::vector<GDEFCORE_ViewDef_Filter> filters;
   std::vector<GDEFCORE_ViewDef_Sort> sorts;
   std::vector<GDEFCORE_ViewDef_Arg> args;
+  std::vector<GDEFCORE_ViewDef_PathRule> rules;
   std::list<std::vector<GDEFCORE_ViewDef_SortKey> > list_keys, sort_keys;
   std::list<std::vector<GDEFCORE_ViewDef_Binding> > bindings;
 
@@ -183,6 +199,13 @@ struct Built {
       args.push_back({sizeof(GDEFCORE_ViewDef_Arg), a.name.data(),
           a.name.size(), a.source, a.value.data(), a.value.size()});
     }
+    for (const Rule & r : v.rules) {
+      rules.push_back({sizeof(GDEFCORE_ViewDef_PathRule), r.path.data(),
+          r.path.size(), r.unchecked, r.unpublished});
+    }
+    def.unchecked = v.unchecked;
+    def.rules = rules.data();
+    def.rule_count = rules.size();
     def.fields = fields.data();
     def.field_count = fields.size();
     def.lists = lists.data();

@@ -58,6 +58,7 @@
 #include <string.h>
 
 #include "entity_internal.h"
+#include "../view/viewdef_internal.h"
 
 #define span_eq gdefcore_ent_span_eq
 #define map_stor gdefcore_ent_map
@@ -242,6 +243,11 @@ GDEFCORE_Result gdefcore_entity_schedule_publish(GDEFCORE_Catalog * catalog,
     return GDEFCORE_ERR_INVALID;
   }
   rc = gdefcore_ent_lookup(catalog, canon, &look);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  /* A stored view with access checks off is judged now, not when it runs. */
+  rc = gdefcore_viewdef_may_schedule(catalog, canon, who);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
