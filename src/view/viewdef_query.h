@@ -112,6 +112,25 @@ typedef struct VdRecord {
   uint8_t callback[VD_MAX_ACTIONS][GDEFSTOR_NESTED_MAX_TARGETS];
 } VdRecord;
 
+/* One step of a shown path in the query (VdShownStep). The last step of a
+ * path is its value. */
+typedef struct VdPathStep {
+  const char * key;
+  int list;         /* a list level */
+  size_t list_node; /* a list: its resolved node, as VdRow::list_node */
+  /* The query node of the record the step leads to, one of
+   * VdQuery::record_nodes; for a list, of each item. SIZE_MAX: there is none
+   * (a plain item, a group, `@creator` alone, the value itself). Where two
+   * paths share a key and one has a record and one has none, the record
+   * is the key's. */
+  size_t record;
+} VdPathStep;
+
+typedef struct VdPath {
+  const VdPathStep * steps;
+  size_t count;
+} VdPath;
+
 typedef struct VdQuery {
   GDEFSTOR_NestedQuery query;
   size_t * node_of;   /* for each resolved node, its node in the query */
@@ -132,6 +151,14 @@ typedef struct VdQuery {
   /* For each query node, the hidden columns of its record; SIZE_MAX none. */
   size_t * id_col;
   size_t * type_col;
+  /* For each shown field, its steps from a row. */
+  VdPath * paths;
+  /* The query nodes of the records on the shown paths, the base first: what
+   * VdRow::records tells of. */
+  size_t * record_nodes;
+  size_t record_node_count;
+  /* The actions asked: the caller's as given, then the definition's others.
+   * VdRow::actions counts by these. */
   const char * const * actions;
   size_t action_count;
 } VdQuery;
@@ -145,9 +172,10 @@ GDEFCORE_Result gdefcore_viewdef_lower(GDEFCORE_Catalog * catalog,
     const GDEFCORE_ViewDef_Resolved * resolved, const VdRequest * request,
     VdQuery ** out);
 
-/* The query of @p def as VdRequest::request may see it. In this order: the
- * view's permission (::GDEFCORE_ERR_INVALID with an empty @p why); the
- * definition resolved with the fields the reader may read on no row absent
+/* The query of @p def as VdRequest::request may see it, asking the actions of
+ * both (::GDEFCORE_ERR_INVALID for more than VD_MAX_ACTIONS together). In this
+ * order: the view's permission (::GDEFCORE_ERR_INVALID with an empty @p why);
+ * the definition resolved with the fields the reader may read on no row absent
  * where VdSource says (its refusals, in @p why); the arguments and the sort;
  * the query. ::GDEFCORE_ERR_LIMIT leaves in @p why what
  * gdefcore_viewdef_limit_reason() says. @p request and what it points at must
@@ -174,6 +202,16 @@ typedef struct VdCell {
   int locked; /* a callback refused a value that was there */
 } VdCell;
 
+/* A record a row holds: the row's own, or one a single step reaches. */
+typedef struct VdRowRecord {
+  size_t node;      /* the query node, as VdPathStep::record */
+  const char * id;  /* its public id; NULL when there is no record to show */
+  const char * type;
+  /* A callback refused the reference that reached it, which had a value:
+   * every cell under it is locked. */
+  int locked;
+} VdRowRecord;
+
 typedef struct VdRow {
   size_t node;       /* the resolved node of its list; 0 for a base row */
   uint64_t position; /* its base row's place in the page, from 1 */
@@ -188,6 +226,10 @@ typedef struct VdRow {
    * resolved nodes. */
   const size_t * locked;
   size_t locked_count;
+  /* One for each of VdQuery::record_nodes this row holds: those not under a
+   * list of their own. */
+  const VdRowRecord * records;
+  size_t record_count;
 } VdRow;
 
 typedef struct VdRows {

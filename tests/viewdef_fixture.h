@@ -93,6 +93,8 @@ struct V {
   uint64_t page = 50;
   bool unchecked = false;
   std::vector<Rule> rules;
+  std::string template_name;
+  std::vector<std::string> actions;
 
   void Unchecked(const std::string & path) {
     rules.push_back({path, 1, 0});
@@ -134,6 +136,7 @@ struct Built {
   std::vector<GDEFCORE_ViewDef_Sort> sorts;
   std::vector<GDEFCORE_ViewDef_Arg> args;
   std::vector<GDEFCORE_ViewDef_PathRule> rules;
+  std::vector<GDEFCORE_ViewDef_Action> actions;
   std::list<std::vector<GDEFCORE_ViewDef_SortKey> > list_keys, sort_keys;
   std::list<std::vector<GDEFCORE_ViewDef_Binding> > bindings;
 
@@ -203,6 +206,13 @@ struct Built {
       rules.push_back({sizeof(GDEFCORE_ViewDef_PathRule), r.path.data(),
           r.path.size(), r.unchecked, r.unpublished});
     }
+    for (const std::string & a : v.actions) {
+      actions.push_back({sizeof(GDEFCORE_ViewDef_Action), a.data(), a.size()});
+    }
+    def.template_name = v.template_name.data();
+    def.template_name_len = v.template_name.size();
+    def.actions = actions.data();
+    def.action_count = actions.size();
     def.unchecked = v.unchecked;
     def.rules = rules.data();
     def.rule_count = rules.size();

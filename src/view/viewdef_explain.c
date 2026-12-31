@@ -263,7 +263,14 @@ static void write_view(Text * t, const GDEFCORE_ViewDef_Resolved * r) {
   num(t, r->page_size);
   str(t, "\npermission");
   quoted(t, r->permission);
+  str(t, "\ntemplate");
+  quoted(t, r->template_name);
   str(t, "\n");
+  for (i = 0; i < r->action_count; i++) {
+    str(t, "action");
+    quoted(t, r->actions[i]);
+    str(t, "\n");
+  }
   if (r->unchecked) {
     str(t, "unchecked\n");
   }

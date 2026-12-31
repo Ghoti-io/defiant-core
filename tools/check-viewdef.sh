@@ -49,6 +49,14 @@
 #   size-without-actions          the measure has no action tests
 #   restore-not-held              a restored view runs with checks off
 #
+# What a result carries:
+#
+#   refused-id-yielded            a refused reference still gives its id
+#   measure-without-ids           the measure has no id columns
+#   definition-actions-dropped    a run asks only the caller's actions
+#   refused-lock-needs-a-value    a cell under a refused record is locked only
+#                                 when it had a value
+#
 # Usage: check-viewdef.sh <make> <build-dir> [make args]
 
 set -u
@@ -289,5 +297,32 @@ plant restore-loses-a-draft src/view/viewdef_apply.c testRestore \
   'Restore.AHeldViewKeepsItsDraftAndTheRestOfIt' \
   '  if (out_tree != NULL) {' \
   '  if (out_tree != NULL && *out != NULL) {'
+
+plant refused-id-yielded "$F" testViewdef_access \
+  'Stores/CarriedRuns.ARefusedReferenceLocksAllThatIsUnderIt/0,' \
+  '    if (under_refused(f, row, node, list, &r->locked)) {
+      continue;
+    }' \
+  '    (void)under_refused(f, row, node, list, &r->locked);'
+
+plant measure-without-ids "$Q" testViewdef_access \
+  'Stores/CallbackRuns.AViewIsMeasuredAsARunIsBuilt/0,' \
+  '      asked_columns(l, i);' \
+  '      if (!l->q->measure) {
+        asked_columns(l, i);
+      }'
+
+plant definition-actions-dropped "$Q" testViewdef_access \
+  'Stores/CarriedRuns.TheDefinitionsActionsAndTheCallersAreBothAsked/0,' \
+  '        q.actions = actions;
+        q.action_count = count;' \
+  '        ;'
+
+plant refused-lock-needs-a-value "$F" testViewdef_access \
+  'Stores/CarriedRuns.ARefusedReferenceLocksAllThatIsUnderIt/0,' \
+  '  if (under_refused(f, row, node, list, &locks)) {
+    out->locked = locks;' \
+  '  if (under_refused(f, row, node, list, &locks)) {
+    out->locked = locks && value_at(f, row, column).value.type != 0;'
 
 plant_finish

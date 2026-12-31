@@ -483,6 +483,45 @@ TEST_F(ViewBlog, APageIsOneQueryAndTheRecordsReadOneAtATime) {
   EXPECT_EQ(GDEFSTOR_ERR_BUDGET, Query(View()).rc);
 }
 
+/* Each step of a shown path by the query's node of its record, and the id
+ * column of every record there is one of. */
+TEST_F(ViewBlog, ThePathsAndTheRecordsOfAQuery) {
+  Make(3);
+  V v = View();
+  v.fields = {"title", "author", "author.username", "tags.label", "tags"};
+  GDEFCORE_ViewDef_Resolved * resolved = Resolve(v);
+  ASSERT_NE(nullptr, resolved);
+  GDEFSTOR_QueryLanguage en = {"en", 2};
+  VdRequest request;
+  memset(&request, 0, sizeof request);
+  request.languages = &en;
+  request.language_count = 1;
+  VdQuery * q = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_viewdef_lower(catalog_, resolved, &request, &q));
+  /* The base, the author's account and each tag. */
+  ASSERT_EQ(3u, q->record_node_count);
+  EXPECT_EQ(0u, q->record_nodes[0]);
+  for (size_t i = 0; i < q->record_node_count; i++) {
+    EXPECT_NE(SIZE_MAX, q->id_col[q->record_nodes[i]]);
+  }
+  const size_t author = q->paths[1].steps[0].record;
+  const size_t tag = q->paths[3].steps[0].record;
+  EXPECT_NE(SIZE_MAX, author);
+  EXPECT_NE(SIZE_MAX, tag);
+  EXPECT_NE(author, tag);
+  /* `author` and `author.username` are one record, and so are a tag's. */
+  EXPECT_EQ(author, q->paths[2].steps[0].record);
+  EXPECT_EQ(tag, q->paths[4].steps[0].record);
+  EXPECT_EQ(1, q->paths[3].steps[0].list);
+  EXPECT_EQ(q->paths[3].steps[0].list_node, q->paths[4].steps[0].list_node);
+  EXPECT_EQ(2u, q->paths[1].count);
+  EXPECT_STREQ("@value", q->paths[1].steps[1].key);
+  EXPECT_EQ(SIZE_MAX, q->paths[1].steps[1].record);
+  gdefcore_viewdef_query_free(q);
+  gdefcore_viewdef_resolved_destroy(resolved);
+}
+
 TEST_F(ViewBlog, TwoHundredPostsAreOneQueryToo) {
   Blog b = Make(200);
   int64_t total = 0;

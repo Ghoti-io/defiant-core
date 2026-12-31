@@ -139,6 +139,18 @@ replacing a view of that name; `gdefcore_viewdef_get()`,
 `gdefcore_viewdef_names()` and `gdefcore_viewdef_resolve()` read them back.
 Reverse steps are saved in full and conditions canonically.
 
+A definition also says how its result is shown:
+
+- `template_name`: the template the view is drawn with, by name; empty is
+  `view-table`. It is at most 120 bytes with no control character.
+- `actions`: up to eight actions, such as `update`, that a run answers for each
+  row. Each is at most 64 bytes with no control character, and none is named
+  twice.
+
+Both are checked by their form only, are kept with the stored definition and
+are part of the explain text. A run asks the definition's actions and the
+caller's together and refuses more than eight of them.
+
 Writing one takes the permission `core.view.edit`, decided before anything is
 said about what was sent. The apply checks every view a changeset writes,
 whether it was staged by that call, by a save of the entity, by publishing a
@@ -196,6 +208,11 @@ an access callback decides:
   sorted by. The callbacks are asked after the fetch, once for a page: a value
   they refuse is emptied (and marked locked where the field asks for that), a
   list they refuse is gone and its row stays.
+- A record reached through a refused reference that had a value has no id, and
+  every cell and list under it is marked locked where the field asks for that,
+  whether or not the record's own fields hold anything.
+- A result carries the public id and type of each row's record and of each
+  record a single step of a shown path reaches, where there is one to show.
 - A personal value comes back sealed, with the subject that opens it.
 - A reference that is personal, or that declares no target type, is a stored id
   no record's rules can be put on: a shown one is empty. Turning the field's

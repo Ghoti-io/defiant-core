@@ -230,6 +230,8 @@ typedef struct Ctx {
   const char * value_spelled; /* at a value: the path to it */
 } Ctx;
 
+struct VdTrace;
+
 typedef struct R {
   GDEFCORE_Catalog * catalog;
   const VdSource * source;
@@ -257,6 +259,8 @@ typedef struct R {
   int in_hops;
   /* Walking a rule's own path: rules are not applied yet. */
   int spelling_rules;
+  /* Where the next walk records its steps, or NULL. */
+  struct VdTrace * trace;
 } R;
 
 static void * vd_alloc(R * r, size_t n) {
@@ -1367,6 +1371,20 @@ static void walk_named(R * r, Ctx * c, const char * name, const char * path,
   r->cond_key = outer;
 }
 
+/* What each written step of a walk did, for the steps of a shown path. */
+typedef struct VdTraced {
+  const char * key;
+  size_t before; /* the node the step started at */
+  size_t after;  /* and ended at */
+  size_t record; /* the node a later step made of what it ended at */
+  int named;
+} VdTraced;
+
+struct VdTrace {
+  VdTraced at[GDEFCORE_VIEWDEF_MAX_STEPS];
+  size_t count;
+};
+
 /* A walk: from @p c through @p steps, ending where the last leaves it.
  * @p full, of GDEFCORE_VIEWDEF_MAX_PATH + 1 bytes, receives the path in full
  * form; @p leaf the value the path ends at, when it ends at one (nonzero);
@@ -1380,6 +1398,9 @@ static int walk(R * r, Ctx * c, const char * path, size_t len, char * full,
   int fact = kFactNone;
   const char * why = NULL;
   const char * text;
+  /* Taken at once: a named path's conditions walk paths of their own. */
+  struct VdTrace * trace = r->trace;
+  r->trace = NULL;
   full[0] = '\0';
   *last_list = SIZE_MAX;
   memset(leaf, 0, sizeof *leaf);
@@ -1401,6 +1422,7 @@ static int walk(R * r, Ctx * c, const char * path, size_t len, char * full,
   for (i = 0; i < n && r->rc == GDEFCORE_OK; i++) {
     const VdStep * step = &steps[i];
     char part[2 * GDEFCORE_VIEWDEF_MAX_PATH];
+    size_t before = 0;
     *last_list = SIZE_MAX;
     (void)snprintf(part, sizeof part, "%.*s", (int)step->len, step->text);
     if (step->kind == kStepFact && step->fact == kFactValue) {
@@ -1456,6 +1478,13 @@ static int walk(R * r, Ctx * c, const char * path, size_t len, char * full,
         refuse(r, "Path `%s`: a group holds only its fields.", text);
         break;
       }
+      /* The creator's account or the record a reference names, when this
+       * step made it, is what the step before stands for. */
+      if (trace != NULL && trace->count > 0 &&
+          c->node != trace->at[trace->count - 1].after) {
+        trace->at[trace->count - 1].record = c->node;
+      }
+      before = c->node;
       if (step->kind == kStepField) {
         walk_field(r, c, step, text, last_list);
       } else if (step->kind == kStepFact) {
@@ -1481,6 +1510,16 @@ static int walk(R * r, Ctx * c, const char * path, size_t len, char * full,
         break;
       }
       used += (size_t)put;
+    }
+    if (trace != NULL &&
+        !(step->kind == kStepFact && step->fact == kFactValue)) {
+      VdTraced * t = &trace->at[trace->count++];
+      t->named = step->kind == kStepNamed;
+      t->key = vd_copy(r, full + used - strlen(part) - (t->named ? 2 : 0),
+          strlen(part) + (t->named ? 2 : 0));
+      t->before = before;
+      t->after = c->node;
+      t->record = SIZE_MAX;
     }
   }
   if (r->rc != GDEFCORE_OK) {
@@ -2048,6 +2087,69 @@ static int same_leaf(const VdLeaf * a, const VdLeaf * b) {
          same_text(a->field, b->field);
 }
 
+static void add_step(VdShownStep * steps, size_t * count,
+    const char * key, int list, size_t node) {
+  VdShownStep * s = &steps[(*count)++];
+  s->key = key;
+  s->list = list;
+  s->node = node;
+}
+
+/* The steps of the path @p trace walked, which ends at @p leaf. */
+static void shown_steps(R * r, const struct VdTrace * trace,
+    const VdLeaf * leaf, VdShown * out) {
+  const VdNode * nodes = r->out->nodes;
+  /* A step for each written one, the lists of the named ones, and `@value`. */
+  VdShownStep * steps = (VdShownStep *)vd_alloc(r,
+      (2 * GDEFCORE_VIEWDEF_MAX_STEPS + GDEFCORE_VIEWDEF_MAX_LIST_DEPTH) *
+          sizeof *steps);
+  size_t count = 0;
+  size_t i;
+  if (steps == NULL) {
+    return;
+  }
+  for (i = 0; i < trace->count; i++) {
+    const VdTraced * t = &trace->at[i];
+    int last = i + 1 == trace->count;
+    size_t lists[GDEFCORE_VIEWDEF_MAX_LIST_DEPTH];
+    size_t n = 0;
+    size_t k;
+    size_t node;
+    for (node = t->after; node != t->before; node = nodes[node].parent) {
+      if (nodes[node].list) {
+        lists[n++] = node;
+      }
+    }
+    for (k = n; k > 0; k--) {
+      add_step(steps, &count, t->key, 1, lists[k - 1]);
+    }
+    if (t->named) {
+      /* The record the path ends at, unless it is the last level's: a list's
+       * own items, or the records their references name. */
+      node = t->after;
+      if (n == 0 || (node != lists[0] &&
+                        !(nodes[node].kind == kNodeRef &&
+                            nodes[node].parent == lists[0] &&
+                            nodes[node].field[0] == '\0'))) {
+        add_step(steps, &count, t->key, 0, node);
+      }
+    } else if (n > 0) {
+      if (last) {
+        add_step(steps, &count, "@value", 0, SIZE_MAX);
+      }
+    } else if (!last) {
+      add_step(steps, &count, t->key, 0, t->record);
+    } else if (gdefcore_viewdef_followed(leaf) || leaf->fact == kFactCreator) {
+      add_step(steps, &count, t->key, 0, SIZE_MAX);
+      add_step(steps, &count, "@value", 0, SIZE_MAX);
+    } else {
+      add_step(steps, &count, t->key, 0, SIZE_MAX);
+    }
+  }
+  out->steps = steps;
+  out->step_count = count;
+}
+
 static void resolve_fields(R * r, const GDEFCORE_ViewDef * def) {
   GDEFCORE_ViewDef_Resolved * o = r->out;
   size_t i;
@@ -2063,6 +2165,7 @@ static void resolve_fields(R * r, const GDEFCORE_ViewDef * def) {
   for (i = 0; r->rc == GDEFCORE_OK && i < def->field_count; i++) {
     const GDEFCORE_ViewDef_Field * f = &def->fields[i];
     char full[GDEFCORE_VIEWDEF_MAX_PATH + 1];
+    struct VdTrace trace;
     VdLeaf leaf;
     size_t hops = 0;
     size_t lists = 0;
@@ -2071,6 +2174,8 @@ static void resolve_fields(R * r, const GDEFCORE_ViewDef * def) {
       refuse(r, "Field %zu: its label is not one.", i + 1);
       return;
     }
+    memset(&trace, 0, sizeof trace);
+    r->trace = &trace;
     if (!value_path(r, &base, f->path, f->path_len, full, &leaf)) {
       return;
     }
@@ -2098,6 +2203,7 @@ static void resolve_fields(R * r, const GDEFCORE_ViewDef * def) {
     o->fields[o->field_count].path = vd_dup(r, full, strlen(full));
     o->fields[o->field_count].label = vd_dup(r, f->label, f->label_len);
     o->fields[o->field_count].leaf = leaf;
+    shown_steps(r, &trace, &leaf, &o->fields[o->field_count]);
     o->field_count += 1;
   }
 }
@@ -2519,6 +2625,38 @@ static void resolve_rules(R * r, const GDEFCORE_ViewDef * def) {
   }
 }
 
+/* The template's name and the actions, by their form only. */
+static void resolve_display(R * r, const GDEFCORE_ViewDef * def) {
+  GDEFCORE_ViewDef_Resolved * o = r->out;
+  size_t i;
+  size_t k;
+  if (def->template_name_len > 0 &&
+      !label_ok(def->template_name, def->template_name_len)) {
+    refuse(r, "The view's template is not a template's name.");
+    return;
+  }
+  o->template_name =
+      def->template_name_len > 0
+          ? vd_dup(r, def->template_name, def->template_name_len)
+          : GDEFCORE_VIEWDEF_DEFAULT_TEMPLATE;
+  for (i = 0; r->rc == GDEFCORE_OK && i < def->action_count; i++) {
+    const GDEFCORE_ViewDef_Action * a = &def->actions[i];
+    if (a->name_len == 0 || a->name_len > GDEFCORE_VIEWDEF_MAX_ACTION ||
+        !label_ok(a->name, a->name_len)) {
+      refuse(r, "Action %zu: that is not an action's name.", i + 1);
+      return;
+    }
+    for (k = 0; k < i; k++) {
+      if (bytes_are(a->name, a->name_len, o->actions[k])) {
+        refuse(r, "Action `%s` is named twice.", o->actions[k]);
+        return;
+      }
+    }
+    o->actions[i] = vd_dup(r, a->name, a->name_len);
+    o->action_count = i + 1;
+  }
+}
+
 static void resolve_base(R * r, const GDEFCORE_ViewDef * def) {
   const VType * t;
   VdNode root;
@@ -2569,7 +2707,9 @@ static void resolve(R * r, const GDEFCORE_ViewDef * def) {
       !ARRAY_OK(r, def->args, def->arg_count, GDEFCORE_VIEWDEF_MAX_ARGS,
           "arguments") ||
       !ARRAY_OK(r, def->rules, def->rule_count, GDEFCORE_VIEWDEF_MAX_RULES,
-          "path rules")) {
+          "path rules") ||
+      !ARRAY_OK(r, def->actions, def->action_count,
+          GDEFCORE_VIEWDEF_MAX_ACTIONS, "actions")) {
     return;
   }
   if (!name_ok(def->name, def->name_len)) {
@@ -2591,7 +2731,10 @@ static void resolve(R * r, const GDEFCORE_ViewDef * def) {
   r->out->name = vd_dup(r, def->name, def->name_len);
   r->out->page_size = def->page_size;
   r->out->unchecked = def->unchecked != 0;
-  resolve_base(r, def);
+  resolve_display(r, def);
+  if (r->rc == GDEFCORE_OK) {
+    resolve_base(r, def);
+  }
   if (r->rc == GDEFCORE_OK) {
     resolve_rules(r, def);
   }

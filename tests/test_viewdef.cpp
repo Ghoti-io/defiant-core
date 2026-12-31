@@ -72,6 +72,7 @@ TEST_F(ViewDefs, AViewOverReferencesAndAReverseStepResolves) {
       "base site.post\n"
       "page 50\n"
       "permission \"\"\n"
+      "template \"view-table\"\n"
       "arg $q url text value \"\"\n"
       "node 0 root (site.post)\n"
       "node 1 ref of 0 \"author\" (core.account)\n"
@@ -568,6 +569,8 @@ TEST_F(ViewDefs, ChangingAnyMemberChangesTheText) {
         v.filters.resize(1); v.sorts.clear(); v.args.clear(); },
       [](V & v) { v.page = 51; },
       [](V & v) { v.permission = "report"; },
+      [](V & v) { v.template_name = "view-list"; },
+      [](V & v) { v.actions = {"update"}; },
       [](V & v) { v.fields[0] = "teaser"; },
       [](V & v) { v.labels[0] = "Heading"; },
       [](V & v) { std::swap(v.fields[0], v.fields[1]); },
@@ -601,6 +604,40 @@ TEST_F(ViewDefs, ChangingAnyMemberChangesTheText) {
     EXPECT_NE(first, text) << "change " << i;
     i++;
   }
+}
+
+TEST_F(ViewDefs, ATemplateAndActionsAreCheckedByTheirForm) {
+  V v = Example();
+  /* None named, and the default named: the same view. */
+  V table = v;
+  table.template_name = GDEFCORE_VIEWDEF_DEFAULT_TEMPLATE;
+  EXPECT_EQ(Explain(v), Explain(table));
+  EXPECT_NE(std::string::npos,
+      Explain(v).find("\ntemplate \"view-table\"\n"));
+  v.template_name = "blog.calendar";
+  v.actions = {"update", "delete"};
+  EXPECT_EQ("", Why(v));
+  EXPECT_NE(std::string::npos,
+      Explain(v).find("\ntemplate \"blog.calendar\"\naction \"update\"\n"
+                      "action \"delete\"\n"));
+  V bad = v;
+  bad.template_name = "a\nb";
+  EXPECT_EQ("The view's template is not a template's name.", Why(bad));
+  bad.template_name = std::string(GDEFCORE_VIEWDEF_MAX_LABEL + 1, 't');
+  EXPECT_EQ("The view's template is not a template's name.", Why(bad));
+  bad = v;
+  bad.actions = {"update", ""};
+  EXPECT_EQ("Action 2: that is not an action's name.", Why(bad));
+  bad.actions = {std::string(GDEFCORE_VIEWDEF_MAX_ACTION + 1, 'a')};
+  EXPECT_EQ("Action 1: that is not an action's name.", Why(bad));
+  bad.actions = {"a\tb"};
+  EXPECT_EQ("Action 1: that is not an action's name.", Why(bad));
+  bad.actions = {"update", "read", "update"};
+  EXPECT_EQ("Action `update` is named twice.", Why(bad));
+  bad.actions = {"a", "b", "c", "d", "e", "f", "g", "h"};
+  EXPECT_EQ("", Why(bad));
+  bad.actions.push_back("i");
+  EXPECT_NE(std::string::npos, Why(bad).find("more actions than one may"));
 }
 
 TEST_F(ViewDefs, ANewDefinitionListsPublishedRecords) {
@@ -794,6 +831,81 @@ class ViewModules : public ViewDefs {
     return v;
   }
 };
+
+/* The steps of each shown path: `key` for a record or the value, `key[]` for
+ * a list, and in braces the kind of the node a step stands for. */
+static std::string Steps(const GDEFCORE_ViewDef_Resolved * r, size_t field) {
+  static const char * const kinds[] = {
+      "root", "items", "ref", "reverse", "relation", "creator"};
+  std::string out;
+  for (size_t i = 0; i < r->fields[field].step_count; i++) {
+    const VdShownStep & s = r->fields[field].steps[i];
+    out += (i > 0 ? " " : "") + std::string(s.key) + (s.list ? "[]" : "");
+    if (s.node != SIZE_MAX) {
+      out += std::string("{") + kinds[r->nodes[s.node].kind] + "}";
+    }
+  }
+  return out;
+}
+
+TEST_F(ViewModules, EveryStepKindOfAShownPath) {
+  ModDef * m = Blog();
+  /* Two lists, a list then a single record, a single then a list, and two
+   * single records. */
+  m->Path("chain", kPost,
+      {ModDef::Reverse("site.post", "related"),
+          ModDef::Across(kCoauthor, "post", "user")});
+  m->Path("wrote", kPost,
+      {ModDef::Reverse("site.post", "related"), ModDef::Field_("author")});
+  m->Path("also", kPost,
+      {ModDef::Field_("author"), ModDef::Reverse("site.post", "author")});
+  m->Path("tagged", kPost, {ModDef::Field_("tags")});
+  On(m);
+  const std::pair<const char *, const char *> cases[] = {
+      {"title", "title"},
+      {"@id", "@id"},
+      {"@created", "@created"},
+      {"@published", "@published"},
+      {"@creator", "@creator @value"},
+      {"@creator.username", "@creator{creator} username"},
+      {"author", "author @value"},
+      {"author.username", "author{ref} username"},
+      {"author.@id", "author{ref} @id"},
+      {"who", "who"},
+      {"tags", "tags[]{items} @value"},
+      {"tags.label", "tags[]{items} label"},
+      {"lines.qty", "lines[]{items} qty"},
+      {"lines.product", "lines[]{items} product @value"},
+      {"lines.product.label", "lines[]{items} product{ref} label"},
+      {"<site.post:related>.title",
+          "<site.post:related>[]{reverse} title"},
+      {"{blog.coauthors}.username",
+          "{blog.coauthors}[]{relation} username"},
+      {"{blog.writer}.username", "{blog.writer}{ref} username"},
+      {"{blog.chain}.username",
+          "{blog.chain}[]{reverse} {blog.chain}[]{relation} username"},
+      {"{blog.wrote}.username",
+          "{blog.wrote}[]{reverse} {blog.wrote}{ref} username"},
+      {"{blog.also}.title", "{blog.also}[]{reverse} title"},
+      {"{blog.tagged}.label", "{blog.tagged}[]{items} label"},
+      {"{blog.writer}.@creator", "{blog.writer}{ref} @creator @value"},
+  };
+  for (const auto & c : cases) {
+    V v;
+    v.fields = {c.first};
+    GDEFCORE_ViewDef_Resolved * r = Resolve(v);
+    ASSERT_NE(nullptr, r) << c.first << ": " << Why(v);
+    EXPECT_EQ(c.second, Steps(r, 0)) << c.first;
+    gdefcore_viewdef_resolved_destroy(r);
+  }
+  /* `@value` written is the step implied. */
+  V written;
+  written.fields = {"tags.@value", "author.username"};
+  GDEFCORE_ViewDef_Resolved * r = Resolve(written);
+  ASSERT_NE(nullptr, r) << Why(written);
+  EXPECT_EQ("tags[]{items} @value", Steps(r, 0));
+  gdefcore_viewdef_resolved_destroy(r);
+}
 
 TEST_F(ViewModules, TheExampleViewResolvesAndSaysSo) {
   On(Blog());
@@ -1349,6 +1461,8 @@ TEST_F(StoredViews, AStoredViewReadsBackAsItWasAccepted) {
       "(= (path \"title\") \"a\")", 1});
   v.Filter("(= (path \"score\") \"5\")", 1);
   v.permission = "";
+  v.template_name = "blog.calendar";
+  v.actions = {"update", "delete"};
   const std::string explained = Explain(v);
   ASSERT_EQ("", Why(v));
   EXPECT_EQ("", Store(v));
@@ -1366,6 +1480,11 @@ TEST_F(StoredViews, AStoredViewReadsBackAsItWasAccepted) {
     gdefcore_text_free(catalog_, text);
     return out;
   }());
+  EXPECT_EQ("blog.calendar",
+      std::string(got->template_name, got->template_name_len));
+  ASSERT_EQ(2u, got->action_count);
+  EXPECT_EQ("delete",
+      std::string(got->actions[1].name, got->actions[1].name_len));
   /* A reverse step is saved in full. */
   EXPECT_NE(std::string::npos,
       std::string(got->fields[got->field_count - 1].path).find(':'));

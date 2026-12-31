@@ -354,27 +354,115 @@ static const void * copy_bytes(Fetch * f, const void * p, size_t n) {
   return out;
 }
 
+/* Whether a refusal stands on the way from @p node up to the rows of @p list:
+ * the outermost decides what is under it, and *out_locked says whether that is
+ * marked, which takes a reference that opted in and had a value. */
+static int under_refused(Fetch * f, size_t row, size_t node, size_t list,
+    int * out_locked) {
+  size_t first = SIZE_MAX;
+  int marks = 0;
+  size_t m;
+  *out_locked = 0;
+  for (m = node; m != list; m = f->q->query.nodes[m].parent) {
+    int locks = 0;
+    if (refused(f, row, &f->q->node_guards[m], &locks) != NULL) {
+      first = m;
+      marks = locks;
+    }
+  }
+  if (first == SIZE_MAX) {
+    return 0;
+  }
+  *out_locked = marks && value_at(f, row, f->q->id_col[first]).value.type != 0;
+  return 1;
+}
+
+/* The records @p row holds. */
+static void records_of(Fetch * f, size_t row, VdRow * out) {
+  const VdQuery * q = f->q;
+  size_t list = f->in[row].at.node;
+  VdRowRecord * records = (VdRowRecord *)keep(f,
+      (q->record_node_count + 1) * sizeof *records);
+  size_t i;
+  if (records == NULL) {
+    return;
+  }
+  out->records = records;
+  for (i = 0; f->rc == GDEFCORE_OK && i < q->record_node_count; i++) {
+    size_t node = q->record_nodes[i];
+    const GDEFSTOR_NestedNode * n = &q->query.nodes[node];
+    VdRowRecord * r;
+    if (f->holder[node] != list) {
+      continue;
+    }
+    r = &records[out->record_count++];
+    r->node = node;
+    if (under_refused(f, row, node, list, &r->locked)) {
+      continue;
+    }
+    r->id = id_of(f, row, node);
+    if (r->id != NULL) {
+      size_t t = target_of(f, row, node);
+      r->type = (const char *)copy_bytes(f, n->targets[t].type,
+          n->targets[t].type_len);
+    }
+  }
+}
+
+/* The marked lists of @p row, those under a refused record included: that
+ * record's refusal decides them, whatever the lists held. */
+static void locked_lists(Fetch * f, size_t row, VdRow * out) {
+  const VdQuery * q = f->q;
+  const In * in = &f->in[row];
+  size_t list = in->at.node;
+  size_t * locked = (size_t *)keep(f,
+      (q->query.node_count + 1) * sizeof *locked);
+  size_t m;
+  if (locked == NULL) {
+    return;
+  }
+  out->locked = locked;
+  for (m = 1; m < q->query.node_count; m++) {
+    size_t parent = q->query.nodes[m].parent;
+    size_t i;
+    int marked = 0;
+    int under = 0;
+    if (!q->query.nodes[m].listed || f->holder[parent] != list) {
+      continue;
+    }
+    for (i = 0; i < in->locked_count; i++) {
+      marked |= in->locked[i] == f->resolved[m];
+    }
+    if (under_refused(f, row, parent, list, &under)) {
+      marked = under;
+    }
+    if (marked) {
+      locked[out->locked_count++] = f->resolved[m];
+    }
+  }
+}
+
 static void cell_of(Fetch * f, size_t row, size_t field, VdCell * out) {
   const VdQuery * q = f->q;
   size_t column = q->column_of[field];
   size_t list = f->in[row].at.node;
   size_t node = q->query.columns[column].operand.node;
   GDEFSTOR_NestedValue v;
-  const VdGuard * no;
-  size_t m;
   int locks = 0;
   if (f->holder[node] != list) {
+    return;
+  }
+  /* A record reached through a refused reference shows nothing of itself, not
+   * even which of its values are empty. */
+  if (under_refused(f, row, node, list, &locks)) {
+    out->locked = locks;
     return;
   }
   v = value_at(f, row, column);
   if (v.value.type == 0) {
     return;
   }
-  no = refused(f, row, &q->column_guards[field], &locks);
-  for (m = node; no == NULL && m != list; m = q->query.nodes[m].parent) {
-    no = refused(f, row, &q->node_guards[m], &locks);
-  }
-  if (no != NULL) {
+  if (refused(f, row, &q->column_guards[field], &locks) != NULL) {
     out->locked = locks;
     return;
   }
@@ -431,8 +519,8 @@ static void yield(Fetch * f) {
     row->list_total = in->at.list_total;
     row->has_actions = in->has_actions;
     row->actions = in->actions;
-    row->locked = in->locked;
-    row->locked_count = in->locked_count;
+    locked_lists(f, r, row);
+    records_of(f, r, row);
     row->cells = cells + f->out->rows.count * fields;
     for (i = 0; f->rc == GDEFCORE_OK && i < fields; i++) {
       cell_of(f, r, i, &cells[f->out->rows.count * fields + i]);

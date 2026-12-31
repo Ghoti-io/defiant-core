@@ -77,7 +77,8 @@ GDEFCORE_Result gdefcore_viewdef_declare(GDEFCORE_Catalog * catalog) {
   GDEFCORE_Field arg[3];
   GDEFCORE_Field column[1];
   GDEFCORE_Field rule[3];
-  GDEFCORE_Field fields[11];
+  GDEFCORE_Field action[1];
+  GDEFCORE_Field fields[13];
   int kind = 0;
   if (catalog == NULL) {
     return GDEFCORE_ERR_INVALID;
@@ -123,8 +124,11 @@ GDEFCORE_Result gdefcore_viewdef_declare(GDEFCORE_Catalog * catalog) {
   text_field(&rule[1], "unchecked", 0);
   text_field(&rule[2], "unpublished", 0);
   group_field(&fields[10], "rules", rule, 3);
+  text_field(&fields[11], "template", 0);
+  text_field(&action[0], "name", 0);
+  group_field(&fields[12], "actions", action, 1);
   return gdefcore_type_define(catalog, kType, sizeof kType - 1,
-      GDEFCORE_TYPE_CONFIG, fields, 11);
+      GDEFCORE_TYPE_CONFIG, fields, 13);
 }
 
 /* ---- a definition read back --------------------------------------------- */
@@ -400,6 +404,17 @@ static void read_def(Owned * o, const GDEFCORE_Tree * tree) {
       rule->unchecked = flag(o, tree, at, "unchecked");
       rule->unpublished = flag(o, tree, at, "unpublished");
       d->rule_count += 1;
+    }
+  }
+  d->template_name = take(o, tree, 0, "template", &d->template_name_len);
+  {
+    GDEFCORE_ViewDef_Action * actions = (GDEFCORE_ViewDef_Action *)items(o,
+        tree, 0, "actions", sizeof *actions, &d->action_count);
+    d->actions = actions;
+    for (i = 0; o->rc == GDEFCORE_OK && i < d->action_count; i++) {
+      size_t at = child(o, tree, 0, "actions", i);
+      actions[i].size = sizeof actions[i];
+      actions[i].name = need(o, tree, at, "name", &actions[i].name_len);
     }
   }
 }
@@ -714,6 +729,11 @@ static void put_def(Put * p, const GDEFCORE_ViewDef * def,
     put_text(p, at, "path", r->rules[i].path);
     put_text(p, at, "unchecked", r->rules[i].unchecked ? "1" : "");
     put_text(p, at, "unpublished", r->rules[i].unpublished ? "1" : "");
+  }
+  put(p, 0, "template", def->template_name, def->template_name_len);
+  for (i = 0; i < r->action_count; i++) {
+    size_t at = add(p, 0, "actions");
+    put_text(p, at, "name", r->actions[i]);
   }
 }
 

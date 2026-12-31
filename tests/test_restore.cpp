@@ -1152,6 +1152,11 @@ TEST_F(Restore, ARestoredViewWithChecksOffIsHeldWithThemOn) {
   def.fields = &field;
   def.field_count = 1;
   def.unchecked = 1;
+  const GDEFCORE_ViewDef_Action action = {sizeof action, "update", 6};
+  def.template_name = "view-list";
+  def.template_name_len = 9;
+  def.actions = &action;
+  def.action_count = 1;
   GDEFCORE_Changeset * cs = NULL;
   const char * confirm =
       "core.viewdef\nView `open`: access checks are off for the whole view.";
@@ -1187,6 +1192,11 @@ TEST_F(Restore, ARestoredViewWithChecksOffIsHeldWithThemOn) {
     GDEFCORE_ViewDef * got = NULL;
     ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_get(there, "open", 4, &got));
     EXPECT_EQ(0, got->unchecked);
+    EXPECT_EQ("view-list",
+        std::string(got->template_name, got->template_name_len));
+    ASSERT_EQ(1u, got->action_count);
+    EXPECT_EQ("update",
+        std::string(got->actions[0].name, got->actions[0].name_len));
     gdefcore_viewdef_def_free(got);
     gdefcore_catalog_destroy(there);
   }

@@ -986,9 +986,71 @@ static void lower_record(Lower * l, size_t at) {
   }
 }
 
+/* The steps of each shown path, by query node. */
+static void lower_paths(Lower * l) {
+  size_t i;
+  size_t k;
+  l->out->paths = (VdPath *)mem(l,
+      l->v->field_count * sizeof *l->out->paths);
+  for (i = 0; l->rc == GDEFCORE_OK && i < l->v->field_count; i++) {
+    const VdShown * shown = &l->v->fields[i];
+    const GDEFSTOR_QueryOperand * value =
+        &l->columns[l->out->column_of[i]].operand;
+    VdPathStep * steps =
+        (VdPathStep *)mem(l, shown->step_count * sizeof *steps);
+    if (steps == NULL) {
+      return;
+    }
+    for (k = 0; k < shown->step_count; k++) {
+      const VdShownStep * s = &shown->steps[k];
+      steps[k].key = s->key;
+      steps[k].list = s->list;
+      steps[k].list_node = s->list ? s->node : SIZE_MAX;
+      steps[k].record = SIZE_MAX;
+      if (s->list) {
+        steps[k].record = row_record(l, l->out->node_of[s->node]);
+      } else if (s->node != SIZE_MAX) {
+        steps[k].record = l->out->node_of[s->node];
+      } else if (k + 2 == shown->step_count &&
+                 gdefcore_viewdef_followed(&shown->leaf)) {
+        steps[k].record = value->node;
+      }
+    }
+    l->out->paths[i].steps = steps;
+    l->out->paths[i].count = shown->step_count;
+  }
+}
+
+/* The id, and for several targets the type, of every record on a shown path:
+ * of the node each value is read at and of every one on the way to it. A run
+ * that only measures has them too, so that its columns are a run's. */
+static void lower_records(Lower * l) {
+  uint8_t * seen = (uint8_t *)mem(l, l->node_count);
+  size_t i;
+  l->out->record_nodes = (size_t *)mem(l,
+      l->node_count * sizeof *l->out->record_nodes);
+  if (seen == NULL || l->out->record_nodes == NULL) {
+    return;
+  }
+  seen[0] = 1;
+  for (i = 0; i < l->v->field_count; i++) {
+    size_t at = l->columns[l->out->column_of[i]].operand.node;
+    for (; at != 0; at = l->nodes[at].parent) {
+      seen[at] = l->nodes[at].kind != GDEFSTOR_NESTED_ITEMS;
+    }
+  }
+  for (i = 0; l->rc == GDEFCORE_OK && i < l->node_count; i++) {
+    if (seen[i]) {
+      l->out->record_nodes[l->out->record_node_count++] = i;
+      asked_columns(l, i);
+    }
+  }
+}
+
 /* The columns only the post-fetch step reads. */
 static void lower_hidden(Lower * l) {
   size_t i;
+  lower_records(l);
   for (i = 0; l->rc == GDEFCORE_OK && i < l->out->guard_count; i++) {
     VdGuard * g = &l->out->guards[i];
     g->held_col = test_column(l, g->record, l->guard_tests[i].held);
@@ -1144,6 +1206,9 @@ static GDEFCORE_Result lower_over(GDEFCORE_Catalog * catalog,
   if (l.rc == GDEFCORE_OK) {
     lower_hidden(&l);
   }
+  if (l.rc == GDEFCORE_OK) {
+    lower_paths(&l);
+  }
   if (l.rc == GDEFCORE_OK && access != NULL) {
     l.rc = gdefcore_view_access_finish(access);
   }
@@ -1169,6 +1234,33 @@ static GDEFCORE_Result lower_over(GDEFCORE_Catalog * catalog,
   l.out->query.row_budget = request->row_budget;
   *out = l.out;
   return GDEFCORE_OK;
+}
+
+/* The actions of @p request as given, so that a caller's bits stay where it
+ * put them, and then those of @p resolved it has not, into @p out: how many,
+ * or SIZE_MAX over the most. */
+static size_t join_actions(const VdRequest * request,
+    const GDEFCORE_ViewDef_Resolved * resolved,
+    const char * out[VD_MAX_ACTIONS]) {
+  size_t count = request->action_count;
+  size_t i;
+  size_t k;
+  for (i = 0; i < count; i++) {
+    out[i] = request->actions[i];
+  }
+  for (i = 0; i < resolved->action_count; i++) {
+    const char * a = resolved->actions[i];
+    for (k = 0; k < count && strcmp(out[k], a) != 0; k++) {
+    }
+    if (k < count) {
+      continue;
+    }
+    if (count == VD_MAX_ACTIONS) {
+      return SIZE_MAX;
+    }
+    out[count++] = a;
+  }
+  return count;
 }
 
 static int actions_ok(const VdRequest * request) {
@@ -1295,6 +1387,22 @@ GDEFCORE_Result gdefcore_viewdef_prepare(GDEFCORE_Catalog * catalog,
     rc = GDEFCORE_ERR_INTERNAL; /* never run without the rules */
   }
   if (rc == GDEFCORE_OK) {
+    const char ** actions = (const char **)gdefcore_plan_memory(plan,
+        VD_MAX_ACTIONS * sizeof *actions);
+    if (actions == NULL) {
+      rc = GDEFCORE_ERR_OOM;
+    } else {
+      size_t count = join_actions(&q, resolved, actions);
+      if (count == SIZE_MAX) {
+        say(why, why_cap, "A run asks about at most 8 actions.");
+        rc = GDEFCORE_ERR_INVALID;
+      } else {
+        q.actions = actions;
+        q.action_count = count;
+      }
+    }
+  }
+  if (rc == GDEFCORE_OK) {
     rc = lower_over(catalog, resolved, &q, plan, access, out);
   }
   if (rc != GDEFCORE_OK) {
@@ -1343,6 +1451,8 @@ const char * gdefcore_viewdef_limit_reason(GDEFCORE_Catalog * catalog,
   GDEFCORE_ViewDef_Resolved * resolved = NULL;
   const char * out = kView;
   VdRequest q;
+  const char * actions[VD_MAX_ACTIONS];
+  size_t count;
   if (catalog == NULL || def == NULL || request == NULL ||
       request->request == NULL || !actions_ok(request) ||
       gdefcore_viewdef_resolve_from(catalog, NULL, def, &resolved, NULL, 0) !=
@@ -1351,6 +1461,11 @@ const char * gdefcore_viewdef_limit_reason(GDEFCORE_Catalog * catalog,
   }
   q = of_reader(request);
   q.measure = 1;
+  count = join_actions(&q, resolved, actions);
+  if (count != SIZE_MAX) {
+    q.actions = actions;
+    q.action_count = count;
+  }
   if (fits(catalog, resolved, &q)) {
     out = kAccess;
   } else if (q.language_count > 1) {

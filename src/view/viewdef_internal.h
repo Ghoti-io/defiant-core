@@ -181,10 +181,29 @@ struct VdCond {
   uint32_t args;          /* bit per view argument it reads */
 };
 
+/*
+ * One step from a row to a shown value, as the value's tree is keyed: a field,
+ * `@creator`, a fact, a reverse step in full, a named path, or `@value`. The
+ * last step of a path is its value; the others are records or lists. A named
+ * path is one key, with a step for each list level it goes through and, when
+ * the last level is not the record it ends at, one for that record.
+ */
+typedef struct VdShownStep {
+  const char * key;
+  int list;    /* a list level: many items */
+  /* A list: its ITEMS, REVERSE or RELATION node. A record: the node of the
+   * record. SIZE_MAX: none here (a group, `@creator` alone, the record a
+   * reference read as a value names, which only the query has, and the value
+   * itself). */
+  size_t node;
+} VdShownStep;
+
 typedef struct VdShown {
   const char * path;
   const char * label;
   VdLeaf leaf;
+  const VdShownStep * steps;
+  size_t step_count;
 } VdShown;
 
 typedef struct VdKey {
@@ -273,7 +292,17 @@ struct GDEFCORE_ViewDef_Resolved {
   int unchecked; /* row and field rules are off for the whole view */
   VdRule * rules;
   size_t rule_count;
+  /* The definition's template, or the default's name. */
+  const char * template_name;
+  const char * actions[GDEFCORE_VIEWDEF_MAX_ACTIONS];
+  size_t action_count;
 };
+
+/* Whether a value at @p leaf is read as the record it names. */
+static inline int gdefcore_viewdef_followed(const VdLeaf * leaf) {
+  return leaf->fact == kFactNone && leaf->type == GDEFSTOR_FIELD_REFERENCE &&
+         leaf->target_count > 0 && !leaf->personal;
+}
 
 /* What the schema is read from: the committed types and enabled modules, and
  * what @ref changeset would add to them. */

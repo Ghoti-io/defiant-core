@@ -1852,6 +1852,249 @@ TEST_F(SizeRuns, AGrantOnTheLongestTypeNameIsSized) {
       gdefcore_access_declare(catalog_, &large));
 }
 
+/* ---- what a result carries ------------------------------------------------ */
+
+/* The rows of one prepared run, kept with their query. */
+struct Carried {
+  GDEFCORE_Result prepared = GDEFCORE_OK;
+  std::string why;
+  VdQuery * query = NULL;
+  VdRows * rows = NULL;
+};
+
+class CarriedRuns : public AccessRuns {
+ protected:
+  std::list<vdfx::Built> built_;
+
+  void Carry(const V & v, const std::string & who,
+      const std::vector<const char *> & actions, Carried * out) {
+    built_.emplace_back(v);
+    static const GDEFSTOR_QueryLanguage en = {"en", 2};
+    VdRequest q;
+    memset(&q, 0, sizeof q);
+    q.subjects = subjects_;
+    q.languages = &en;
+    q.language_count = 1;
+    q.request = Req(who, "");
+    q.actions = actions.data();
+    q.action_count = actions.size();
+    char why[400] = "";
+    out->prepared = gdefcore_viewdef_prepare(catalog_, &built_.back().def, &q,
+        &out->query, why, sizeof why);
+    out->why = why;
+    if (out->prepared != GDEFCORE_OK) {
+      return;
+    }
+    GDEFSTOR_NestedResult * r = NULL;
+    ASSERT_EQ(GDEFSTOR_OK,
+        gdefstor_nested_query(store_, kTenant, 1, &out->query->query, &r));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_viewdef_fetched(catalog_, out->query, r, &out->rows));
+  }
+
+  void Drop(Carried * c) {
+    gdefcore_viewdef_rows_free(catalog_, c->rows);
+    gdefcore_viewdef_query_free(c->query);
+  }
+
+  /* The record of step @p step of field @p field that @p row holds. */
+  static const VdRowRecord * RecordOf(const Carried & c, const VdRow & row,
+      size_t field, size_t step) {
+    const size_t node = c.query->paths[field].steps[step].record;
+    for (size_t i = 0; i < row.record_count; i++) {
+      if (row.records[i].node == node) {
+        return &row.records[i];
+      }
+    }
+    return NULL;
+  }
+
+  static std::string Text(const char * s) {
+    return s == NULL ? "-" : s;
+  }
+
+  /* The base row of record @p id. */
+  static const VdRow * BaseRow(const Carried & c, const std::string & id) {
+    for (size_t i = 0; c.rows != NULL && i < c.rows->count; i++) {
+      const VdRow & row = c.rows->rows[i];
+      if (row.node == 0 && row.record_count > 0 && row.records[0].id != NULL &&
+          id == row.records[0].id) {
+        return &row;
+      }
+    }
+    return NULL;
+  }
+
+  static std::string Cell(const VdCell & c) {
+    if (c.locked) {
+      return c.value.type == 0 ? "LOCKED" : "LOCKED with a value";
+    }
+    if (c.value.type == 0) {
+      return "";
+    }
+    return std::string((const char *)c.value.bytes, c.value.len);
+  }
+
+  void Point(const std::string & post, const char * field,
+      const std::string & to) {
+    const char * value[1] = {to.c_str()};
+    const size_t len[1] = {to.size()};
+    GDEFCORE_Value v = {sizeof(GDEFCORE_Value), field, strlen(field), value,
+        len, 1};
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_save(cs, post.data(), post.size(),
+                               "en", 2, &v, 1));
+    Apply(cs, NULL);
+  }
+};
+
+TEST_P(CarriedRuns, EachRowCarriesTheIdsOfItsRecords) {
+  Grant("reader", "Tags");
+  V v;
+  v.filters.clear();
+  v.fields = {"title", "author.username", "tags.label"};
+  Carried c;
+  Carry(v, other_, {}, &c);
+  ASSERT_EQ(GDEFCORE_OK, c.prepared) << c.why;
+  const VdRow * row = BaseRow(c, posts_[0]);
+  ASSERT_NE(nullptr, row);
+  EXPECT_STREQ("site.post", row->records[0].type);
+  const VdRowRecord * author = RecordOf(c, *row, 1, 0);
+  ASSERT_NE(nullptr, author);
+  EXPECT_EQ(accounts_[0], Text(author->id));
+  EXPECT_STREQ("core.account", author->type);
+  EXPECT_EQ(0, author->locked);
+  /* carol's account is not the reader's to see: no id, and no type. */
+  row = BaseRow(c, posts_[2]);
+  ASSERT_NE(nullptr, row);
+  author = RecordOf(c, *row, 1, 0);
+  ASSERT_NE(nullptr, author);
+  EXPECT_EQ(nullptr, author->id);
+  EXPECT_EQ(nullptr, author->type);
+  EXPECT_EQ(0, author->locked);
+  /* A list's item carries the record it names. */
+  size_t items = 0;
+  for (size_t i = 0; i < c.rows->count; i++) {
+    const VdRow & item = c.rows->rows[i];
+    if (item.node == 0) {
+      continue;
+    }
+    const VdRowRecord * tag = RecordOf(c, item, 2, 0);
+    ASSERT_NE(nullptr, tag);
+    ASSERT_EQ(1u, item.record_count);
+    EXPECT_STREQ("site.tag", tag->type);
+    EXPECT_NE(tags_.end(),
+        std::find(tags_.begin(), tags_.end(), Text(tag->id)));
+    items++;
+  }
+  EXPECT_GT(items, 0u);
+  Drop(&c);
+}
+
+TEST_P(CarriedRuns, TheDefinitionsActionsAndTheCallersAreBothAsked) {
+  V v;
+  v.filters.clear();
+  v.fields = {"title"};
+  v.actions = {"update", "read"};
+  Carried c;
+  Carry(v, author_, {"read"}, &c);
+  ASSERT_EQ(GDEFCORE_OK, c.prepared) << c.why;
+  ASSERT_EQ(2u, c.query->action_count);
+  EXPECT_STREQ("read", c.query->actions[0]);
+  EXPECT_STREQ("update", c.query->actions[1]);
+  const VdRow * row = BaseRow(c, posts_[0]);
+  ASSERT_NE(nullptr, row);
+  EXPECT_EQ(3u, row->actions);
+  Drop(&c);
+  Carried alone;
+  Carry(v, author_, {}, &alone);
+  ASSERT_EQ(GDEFCORE_OK, alone.prepared) << alone.why;
+  ASSERT_EQ(2u, alone.query->action_count);
+  row = BaseRow(alone, posts_[0]);
+  ASSERT_NE(nullptr, row);
+  EXPECT_EQ(3u, row->actions);
+  Drop(&alone);
+  v.actions = {"a", "b", "c", "d", "e"};
+  Carried full;
+  Carry(v, author_, {"e", "f", "g", "h"}, &full);
+  ASSERT_EQ(GDEFCORE_OK, full.prepared) << full.why;
+  EXPECT_EQ(8u, full.query->action_count);
+  Drop(&full);
+  Carried over;
+  Carry(v, author_, {"f", "g", "h", "i"}, &over);
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, over.prepared);
+  EXPECT_EQ("A run asks about at most 8 actions.", over.why);
+  Drop(&over);
+}
+
+/* A reference a callback refuses that had a value: no id, and every cell and
+ * list under it locked, whatever the record's own fields hold. */
+TEST_P(CarriedRuns, ARefusedReferenceLocksAllThatIsUnderIt) {
+  Grant("reader", "Tags");
+  const std::string lone = Make("site.tag", "", {{"label", {"lone"}}});
+  Point(posts_[0], "either", tags_[0]);
+  Point(posts_[1], "either", lone);
+  Point(posts_[2], "either", tags_[0]);
+  ModDef * m = NewMod("billing");
+  m->Perm("Paid either", "read", GDEFCORE_ACCESS_ANY, kPost, "either");
+  m->Callback("either", GDEFCORE_CALLBACK_FIELD, "Paid either", kPost,
+      "either", PaidCallback, &paid_, GDEFCORE_CALLBACK_CACHE_TOKEN,
+      GDEFCORE_CALLBACK_LOCKED);
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK,
+      Enable("billing",
+          {"Module billing decides Paid either per entity with its callback "
+           "either (field scope, high risk): its breadth cannot be judged."}))
+      << last_error_;
+  paid_.insert(posts_[2]);
+  V v;
+  v.filters.clear();
+  /* `either.username` is empty for a tag. */
+  v.fields = {"either.label", "either.username", "either",
+      "either.<site.post:tags>.title"};
+  Carried c;
+  Carry(v, other_, {}, &c);
+  ASSERT_EQ(GDEFCORE_OK, c.prepared) << c.why;
+  for (int p : {0, 1}) {
+    SCOPED_TRACE(p);
+    const VdRow * row = BaseRow(c, posts_[p]);
+    ASSERT_NE(nullptr, row);
+    EXPECT_EQ("LOCKED", Cell(row->cells[0]));
+    EXPECT_EQ("LOCKED", Cell(row->cells[1]));
+    EXPECT_EQ("LOCKED", Cell(row->cells[2]));
+    const VdRowRecord * record = RecordOf(c, *row, 0, 0);
+    ASSERT_NE(nullptr, record);
+    EXPECT_EQ(nullptr, record->id);
+    EXPECT_EQ(nullptr, record->type);
+    EXPECT_EQ(1, record->locked);
+    /* The lone tag has no posts, and its list says no less. */
+    EXPECT_EQ(1u, row->locked_count);
+  }
+  /* Allowed: the values, the id and which of its types it is. */
+  const VdRow * row = BaseRow(c, posts_[2]);
+  ASSERT_NE(nullptr, row);
+  EXPECT_EQ("red", Cell(row->cells[0]));
+  EXPECT_EQ("", Cell(row->cells[1]));
+  const VdRowRecord * record = RecordOf(c, *row, 0, 0);
+  ASSERT_NE(nullptr, record);
+  EXPECT_EQ(tags_[0], Text(record->id));
+  EXPECT_STREQ("site.tag", record->type);
+  EXPECT_EQ(0u, row->locked_count);
+  /* No reference: nothing was refused, so nothing is locked. */
+  row = BaseRow(c, posts_[3]);
+  ASSERT_NE(nullptr, row);
+  EXPECT_EQ("", Cell(row->cells[0]));
+  EXPECT_EQ("", Cell(row->cells[2]));
+  record = RecordOf(c, *row, 0, 0);
+  ASSERT_NE(nullptr, record);
+  EXPECT_EQ(nullptr, record->id);
+  EXPECT_EQ(0, record->locked);
+  EXPECT_EQ(0u, row->locked_count);
+  Drop(&c);
+}
+
 /* ---- callbacks ------------------------------------------------------------ */
 
 class CallbackRuns : public AccessRuns {
@@ -2281,6 +2524,8 @@ TEST_F(CountedRuns, TheNextRunReadsTheVersionsAgain) {
 INSTANTIATE_TEST_SUITE_P(Stores, AccessRuns,
     ::testing::ValuesIn(Backends()));
 INSTANTIATE_TEST_SUITE_P(Stores, CallbackRuns,
+    ::testing::ValuesIn(Backends()));
+INSTANTIATE_TEST_SUITE_P(Stores, CarriedRuns,
     ::testing::ValuesIn(Backends()));
 
 }  // namespace

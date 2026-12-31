@@ -130,8 +130,14 @@ extern "C" {
 #define GDEFCORE_VIEWDEF_MAX_STEPS 8
 /** Most moves from record to record, named paths expanded. */
 #define GDEFCORE_VIEWDEF_MAX_HOPS 8
-/** Most bytes of a label. */
+/** Most bytes of a label, and of a template's name. */
 #define GDEFCORE_VIEWDEF_MAX_LABEL 120
+/** Most row actions a definition names. */
+#define GDEFCORE_VIEWDEF_MAX_ACTIONS 8
+/** Most bytes of an action's name. */
+#define GDEFCORE_VIEWDEF_MAX_ACTION 64
+/** The template of a definition that names none. */
+#define GDEFCORE_VIEWDEF_DEFAULT_TEMPLATE "view-table"
 
 /** One sort key. */
 typedef struct GDEFCORE_ViewDef_SortKey {
@@ -231,6 +237,13 @@ typedef struct GDEFCORE_ViewDef_PathRule {
   int unpublished;
 } GDEFCORE_ViewDef_PathRule;
 
+/** One action a run answers for each row: whether the reader may do it. */
+typedef struct GDEFCORE_ViewDef_Action {
+  size_t size;       ///< `sizeof(GDEFCORE_ViewDef_Action)`.
+  const char * name; ///< The action, such as `update`.
+  size_t name_len;   ///< Length of @ref name.
+} GDEFCORE_ViewDef_Action;
+
 /** A view definition. Nothing is copied: the pointers are the caller's. */
 typedef struct GDEFCORE_ViewDef {
   size_t size;       ///< `sizeof(GDEFCORE_ViewDef)`.
@@ -256,6 +269,13 @@ typedef struct GDEFCORE_ViewDef {
   int unchecked;
   const GDEFCORE_ViewDef_PathRule * rules; ///< Path rules.
   size_t rule_count; ///< At most ::GDEFCORE_VIEWDEF_MAX_RULES.
+  /** The template the view is drawn with, by name; empty for
+   * ::GDEFCORE_VIEWDEF_DEFAULT_TEMPLATE. */
+  const char * template_name;
+  size_t template_name_len; ///< Length of @ref template_name.
+  /** The actions a run answers for each row, no two alike. */
+  const GDEFCORE_ViewDef_Action * actions;
+  size_t action_count; ///< At most ::GDEFCORE_VIEWDEF_MAX_ACTIONS.
 } GDEFCORE_ViewDef;
 
 /** A definition that has been checked. Opaque. */
