@@ -294,7 +294,10 @@ GDEFCORE_API GDEFCORE_Result gdefcore_template_validate(
  * that holds once its module operations and its kind edits are applied. When
  * it enables or disables a module, or edits a kind, every stored template
  * whose validity would change is listed too, as ::GDEFCORE_ISSUE_BREAKS, and
- * the change is rated high. The changeset is not changed.
+ * the change is rated high. So is each view the changeset would leave without
+ * the template it draws with (viewdef.h), one issue for each, with the view
+ * in the issue's name; the apply refuses such a changeset. The changeset is
+ * not changed.
  *
  * @param out_risk Receives ::GDEFCORE_RISK_LOW or ::GDEFCORE_RISK_HIGH. May be
  *   NULL.

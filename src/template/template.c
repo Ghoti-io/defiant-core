@@ -39,6 +39,7 @@
 #include <ghoti.io/defiant-core/asset.h>
 
 #include "template_internal.h"
+#include "../view/viewdef_internal.h"
 
 #include <ghoti.io/cutil/fiber.h>
 #include <ghoti.io/cutil/memory.h>
@@ -1846,6 +1847,22 @@ static int has_disable(const GDEFCORE_Changeset * cs) {
   return 0;
 }
 
+/* A view the changeset would leave without its template. */
+typedef struct LostViews {
+  GDEFCORE_Template_Report * rep;
+  int * breaks;
+} LostViews;
+
+static GDEFCORE_Result report_lost(void * ctx, const VdTemplateLoss * loss) {
+  LostViews * lost = (LostViews *)ctx;
+  *lost->breaks = 1;
+  return report_add(lost->rep, GDEFCORE_ISSUE_BREAKS, loss->template_name,
+      loss->template_name_len, 0, 0, loss->view, loss->view_len,
+      "The view %.*s draws with this template, which would %s.",
+      (int)(loss->view_len > 128 ? 128 : loss->view_len), loss->view,
+      loss->wrong_kind ? "not be of kind core.viewresult" : "not be there");
+}
+
 GDEFCORE_Result gdefcore_template_preview(GDEFCORE_Changeset * changeset,
     GDEFCORE_Template_Report ** out_report, int * out_risk) {
   GDEFCORE_Catalog * catalog;
@@ -2107,6 +2124,12 @@ GDEFCORE_Result gdefcore_template_preview(GDEFCORE_Changeset * changeset,
       }
     }
     gdefcore_module_declared_free(host, items);
+  }
+  /* 5. The views that would be left without the template they draw with,
+   * which the apply refuses (viewdef.h). */
+  if (rc == GDEFCORE_OK) {
+    LostViews lost = {rep, &breaks};
+    rc = gdefcore_viewdef_templates_lost(changeset, report_lost, &lost);
   }
   if (rc == GDEFCORE_OK) {
     rc = report_finish(rep);

@@ -973,6 +973,18 @@ static GDEFCORE_Result vet_stored(GDEFCORE_Changeset * changeset,
   return rc;
 }
 
+/* The first view left without its template is the refusal. */
+static GDEFCORE_Result refuse_lost(void * ctx, const VdTemplateLoss * loss) {
+  GDEFCORE_Changeset * changeset = (GDEFCORE_Changeset *)ctx;
+  char why[256];
+  (void)snprintf(why, sizeof why,
+      "it needs the template `%.*s`, which would %s.",
+      (int)(loss->template_name_len > 128 ? 128 : loss->template_name_len),
+      loss->template_name,
+      loss->wrong_kind ? "not be of kind core.viewresult" : "not be there");
+  return refuse(changeset, "View ", loss->view, loss->view_len, why);
+}
+
 GDEFCORE_Result gdefcore_viewdef_vet(GDEFCORE_Changeset * changeset) {
   GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(changeset);
   size_t touched = gdefcore_changeset_touched_count(changeset);
@@ -1067,5 +1079,9 @@ GDEFCORE_Result gdefcore_viewdef_vet(GDEFCORE_Changeset * changeset) {
     gcu_allocator_free(catalog->alloc, written[i].name);
   }
   gcu_allocator_free(catalog->alloc, written);
+  /* Every view keeps a template to draw with. */
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_viewdef_templates_lost(changeset, refuse_lost, changeset);
+  }
   return rc;
 }

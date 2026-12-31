@@ -28,6 +28,7 @@
 #define GHOTI_DEFCORE_TEST_VIEWDEF_FIXTURE_H
 
 #include "grants_fixture.h"
+#include "view_templates.h"
 
 #include <ghoti.io/defiant-core/viewdef.h>
 

@@ -2213,6 +2213,7 @@ TEST_P(CallbackRuns, AListIsNotChosenByAFieldOfAGovernedGroup) {
 
 TEST_P(CallbackRuns, TheConfirmationNamesAGovernedFieldReadUnchecked) {
   ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_declare(catalog_));
+  vdfx::StoreViewTemplates(catalog_);
   Billing();
   V v;
   v.name = "open";
@@ -2257,6 +2258,7 @@ TEST_P(CallbackRuns, ACreatorIsNotFoundByAGovernedPrincipal) {
  * views whose runs it will stop. */
 TEST_P(CallbackRuns, AnEnableNamesTheStoredViewsItWouldStop) {
   ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_declare(catalog_));
+  vdfx::StoreViewTemplates(catalog_);
   V v;
   v.name = "bylines";
   v.base = "core.account";

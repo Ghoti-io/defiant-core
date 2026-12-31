@@ -24,8 +24,9 @@
  *
  * What a write of a stored view, or of a grant, must pass beside resolving:
  * the permission to turn access checks off and the line that says what it
- * turned off, the step of a restore that takes checks off again, and the
- * check that nothing written is too large for a query on its own.
+ * turned off, the step of a restore that takes checks off again, the check
+ * that every view keeps the template it draws with, and the check that
+ * nothing written is too large for a query on its own.
  */
 
 #include <ghoti.io/defiant-core/access.h>
@@ -490,6 +491,304 @@ GDEFCORE_Result gdefcore_viewdef_hold_unchecked(GDEFCORE_Catalog * catalog,
     gdefcore_tree_free(draft);
   }
   gdefcore_ids_free(catalog, ids, count);
+  return rc;
+}
+
+/* ---- the templates views draw with -------------------------------------- */
+
+static const char kTemplateType[] = "core.template";
+static const char kResultKind[] = "core.viewresult";
+
+/* A template as a draw would find it: the fields render.c's template_load()
+ * reads, of the published entity. */
+typedef struct Drawing {
+  char * name; /* NULL: a draw finds nothing here */
+  size_t name_len;
+  int draws; /* it has a body, and the kind of a view's result */
+} Drawing;
+
+typedef struct Stored {
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  Drawing now;
+  Drawing left; /* as the changeset leaves it */
+} Stored;
+
+typedef struct Templates {
+  Stored * items; /* in the order a draw looks: what is new comes last */
+  size_t n;
+} Templates;
+
+static void templates_free(const GDEFCORE_Catalog * catalog, Templates * t) {
+  size_t i;
+  for (i = 0; i < t->n; i++) {
+    gcu_allocator_free(catalog->alloc, t->items[i].now.name);
+    gcu_allocator_free(catalog->alloc, t->items[i].left.name);
+  }
+  gcu_allocator_free(catalog->alloc, t->items);
+  memset(t, 0, sizeof *t);
+}
+
+/* The template @p id published, through @p changeset when it is not NULL. */
+static GDEFCORE_Result drawing_read(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_Changeset * changeset, const char * id, Drawing * out) {
+  GDEFCORE_Field_Values f[3];
+  static const char * const names[3] = {"name", "body", "kind"};
+  GDEFCORE_Result rc;
+  size_t i;
+  memset(out, 0, sizeof *out);
+  memset(f, 0, sizeof f);
+  for (i = 0; i < 3; i++) {
+    f[i].size = sizeof f[i];
+    f[i].field = names[i];
+    f[i].field_len = 4;
+  }
+  rc = gdefcore_entity_values_many(catalog, changeset,
+      GDEFCORE_VIEW_PUBLISHED, id, strlen(id), "en", 2, f, 3);
+  if (rc == GDEFCORE_ERR_INVALID) {
+    return GDEFCORE_OK; /* not there, or not published */
+  }
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  if (f[0].count > 0) {
+    out->name = (char *)gcu_allocator_calloc(catalog->alloc, 1,
+        f[0].lens[0] + 1);
+    if (out->name == NULL) {
+      rc = GDEFCORE_ERR_OOM;
+    } else {
+      memcpy(out->name, f[0].texts[0], f[0].lens[0]);
+      out->name_len = f[0].lens[0];
+      out->draws = f[1].count > 0 && f[2].count > 0 &&
+                   gdefcore_ent_span_eq(f[2].texts[0], f[2].lens[0],
+                       kResultKind, sizeof kResultKind - 1);
+    }
+  }
+  for (i = 0; i < 3; i++) {
+    gdefcore_values_free(catalog, f[i].texts, f[i].lens, f[i].count);
+  }
+  return rc;
+}
+
+/* Whether a draft written by @p op leaves what runs as it is: one beside a
+ * published record. *out is 0 for any other op. */
+static GDEFCORE_Result beside(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_Op * op, const char * id, int * out) {
+  GDEFCORE_EntLook look;
+  GDEFCORE_Result rc;
+  *out = 0;
+  if (op == NULL || op->kind != GDEFCORE_OP_DRAFT) {
+    return GDEFCORE_OK;
+  }
+  rc = gdefcore_ent_lookup(catalog, id, &look);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  *out = look.exists && look.published && !look.deleted;
+  return GDEFCORE_OK;
+}
+
+/* The op of @p changeset on the entity @p id, or NULL. */
+static const GDEFCORE_Op * op_on(const GDEFCORE_Changeset * changeset,
+    const char * id) {
+  size_t i;
+  for (i = 0; i < changeset->nops; i++) {
+    const GDEFCORE_Op * op = &changeset->ops[i];
+    if (op->kind != GDEFCORE_OP_DEFINE && op->id.p != NULL &&
+        gdefcore_ent_span_eq(op->id.p, op->id.n, id, strlen(id))) {
+      return op;
+    }
+  }
+  return NULL;
+}
+
+/* One template, now and as @p changeset leaves it. */
+static GDEFCORE_Result template_add(const GDEFCORE_Changeset * changeset,
+    Templates * t, const char * id) {
+  GDEFCORE_Catalog * catalog = changeset->catalog;
+  const GDEFCORE_Op * op = op_on(changeset, id);
+  Stored * s = &t->items[t->n];
+  GDEFCORE_Result rc;
+  memcpy(s->id, id, GDEFCORE_PUBLIC_ID_LEN);
+  rc = drawing_read(catalog, NULL, s->id, &s->now);
+  t->n += 1;
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  /* Where the op leaves no published template, nothing is read: a clear, an
+   * unpublish, and a revert of one that is not published. A draft changes
+   * nothing a draw reads: it stands beside a published template, and leaves
+   * any other unpublished. */
+  if (op == NULL || op->kind == GDEFCORE_OP_DRAFT) {
+    return drawing_read(catalog, NULL, s->id, &s->left);
+  }
+  if (op->kind == GDEFCORE_OP_SAVE || op->kind == GDEFCORE_OP_PUBLISH ||
+      (op->kind == GDEFCORE_OP_REVERT && s->now.name != NULL)) {
+    return drawing_read(catalog, changeset, s->id, &s->left);
+  }
+  return GDEFCORE_OK;
+}
+
+/* Every template, those the changeset makes included. */
+static GDEFCORE_Result templates_read(const GDEFCORE_Changeset * changeset,
+    Templates * t) {
+  GDEFCORE_Catalog * catalog = changeset->catalog;
+  char ** ids = NULL;
+  size_t count = 0;
+  size_t i;
+  size_t k;
+  GDEFCORE_Result rc = gdefcore_entity_ids(catalog, kTemplateType,
+      sizeof kTemplateType - 1, &ids, &count);
+  memset(t, 0, sizeof *t);
+  if (rc == GDEFCORE_OK) {
+    t->items = (Stored *)gcu_allocator_calloc(catalog->alloc,
+        count + changeset->nops + 1, sizeof *t->items);
+    if (t->items == NULL) {
+      rc = GDEFCORE_ERR_OOM;
+    }
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < count; i++) {
+    if (strlen(ids[i]) == GDEFCORE_PUBLIC_ID_LEN) {
+      rc = template_add(changeset, t, ids[i]);
+    }
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < changeset->nops; i++) {
+    const GDEFCORE_Op * op = &changeset->ops[i];
+    if (op->kind == GDEFCORE_OP_DEFINE || op->id.p == NULL ||
+        op->id.n != GDEFCORE_PUBLIC_ID_LEN ||
+        !of_type(op->type_name.p, op->type_name.n, kTemplateType)) {
+      continue;
+    }
+    for (k = 0; k < t->n; k++) {
+      if (gdefcore_ent_span_eq(t->items[k].id, GDEFCORE_PUBLIC_ID_LEN,
+              op->id.p, op->id.n)) {
+        break;
+      }
+    }
+    if (k == t->n) {
+      rc = template_add(changeset, t, op->id.p);
+    }
+  }
+  gdefcore_ids_free(catalog, ids, count);
+  return rc;
+}
+
+/* The first template of the name, which is the one a draw takes: NULL when
+ * there is none. */
+static const Drawing * template_named(const Templates * t, int left,
+    const char * name, size_t len) {
+  size_t i;
+  for (i = 0; i < t->n; i++) {
+    const Drawing * d = left ? &t->items[i].left : &t->items[i].now;
+    if (d->name != NULL &&
+        gdefcore_ent_span_eq(d->name, d->name_len, name, len)) {
+      return d;
+    }
+  }
+  return NULL;
+}
+
+/* Report @p def when the changeset leaves it no template to draw with. One
+ * that is not @p required, having none now, blocks nothing. */
+static GDEFCORE_Result template_of(const Templates * t,
+    const GDEFCORE_ViewDef * def, int required, VdTemplateLost lost,
+    void * ctx) {
+  VdTemplateLoss loss;
+  const Drawing * d;
+  memset(&loss, 0, sizeof loss);
+  loss.view = def->name;
+  loss.view_len = def->name_len;
+  loss.template_name = def->template_name;
+  loss.template_name_len = def->template_name_len;
+  if (def->template_name == NULL || def->template_name_len == 0) {
+    loss.template_name = GDEFCORE_VIEWDEF_DEFAULT_TEMPLATE;
+    loss.template_name_len = sizeof GDEFCORE_VIEWDEF_DEFAULT_TEMPLATE - 1;
+  }
+  d = template_named(t, 1, loss.template_name, loss.template_name_len);
+  if (d != NULL && d->draws) {
+    return GDEFCORE_OK;
+  }
+  loss.wrong_kind = d != NULL;
+  if (!required) {
+    d = template_named(t, 0, loss.template_name, loss.template_name_len);
+    if (d == NULL || !d->draws) {
+      return GDEFCORE_OK;
+    }
+  }
+  return lost(ctx, &loss);
+}
+
+GDEFCORE_Result gdefcore_viewdef_templates_lost(
+    const GDEFCORE_Changeset * changeset, VdTemplateLost lost, void * ctx) {
+  GDEFCORE_Catalog * catalog = changeset->catalog;
+  size_t touched = gdefcore_changeset_touched_count(changeset);
+  Templates t = {NULL, 0};
+  char ** ids = NULL;
+  size_t nids = 0;
+  size_t i;
+  int templates = 0;
+  int views = 0;
+  int kind = 0;
+  GDEFCORE_Result rc;
+  /* A restore writes what was there, and a module's enable, disable or
+   * update is never refused for a stored view. */
+  if (changeset->views_held ||
+      gdefcore_changeset_module_count(changeset) > 0) {
+    return GDEFCORE_OK;
+  }
+  for (i = 0; i < touched; i++) {
+    const char * type = NULL;
+    size_t type_len = 0;
+    if (gdefcore_changeset_touched_at(changeset, i, NULL, NULL, &type,
+            &type_len, NULL) == GDEFCORE_OK) {
+      templates |= of_type(type, type_len, kTemplateType);
+      views |= of_type(type, type_len, kViewType);
+    }
+  }
+  if (!templates && !views) {
+    return GDEFCORE_OK;
+  }
+  rc = templates_read(changeset, &t);
+  /* The views written: what each will be must have its template. */
+  for (i = 0; rc == GDEFCORE_OK && i < touched; i++) {
+    char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+    GDEFCORE_ViewDef * def = NULL;
+    rc = written_view(changeset, i, id, &def);
+    if (rc == GDEFCORE_OK && def != NULL) {
+      int stands = 0;
+      /* A draft beside a published view changes nothing that runs. */
+      rc = beside(catalog, op_on(changeset, id), id, &stands);
+      if (rc == GDEFCORE_OK && !stands) {
+        rc = template_of(&t, def, 1, lost, ctx);
+      }
+    }
+    gdefcore_viewdef_def_free(def);
+  }
+  /* The views that stand: only a template written can take one away. */
+  if (rc == GDEFCORE_OK && templates &&
+      gdefcore_type_kind(catalog, kViewType, sizeof kViewType - 1, &kind) ==
+          GDEFCORE_OK) {
+    rc = gdefcore_entity_ids(catalog, kViewType, sizeof kViewType - 1, &ids,
+        &nids);
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < nids; i++) {
+    GDEFCORE_ViewDef * def = NULL;
+    const GDEFCORE_Op * op = op_on(changeset, ids[i]);
+    int stands = 0;
+    /* One removed is gone, and one written was judged above. An unpublished
+     * view is stored still, and so is one with a draft beside it. */
+    rc = beside(catalog, op, ids[i], &stands);
+    if (rc != GDEFCORE_OK ||
+        (op != NULL && op->kind != GDEFCORE_OP_UNPUBLISH && !stands)) {
+      continue;
+    }
+    rc = stored_view(catalog, ids[i], 0, NULL, &def);
+    if (rc == GDEFCORE_OK && def != NULL) {
+      rc = template_of(&t, def, 0, lost, ctx);
+    }
+    gdefcore_viewdef_def_free(def);
+  }
+  gdefcore_ids_free(catalog, ids, nids);
+  templates_free(catalog, &t);
   return rc;
 }
 

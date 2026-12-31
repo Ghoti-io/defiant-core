@@ -57,6 +57,7 @@
 
 #include "keystore_rig.h"
 #include "size_structs.h"
+#include "view_templates.h"
 extern "C" {
 #include "../src/entity/entity_internal.h"
 }
@@ -1142,6 +1143,7 @@ TEST_F(Restore, ARestoredGrantToAStateIsHeldForItsTypedConfirmation) {
 TEST_F(Restore, ARestoredViewWithChecksOffIsHeldWithThemOn) {
   Populate();
   ASSERT_FALSE(HasFatalFailure());
+  vdfx::StoreViewTemplates(catalog_, {"view-table", "view-list"});
   GDEFCORE_ViewDef_Field field = {sizeof field, "title", 5, NULL, 0};
   GDEFCORE_ViewDef def;
   gdefcore_viewdef_init(&def);
@@ -1208,6 +1210,7 @@ TEST_F(Restore, ARestoredViewWithChecksOffIsHeldWithThemOn) {
 TEST_F(Restore, AHeldViewKeepsItsDraftAndTheRestOfIt) {
   Populate();
   ASSERT_FALSE(HasFatalFailure());
+  vdfx::StoreViewTemplates(catalog_, {"view-table", "view-list"});
   const struct {
     const char * name, * base, * shown;
     int whole;

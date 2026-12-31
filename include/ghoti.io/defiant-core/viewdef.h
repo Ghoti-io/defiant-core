@@ -270,7 +270,9 @@ typedef struct GDEFCORE_ViewDef {
   const GDEFCORE_ViewDef_PathRule * rules; ///< Path rules.
   size_t rule_count; ///< At most ::GDEFCORE_VIEWDEF_MAX_RULES.
   /** The template the view is drawn with, by name; empty for
-   * ::GDEFCORE_VIEWDEF_DEFAULT_TEMPLATE. */
+   * ::GDEFCORE_VIEWDEF_DEFAULT_TEMPLATE. A stored view's template must exist
+   * and be of kind `core.viewresult`: an apply refuses a changeset that would
+   * leave it without one. */
   const char * template_name;
   size_t template_name_len; ///< Length of @ref template_name.
   /** The actions a run answers for each row, no two alike. */

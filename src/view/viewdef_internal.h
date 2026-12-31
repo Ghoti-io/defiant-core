@@ -338,6 +338,26 @@ GDEFCORE_Result gdefcore_viewdef_resolve_from(GDEFCORE_Catalog * catalog,
  * (viewdef.c). */
 GDEFCORE_Result gdefcore_viewdef_vet(GDEFCORE_Changeset * changeset);
 
+/* A view a changeset would leave without the template it draws with. */
+typedef struct VdTemplateLoss {
+  const char * view;
+  size_t view_len;
+  const char * template_name; /* the default when the view names none */
+  size_t template_name_len;
+  int wrong_kind; /* there is one of that name, which cannot draw a view */
+} VdTemplateLoss;
+
+typedef GDEFCORE_Result (*VdTemplateLost)(void * ctx,
+    const VdTemplateLoss * loss);
+
+/* Judged on what @p changeset leaves, with a template looked for as a draw
+ * looks for it: every view it writes must find one, and every stored view
+ * that finds one now must still. @p lost is called for each that would not,
+ * and an answer that is not ::GDEFCORE_OK stops the walk and is returned. A
+ * restore and a changeset with a module operation report none. */
+GDEFCORE_Result gdefcore_viewdef_templates_lost(
+    const GDEFCORE_Changeset * changeset, VdTemplateLost lost, void * ctx);
+
 /* ---- access checks off (viewdef_apply.c) -------------------------------- */
 
 /* Whether @p def turns access checks off anywhere. */

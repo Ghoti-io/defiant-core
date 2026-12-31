@@ -151,6 +151,26 @@ Both are checked by their form only, are kept with the stored definition and
 are part of the explain text. A run asks the definition's actions and the
 caller's together and refuses more than eight of them.
 
+#### The template it draws with
+
+The template, `view-table` for a definition that names none, has to exist and
+be of kind `core.viewresult`. It is looked for as the draw looks for it: by
+name, among the published templates, with a body. The apply judges this on
+what the changeset leaves, and refuses, naming the view:
+
+- a save, a publish of a draft, an undo or a scheduled publish of a view that
+  would be left without its template;
+- a change to the templates that would leave a stored view without the one it
+  draws with now: a delete, a rename, a change of kind, an undo, a publish of
+  a draft or an unpublish. An unpublished view is stored still.
+
+A draft beside a published template or view changes nothing until it is
+published. Removing a view and its template in one changeset is allowed.
+Unpublishing a view, a changeset that enables, disables or updates a module,
+and a restore are not refused for this, and a view that has no template
+already blocks nothing. `gdefcore_template_preview()` lists the views a
+changeset would leave without their template, as `GDEFCORE_ISSUE_BREAKS`.
+
 Writing one takes the permission `core.view.edit`, decided before anything is
 said about what was sent. The apply checks every view a changeset writes,
 whether it was staged by that call, by a save of the entity, by publishing a

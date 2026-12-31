@@ -39,6 +39,7 @@
 
 #include "declare_languages.h"
 
+#include "../src/entity/entity_internal.h"
 #include "../src/view/viewdef_query.h"
 
 #include "../src/view/viewdef_internal.h"
@@ -48,6 +49,7 @@
 
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1333,6 +1335,15 @@ const char kViewDef[] = "core.viewdef";
 
 class StoredViews : public ViewModules {
  protected:
+  /* A view that names no template draws with `view-table`, which has to be
+   * there for it to be saved. */
+  void SetUp() override {
+    ViewModules::SetUp();
+    if (!HasFatalFailure()) {
+      vdfx::StoreViewTemplates(catalog_);
+    }
+  }
+
   GDEFCORE_Changeset * Changeset() {
     GDEFCORE_Changeset * cs = NULL;
     EXPECT_EQ(GDEFCORE_OK,
@@ -1462,6 +1473,7 @@ TEST_F(StoredViews, AStoredViewReadsBackAsItWasAccepted) {
   v.Filter("(= (path \"score\") \"5\")", 1);
   v.permission = "";
   v.template_name = "blog.calendar";
+  vdfx::NewTemplate(catalog_, v.template_name);
   v.actions = {"update", "delete"};
   const std::string explained = Explain(v);
   ASSERT_EQ("", Why(v));
@@ -2213,6 +2225,241 @@ TEST_F(StoredViews, AModuleChangesetThatBreaksAViewStillApplies) {
           f, 2));
   EXPECT_EQ("", Apply(cs, "blog\nsite.review"));
   EXPECT_NE(std::string::npos, ExplainStored("reviews").find("note"));
+}
+
+/* ---- the template a view draws with --------------------------------------- */
+
+const char kTemplates[] = "core.template";
+const char kTemplateAndView[] = "core.template\ncore.viewdef";
+
+/* The view `drawn`, which draws with the template `mine`. */
+class TemplateViews : public StoredViews {
+ protected:
+  std::string mine_;
+
+  void SetUp() override {
+    StoredViews::SetUp();
+    if (HasFatalFailure()) {
+      return;
+    }
+    vdfx::DeclareKind(catalog_, "core.pane", "title text The title.");
+    mine_ = vdfx::NewTemplate(catalog_, "mine");
+    ASSERT_EQ("", Store(Drawn("drawn", "mine")));
+  }
+
+  static V Drawn(const std::string & name, const std::string & with) {
+    V v = Named_(name);
+    v.template_name = with;
+    return v;
+  }
+
+  static std::string Missing(const std::string & view,
+      const std::string & tmpl) {
+    return "View `" + view + "`: it needs the template `" + tmpl +
+        "`, which would not be there.";
+  }
+
+  static std::string WrongKind(const std::string & view,
+      const std::string & tmpl) {
+    return "View `" + view + "`: it needs the template `" + tmpl +
+        "`, which would not be of kind core.viewresult.";
+  }
+
+  /* The template @p id saved as @p name of @p kind, published or as a draft:
+   * "" when it applied. */
+  std::string Save(const std::string & id, const std::string & name,
+      const std::string & kind = "core.viewresult", bool draft = false,
+      const std::string & body = "x") {
+    GDEFCORE_Changeset * cs = Changeset();
+    vdfx::StageTemplate(cs, id, name, body, kind, draft);
+    return Apply(cs, kTemplates);
+  }
+
+  std::string Clear(const std::string & id, const char * type = kTemplates) {
+    GDEFCORE_Changeset * cs = Changeset();
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_clear(cs, id.data(), id.size()));
+    return Apply(cs, type);
+  }
+
+  std::string Op(const std::string & id, int publish,
+      const char * type = kTemplates) {
+    GDEFCORE_Changeset * cs = Changeset();
+    EXPECT_EQ(GDEFCORE_OK,
+        (publish ? gdefcore_entity_publish : gdefcore_entity_unpublish)(cs,
+            id.data(), id.size()));
+    return Apply(cs, type);
+  }
+
+  std::string Revert(const std::string & id, const char * type = kTemplates,
+      uint64_t seq = 0) {
+    GDEFCORE_Changeset * cs = NULL;
+    EXPECT_EQ(GDEFCORE_OK,
+        seq == 0
+            ? gdefcore_changeset_revert(catalog_, id.data(), id.size(), NULL,
+                  0, &cs)
+            : gdefcore_changeset_revert_to(catalog_, id.data(), id.size(),
+                  seq, NULL, 0, &cs));
+    return cs == NULL ? "no changeset" : Apply(cs, type);
+  }
+};
+
+TEST_F(TemplateViews, ASavedViewHasATemplateOfTheKind) {
+  EXPECT_EQ(Missing("other", "nowhere"), Store(Drawn("other", "nowhere")));
+  vdfx::NewTemplate(catalog_, "pane", "core.pane");
+  EXPECT_EQ(WrongKind("other", "pane"), Store(Drawn("other", "pane")));
+  EXPECT_EQ(std::vector<std::string>{"drawn"}, Names());
+  EXPECT_EQ("", Store(Drawn("other", "mine")));
+}
+
+TEST_F(TemplateViews, AViewThatNamesNoTemplateNeedsViewTable) {
+  ASSERT_EQ("", Store(Named_("plain")));
+  const std::string table = vdfx::TemplateId(catalog_, "view-table");
+  EXPECT_EQ(Missing("plain", "view-table"), Clear(table));
+  EXPECT_EQ(Missing("plain", "view-table"), Save(table, "old-table"));
+  ASSERT_EQ("", Op(IdOf("plain"), 0, kViewDef));
+  ASSERT_EQ("", Clear(IdOf("plain"), kViewDef));
+  EXPECT_EQ("", Clear(table));
+  /* With none, it is not saved at all. */
+  EXPECT_EQ(Missing("late", "view-table"), Store(Named_("late")));
+}
+
+TEST_F(TemplateViews, ATemplateAViewNamesIsNotTakenAway) {
+  EXPECT_EQ(Missing("drawn", "mine"), Clear(mine_));
+  EXPECT_EQ(Missing("drawn", "mine"), Save(mine_, "renamed"));
+  EXPECT_EQ(WrongKind("drawn", "mine"), Save(mine_, "mine", "core.pane"));
+  EXPECT_EQ(Missing("drawn", "mine"), Op(mine_, 0));
+  /* One revision: a revert clears it. */
+  EXPECT_EQ(Missing("drawn", "mine"), Revert(mine_));
+  /* What leaves it drawing is applied. */
+  EXPECT_EQ("", Save(mine_, "mine", "core.viewresult", false, "other"));
+  EXPECT_EQ("", Clear(vdfx::NewTemplate(catalog_, "unused")));
+}
+
+TEST_F(TemplateViews, ARevertIsJudgedOnWhatItBrings) {
+  const std::string id = vdfx::NewTemplate(catalog_, "first");
+  ASSERT_EQ("", Save(id, "second"));
+  ASSERT_EQ("", Store(Drawn("later", "second")));
+  EXPECT_EQ(Missing("later", "second"), Revert(id));
+  const std::string kinds = vdfx::NewTemplate(catalog_, "third", "core.pane");
+  ASSERT_EQ("", Save(kinds, "third"));
+  ASSERT_EQ("", Store(Drawn("last", "third")));
+  EXPECT_EQ(WrongKind("last", "third"), Revert(kinds));
+}
+
+TEST_F(TemplateViews, ADraftChangesNothingUntilItIsPublished) {
+  ASSERT_EQ("", Save(mine_, "renamed", "core.viewresult", true));
+  EXPECT_EQ(Missing("drawn", "mine"), Op(mine_, 1));
+  ASSERT_EQ("", Save(mine_, "mine", "core.pane", true));
+  EXPECT_EQ(WrongKind("drawn", "mine"), Op(mine_, 1));
+}
+
+TEST_F(TemplateViews, APublishedViewHasATemplateToo) {
+  const std::string id = IdOf("drawn");
+  GDEFCORE_Tree * tree = NULL;
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_tree(catalog_, NULL, GDEFCORE_VIEW_CURRENT, id.data(),
+          id.size(), "en", 2, &tree));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_tree_set(tree, 0, "template", 8, "nowhere", 7));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_tree_save_draft(cs, id.data(), id.size(), "en", 2, tree));
+  gdefcore_tree_free(tree);
+  /* The draft stands beside the view that runs. */
+  ASSERT_EQ("", Apply(cs, kViewDef));
+  EXPECT_EQ(Missing("drawn", "nowhere"), Op(id, 1, kViewDef));
+  EXPECT_EQ(Missing("drawn", "mine"), Clear(mine_));
+}
+
+TEST_F(TemplateViews, ARevertedViewHasATemplateToo) {
+  vdfx::NewTemplate(catalog_, "newer");
+  ASSERT_EQ("", Store(Drawn("drawn", "newer")));
+  ASSERT_EQ("", Clear(mine_));
+  EXPECT_EQ(Missing("drawn", "mine"), Revert(IdOf("drawn"), kViewDef));
+}
+
+TEST_F(TemplateViews, AViewAndItsTemplateAreRemovedTogether) {
+  const std::string id = IdOf("drawn");
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_clear(cs, mine_.data(),
+                             mine_.size()));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_clear(cs, id.data(), id.size()));
+  EXPECT_EQ("", Apply(cs, kTemplateAndView));
+  EXPECT_TRUE(Names().empty());
+}
+
+/* What the changeset leaves is what is judged: the name passes to another
+ * template, and a view moves off the one removed. */
+TEST_F(TemplateViews, OneChangesetMayReplaceWhatIsDrawnWith) {
+  const std::string other = vdfx::NewTemplate(catalog_, "spare");
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_clear(cs, mine_.data(),
+                             mine_.size()));
+  vdfx::StageTemplate(cs, other, "mine", "x", "core.viewresult");
+  EXPECT_EQ("", Apply(cs, kTemplates));
+  cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_clear(cs, other.data(),
+                             other.size()));
+  const V moved = Drawn("drawn", "view-table"); /* Built points into it */
+  Built built(moved);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &built.def));
+  EXPECT_EQ("", Apply(cs, kTemplateAndView));
+}
+
+/* An unpublished view is stored still; taking it offline is not refused, and
+ * neither is a change beside one that had no template already. */
+TEST_F(TemplateViews, TakingAViewOfflineIsNeverRefused) {
+  const std::string id = IdOf("drawn");
+  EXPECT_EQ("", Op(id, 0, kViewDef));
+  EXPECT_EQ(Missing("drawn", "mine"), Clear(mine_));
+  ASSERT_EQ("", Op(id, 1, kViewDef));
+  /* Left without its template by a write no apply checks. */
+  GDEFCORE_Changeset * cs = Changeset();
+  cs->views_held = 1;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_clear(cs, mine_.data(),
+                             mine_.size()));
+  ASSERT_EQ("", Apply(cs, kTemplates));
+  EXPECT_EQ("", Op(id, 0, kViewDef));
+  EXPECT_EQ(Missing("drawn", "mine"), Op(id, 1, kViewDef));
+  /* Broken already, it blocks nothing. */
+  EXPECT_EQ("", Clear(vdfx::NewTemplate(catalog_, "unused")));
+}
+
+/* A restore writes as it found things (its changesets hold the views), and a
+ * module's changeset is never refused for a stored view. */
+TEST_F(TemplateViews, ARestoreAndAModuleChangesetAreNeverRefused) {
+  On(Blog());
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_module_disable(host_, cs, "blog", 4));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_clear(cs, mine_.data(),
+                             mine_.size()));
+  EXPECT_EQ("", Apply(cs, "blog\ncore.template"));
+}
+
+TEST_F(TemplateViews, ThePreviewListsTheViewsAChangeWouldBreak) {
+  ASSERT_EQ("", Store(Drawn("second", "mine")));
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_clear(cs, mine_.data(),
+                             mine_.size()));
+  GDEFCORE_Template_Report * report = NULL;
+  int risk = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_template_preview(cs, &report, &risk));
+  EXPECT_EQ(GDEFCORE_RISK_HIGH, risk);
+  std::set<std::string> views;
+  for (size_t i = 0; i < gdefcore_template_report_count(report); i++) {
+    GDEFCORE_Template_Issue issue;
+    memset(&issue, 0, sizeof issue);
+    issue.size = sizeof issue;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_template_report_at(report, i, &issue));
+    EXPECT_EQ(GDEFCORE_ISSUE_BREAKS, issue.reason);
+    EXPECT_EQ("mine", std::string(issue.template_name,
+                          issue.template_name_len));
+    views.insert(std::string(issue.name, issue.name_len));
+  }
+  EXPECT_EQ((std::set<std::string>{"drawn", "second"}), views);
+  gdefcore_template_report_free(report);
+  gdefcore_changeset_destroy(cs);
 }
 
 }  // namespace
