@@ -628,6 +628,10 @@
 #define gdefcore_restore_edition GHOTIIO_DEFCORE(gdefcore_restore_edition)
 #define gdefcore_restore_held_count GHOTIIO_DEFCORE(gdefcore_restore_held_count)
 #define gdefcore_restore_held GHOTIIO_DEFCORE(gdefcore_restore_held)
+#define gdefcore_restore_held_view_count \
+  GHOTIIO_DEFCORE(gdefcore_restore_held_view_count)
+#define gdefcore_restore_held_view \
+  GHOTIIO_DEFCORE(gdefcore_restore_held_view)
 #define gdefcore_restore_migrated_count \
   GHOTIIO_DEFCORE(gdefcore_restore_migrated_count)
 #define gdefcore_restore_free GHOTIIO_DEFCORE(gdefcore_restore_free)

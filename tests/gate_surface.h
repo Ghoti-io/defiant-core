@@ -746,6 +746,8 @@ static const Surface kSurface[] = {
     {"gdefcore_restore_edition", "P"},
     {"gdefcore_restore_held_count", "P"},
     {"gdefcore_restore_held", "P"},
+    {"gdefcore_restore_held_view_count", "P"},
+    {"gdefcore_restore_held_view", "P"},
     {"gdefcore_restore_migrated_count", "P"},
     {"gdefcore_restore_free", "P"},
     {"gdefcore_subject_key", "RA"},

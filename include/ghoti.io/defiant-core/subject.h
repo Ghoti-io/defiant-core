@@ -525,6 +525,16 @@ typedef struct GDEFCORE_Restore_Held {
   size_t sentence_len;        ///< Length of @ref sentence.
 } GDEFCORE_Restore_Held;
 
+/** One stored view a restore took access checks off out of (viewdef.h).
+ * Begins with @ref size. Texts are borrowed until the report is freed. */
+typedef struct GDEFCORE_Restore_Held_View {
+  size_t size;           ///< `sizeof(GDEFCORE_Restore_Held_View)`.
+  const char * view;     ///< The view's name.
+  size_t view_len;       ///< Length of @ref view.
+  const char * sentence; ///< What was held and how to apply it.
+  size_t sentence_len;   ///< Length of @ref sentence.
+} GDEFCORE_Restore_Held_View;
+
 /**
  * @brief Restore a backup pair into an empty tenant, in AD-23's order, all
  * before it returns (story S8).
@@ -554,7 +564,10 @@ typedef struct GDEFCORE_Restore_Held {
  * held back (gdefcore_access_hold_for_confirmation()): rated, reported in words,
  * and not applied, because granting it is what the admin edit asks a typed
  * confirmation for; the caller applies one with that confirmation through
- * gdefcore_access_grant(); (3) the forward migrations: every component whose
+ * gdefcore_access_grant(); and every stored view with access checks off
+ * (viewdef.h) is written back with them on and reported
+ * (gdefcore_restore_held_view()), its history keeping what it was; (3) the
+ * forward migrations: every component whose
  * data is at an older schema version than the installed one is brought
  * forward by gdefcore_schema_migrate(), the path a live upgrade takes, its
  * steps dated @p when_ms (what was written keeps its shape and its stamp and
@@ -616,6 +629,19 @@ GDEFCORE_API size_t gdefcore_restore_held_count(
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_restore_held(
     const GDEFCORE_Restore * report, size_t index, GDEFCORE_Restore_Held * out);
+
+/** @return How many stored views the restore turned access checks on in. */
+GDEFCORE_API size_t gdefcore_restore_held_view_count(
+    const GDEFCORE_Restore * report);
+
+/**
+ * @brief Held view @p index, in the order the restore found them.
+ * @param out Its @ref GDEFCORE_Restore_Held_View::size is set by the caller.
+ * @return ::GDEFCORE_OK, or ::GDEFCORE_ERR_INVALID past the end.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_restore_held_view(
+    const GDEFCORE_Restore * report, size_t index,
+    GDEFCORE_Restore_Held_View * out);
 
 /** @return How many forward steps the restore's migrations applied. */
 GDEFCORE_API size_t gdefcore_restore_migrated_count(

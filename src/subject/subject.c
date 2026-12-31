@@ -38,12 +38,15 @@
 /* clock_gettime(): timespec_get() is not declared on every target. */
 #define _POSIX_C_SOURCE 200809L
 
+#include <ghoti.io/defiant-core/view.h>
+#include <ghoti.io/defiant-core/viewdef.h>
 #include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/subject.h>
 
 #include "subject_internal.h"
 #include "../entity/layers.h"
 #include "../language/language_internal.h"
+#include "../view/viewdef_internal.h"
 
 #include <ghoti.io/archive/reader.h>
 #include <ghoti.io/archive/stream.h>
@@ -2714,6 +2717,13 @@ typedef struct RestoreHeld {
   size_t sentence_len;
 } RestoreHeld;
 
+typedef struct RestoreHeldView {
+  char * view;
+  size_t view_len;
+  char * sentence;
+  size_t sentence_len;
+} RestoreHeldView;
+
 struct GDEFCORE_Restore {
   const GDEFCORE_Allocator * alloc;
   char * reason;
@@ -2723,6 +2733,9 @@ struct GDEFCORE_Restore {
   RestoreHeld * held;
   size_t nheld;
   size_t cap;
+  RestoreHeldView * views;
+  size_t nviews;
+  size_t views_cap;
   size_t migrated;
 };
 
@@ -2814,6 +2827,25 @@ GDEFCORE_Result gdefcore_restore_held(const GDEFCORE_Restore * report,
   return GDEFCORE_OK;
 }
 
+size_t gdefcore_restore_held_view_count(const GDEFCORE_Restore * report) {
+  return report == NULL ? 0 : report->nviews;
+}
+
+GDEFCORE_Result gdefcore_restore_held_view(const GDEFCORE_Restore * report,
+    size_t index, GDEFCORE_Restore_Held_View * out) {
+  const RestoreHeldView * h;
+  if (report == NULL || out == NULL || out->size != sizeof *out ||
+      index >= report->nviews) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  h = &report->views[index];
+  out->view = h->view;
+  out->view_len = h->view_len;
+  out->sentence = h->sentence;
+  out->sentence_len = h->sentence_len;
+  return GDEFCORE_OK;
+}
+
 size_t gdefcore_restore_migrated_count(const GDEFCORE_Restore * report) {
   return report == NULL ? 0 : report->migrated;
 }
@@ -2830,6 +2862,11 @@ void gdefcore_restore_free(GDEFCORE_Restore * report) {
     gcu_allocator_free(report->alloc, report->held[i].sentence);
   }
   gcu_allocator_free(report->alloc, report->held);
+  for (i = 0; i < report->nviews; i++) {
+    gcu_allocator_free(report->alloc, report->views[i].view);
+    gcu_allocator_free(report->alloc, report->views[i].sentence);
+  }
+  gcu_allocator_free(report->alloc, report->views);
   gcu_allocator_free(report->alloc, report->reason);
   gcu_allocator_free(report->alloc, report);
 }
@@ -3006,6 +3043,52 @@ static GDEFCORE_Result on_held(void * ctx, const GDEFCORE_Access_Held * h) {
   return GDEFCORE_OK;
 }
 
+/* One stored view that had access checks off, now held: kept in the report
+ * with a sentence. */
+static GDEFCORE_Result on_held_view(void * ctx, const char * name,
+    size_t name_len) {
+  GDEFCORE_Restore * r = (GDEFCORE_Restore *)ctx;
+  RestoreHeldView * slot;
+  char view[96];
+  char text[512];
+  int n;
+  if (r == NULL) {
+    return GDEFCORE_OK; /* held all the same; nobody asked to be told */
+  }
+  if (r->nviews == r->views_cap) {
+    size_t cap = r->views_cap == 0 ? 4 : r->views_cap * 2;
+    RestoreHeldView * next = (RestoreHeldView *)gcu_allocator_realloc(
+        r->alloc, r->views, cap * sizeof *next);
+    if (next == NULL) {
+      return GDEFCORE_ERR_OOM;
+    }
+    r->views = next;
+    r->views_cap = cap;
+  }
+  shown(view, sizeof view, name, name_len);
+  n = snprintf(text, sizeof text,
+      "The snapshot holds the view \"%s\" with access checks off, and it was "
+      "restored with them on. To turn them off again, someone who holds "
+      "%s writes the view again, or reverts it to what the snapshot held.",
+      view, GDEFCORE_VIEW_UNCHECKED);
+  if (n <= 0 || (size_t)n >= sizeof text) {
+    return GDEFCORE_ERR_INTERNAL;
+  }
+  slot = &r->views[r->nviews];
+  memset(slot, 0, sizeof *slot);
+  slot->view = dup_n(r->alloc, name, name_len);
+  slot->sentence = dup_n(r->alloc, text, (size_t)n);
+  if (slot->view == NULL || slot->sentence == NULL) {
+    gcu_allocator_free(r->alloc, slot->view);
+    gcu_allocator_free(r->alloc, slot->sentence);
+    return GDEFCORE_ERR_OOM;
+  }
+  slot->view_len = name_len;
+  slot->sentence_len = (size_t)n;
+  r->nviews += 1;
+  return GDEFCORE_OK;
+}
+
 /* Step 2: the data set into the empty tenant, and every grant it gives a
  * state held back for its confirmation (AD-11, AD-37): imported data passes
  * the rating the admin edit does, and what that edit would ask to confirm is
@@ -3037,6 +3120,10 @@ static GDEFCORE_Result import_data(GDEFCORE_Subjects * subjects,
      * which modules are enabled is in the data that was just imported. */
     gdefcore_catalog_bind_host(catalog, host);
     rc = gdefcore_access_hold_for_confirmation(catalog, on_held, report);
+    if (rc == GDEFCORE_OK) {
+      /* And every stored view with access checks off has them on again. */
+      rc = gdefcore_viewdef_hold_unchecked(catalog, on_held_view, report);
+    }
     gdefcore_catalog_bind_host(catalog, NULL);
   }
   gdefcore_catalog_destroy(catalog);

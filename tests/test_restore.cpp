@@ -1134,6 +1134,61 @@ TEST_F(Restore, ARestoredGrantToAStateIsHeldForItsTypedConfirmation) {
  * holds nothing (access-conditions story A7). What a restore brings in is
  * not applied silently: it is taken out of its role, reported in words and
  * applied only when someone grants it again; the role keeps the rest. */
+/* A stored view with access checks off comes back with them on: nobody
+ * confirmed it here. */
+TEST_F(Restore, ARestoredViewWithChecksOffIsHeldWithThemOn) {
+  Populate();
+  ASSERT_FALSE(HasFatalFailure());
+  GDEFCORE_ViewDef_Field field = {sizeof field, "title", 5, NULL, 0};
+  GDEFCORE_ViewDef def;
+  gdefcore_viewdef_init(&def);
+  def.name = "open";
+  def.name_len = 4;
+  def.base = kPost;
+  def.base_len = strlen(kPost);
+  def.fields = &field;
+  def.field_count = 1;
+  def.unchecked = 1;
+  GDEFCORE_Changeset * cs = NULL;
+  const char * confirm =
+      "core.viewdef\nView `open`: access checks are off for the whole view.";
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &def));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_apply(cs, confirm, strlen(confirm)));
+  gdefcore_changeset_destroy(cs);
+  Bytes data = Snapshot();
+  Bytes keys = Keyset();
+  for (int backend : Backends()) {
+    SCOPED_TRACE(BackendName(backend));
+    Dest d(backend);
+    d.Install(Blog<1>);
+    GDEFCORE_Restore * report = NULL;
+    ASSERT_EQ(GDEFCORE_OK, RestoreInto(&d, data, keys, &report))
+        << Reason(report);
+    ASSERT_EQ(1u, gdefcore_restore_held_view_count(report));
+    GDEFCORE_Restore_Held_View held;
+    memset(&held, 0, sizeof held);
+    held.size = sizeof held;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_restore_held_view(report, 0, &held));
+    EXPECT_EQ("open", std::string(held.view, held.view_len));
+    EXPECT_NE(std::string::npos,
+        std::string(held.sentence, held.sentence_len)
+            .find("core.view.unchecked"));
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_restore_held_view(report, 1, &held));
+    gdefcore_restore_free(report);
+    GDEFCORE_Catalog * there = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(d.store,
+        (const uint8_t *)kTenant, 1, NULL, NULL, &there));
+    GDEFCORE_ViewDef * got = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_get(there, "open", 4, &got));
+    EXPECT_EQ(0, got->unchecked);
+    gdefcore_viewdef_def_free(got);
+    gdefcore_catalog_destroy(there);
+  }
+}
+
 TEST_F(Restore, ARestoredGrantNamingAGovernedFieldIsHeldAndReportedInWords) {
   Populate();
   ASSERT_FALSE(HasFatalFailure());
