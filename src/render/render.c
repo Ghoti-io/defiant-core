@@ -79,9 +79,11 @@
 
 static const char kBreak[] = "<!--break-->";
 static const char kWrap[] = "use pane;\nprint(pane());\n";
-static const char kConfirm[] =
-    "core.display\ncore.template\ncore.template-kind\ncore.view\n"
-    "site.post";
+/* The types the kit's changeset defines, in the order a confirmation lists
+ * them. */
+static const char * const kKitTypes[] = {"core.display", "core.template",
+    "core.template-kind", "core.view", "site.post"};
+#define RENDER_KIT_TYPES (sizeof kKitTypes / sizeof kKitTypes[0])
 
 static const char kLayoutBody[] =
     "<% use region; %>"
@@ -136,6 +138,54 @@ static const char kViewListBody[] =
     "</tr></thead><tbody><% for (row : view.rows) { %><tr>"
     "<% for (cell : row.cells) { %><td><%= cell %></td><% } %></tr><% } %>"
     "</tbody></table>";
+/*
+ * The two templates of a view's result (viewdraw.c). They read nothing but
+ * `columns` and `rows`, so they draw any definition. A column's steps are
+ * walked from a row: a list is a nested list, with `+N` where it was cut, and
+ * the last step is the cell. A value that has a language carries it. Values go
+ * to the functions as arguments: a function does not see `view`.
+ */
+#define VIEW_WALK                                                          \
+  "<% use view;\n"                                                         \
+  "function locked() { %><span class=\"locked\">[locked]</span><% }\n"     \
+  "function value(c) {\n"                                                  \
+  "  if (c.locked) { locked(); }\n"                                        \
+  "  else if (c.lang != null) {\n"                                         \
+  "    %><span lang=\"<%= c.lang %>\"><%= c.value %></span><%\n"           \
+  "  } else { print(c.value); }\n"                                         \
+  "}\n"                                                                    \
+  "function walk(node, steps, i) {\n"                                      \
+  "  step = steps[i];\n"                                                   \
+  "  here = node[step.key];\n"                                             \
+  "  if (step.list) {\n"                                                   \
+  "    if (here.locked) { locked(); }\n"                                   \
+  "    else {\n"                                                           \
+  "      if (here.items.size > 0) {\n"                                     \
+  "        %><ul><% for (item : here.items) {\n"                           \
+  "          %><li><% walk(item, steps, i + 1); %></li><%\n"               \
+  "        } %></ul><%\n"                                                  \
+  "      }\n"                                                              \
+  "      if (here.total > here.items.size) {\n"                            \
+  "        %><span class=\"more\">+<%= here.total - here.items.size %>"     \
+  "</span><%\n"                                                            \
+  "      }\n"                                                              \
+  "    }\n"                                                                \
+  "  } else if (i == steps.size - 1) { value(here); }\n"                   \
+  "  else { walk(here, steps, i + 1); }\n"                                 \
+  "}\n"                                                                    \
+  "%>"
+static const char kViewTableBody[] = VIEW_WALK
+    "<table class=\"view\"><thead><tr>"
+    "<% for (column : view.columns) { %><th><%= column.label %></th><% } %>"
+    "</tr></thead><% if (view.rows.size > 0) { %><tbody>"
+    "<% for (row : view.rows) { %><tr>"
+    "<% for (column : view.columns) { %><td>"
+    "<% walk(row, column.steps, 0); %></td><% } %></tr><% } %></tbody><% } %>"
+    "</table>";
+static const char kViewItemsBody[] = VIEW_WALK
+    "<ul class=\"view\"><% for (row : view.rows) { %><li><dl>"
+    "<% for (column : view.columns) { %><dt><%= column.label %></dt><dd>"
+    "<% walk(row, column.steps, 0); %></dd><% } %></dl></li><% } %></ul>";
 static const char kMessagesBody[] =
     "<% use items; %><% for (item : items) { %><div class=\"message "
     "<%= item.kind %>\"><%= item.text %></div><% } %>";
@@ -4148,6 +4198,14 @@ static GDEFCORE_Result write_kit(GDEFCORE_Catalog * catalog) {
         1, kViewResultFns, 5);
   }
   if (rc == GDEFCORE_OK) {
+    rc = ensure_template(catalog, "view-table", kViewTableBody,
+        "core.viewresult");
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = ensure_template(catalog, "view-list", kViewItemsBody,
+        "core.viewresult");
+  }
+  if (rc == GDEFCORE_OK) {
     rc = ensure_kind(catalog, "core.language", "Language switcher",
         kLanguageVars, 2, kNavFns, 2);
   }
@@ -4378,15 +4436,89 @@ GDEFCORE_Result gdefcore_render_kit(GDEFCORE_Catalog * catalog, uint8_t ** out_b
   return GDEFCORE_OK;
 }
 
-GDEFCORE_Result gdefcore_render_install(GDEFCORE_Catalog * catalog,
+/* Whether @p file declares something of the type @p name. */
+static int patch_of_type(const GDEFCORE_Patch * file, const char * name) {
+  size_t n = strlen(name);
+  return file->path_len > n + 6 && memcmp(file->path, "type/", 5) == 0 &&
+         memcmp(file->path + 5, name, n) == 0 && file->path[5 + n] == '/';
+}
+
+/*
+ * Apply the types of @p archive that the catalog does not have. One it has
+ * already is left as it is: an earlier install's, or a type of the site's own
+ * under a name the kit uses, which must not keep the others from being
+ * defined.
+ */
+static GDEFCORE_Result define_kit_types(GDEFCORE_Catalog * catalog,
     const uint8_t * archive, size_t archive_len) {
-  int kind = 0;
-  int ready = 0;
+  int present[RENDER_KIT_TYPES];
+  char confirm[128] = "";
+  size_t confirm_len = 0;
   uint8_t * blob = NULL;
   size_t blob_len = 0;
   GDEFCORE_Patch * files = NULL;
   size_t count = 0;
+  size_t kept = 0;
+  size_t i;
+  size_t t;
   GDEFCORE_Changeset * cs = NULL;
+  GDEFCORE_Result rc;
+  for (t = 0; t < RENDER_KIT_TYPES; t++) {
+    int kind = 0;
+    size_t n = strlen(kKitTypes[t]);
+    rc = gdefcore_type_kind(catalog, kKitTypes[t], n, &kind);
+    if (rc != GDEFCORE_OK && rc != GDEFCORE_ERR_INVALID) {
+      return rc;
+    }
+    present[t] = rc == GDEFCORE_OK;
+    if (!present[t]) {
+      if (confirm_len > 0) {
+        confirm[confirm_len++] = '\n';
+      }
+      memcpy(confirm + confirm_len, kKitTypes[t], n);
+      confirm_len += n;
+    }
+  }
+  if (confirm_len == 0) {
+    return GDEFCORE_OK;
+  }
+  if (archive == NULL || archive_len == 0) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  rc = read_changeset(archive, archive_len, &blob, &blob_len);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = unpack_patches(catalog, blob, blob_len, &files, &count);
+  free(blob);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  for (i = 0; i < count; i++) {
+    int drop = 0;
+    for (t = 0; t < RENDER_KIT_TYPES; t++) {
+      drop |= present[t] && patch_of_type(&files[i], kKitTypes[t]);
+    }
+    if (drop) {
+      gdefcore_text_free(catalog, files[i].path);
+      gdefcore_text_free(catalog, (char *)files[i].bytes);
+    } else {
+      files[kept++] = files[i];
+    }
+  }
+  rc = gdefcore_changeset_parse(catalog, files, kept, NULL, &cs);
+  free_patches(catalog, files, kept);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = gdefcore_changeset_apply(cs, confirm, confirm_len);
+  gdefcore_changeset_destroy(cs);
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_render_install(GDEFCORE_Catalog * catalog,
+    const uint8_t * archive, size_t archive_len) {
+  int ready = 0;
   GDEFCORE_Result rc;
   if (catalog == NULL) {
     return GDEFCORE_ERR_INVALID;
@@ -4398,31 +4530,8 @@ GDEFCORE_Result gdefcore_render_install(GDEFCORE_Catalog * catalog,
   if (ready) {
     return GDEFCORE_OK;
   }
-  rc = gdefcore_type_kind(catalog, "site.post", 9, &kind);
-  if (rc == GDEFCORE_ERR_INVALID) {
-    if (archive == NULL || archive_len == 0) {
-      return GDEFCORE_ERR_INVALID;
-    }
-    rc = read_changeset(archive, archive_len, &blob, &blob_len);
-    if (rc != GDEFCORE_OK) {
-      return rc;
-    }
-    rc = unpack_patches(catalog, blob, blob_len, &files, &count);
-    free(blob);
-    if (rc != GDEFCORE_OK) {
-      return rc;
-    }
-    rc = gdefcore_changeset_parse(catalog, files, count, NULL, &cs);
-    free_patches(catalog, files, count);
-    if (rc != GDEFCORE_OK) {
-      return rc;
-    }
-    rc = gdefcore_changeset_apply(cs, kConfirm, sizeof kConfirm - 1);
-    gdefcore_changeset_destroy(cs);
-    if (rc != GDEFCORE_OK) {
-      return rc;
-    }
-  } else if (rc != GDEFCORE_OK) {
+  rc = define_kit_types(catalog, archive, archive_len);
+  if (rc != GDEFCORE_OK) {
     return rc;
   }
   return write_kit(catalog);

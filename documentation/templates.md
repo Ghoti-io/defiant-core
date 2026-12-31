@@ -42,6 +42,7 @@ The starter kit stores these kinds and sets each built-in template's kind:
 | `core.sitename` | `name`, `tagline` (`text`) | none | `sitename` |
 | `core.title` | `title` (`text`) | none | `title` |
 | `core.messages` | `items` (`list`) | none | `messages` |
+| `core.viewresult` | `view` (`structure`) | `url/1`, `url_in/2`, `asset/1`, `upper any`, `lower any` | `view-table`, `view-list` |
 
 Each widget type has a template kind (layouts.md): page content and recent
 posts draw with `core.pane`, the others with a kind of their own, and a module's
@@ -59,6 +60,111 @@ page content widget binds `title` and `body`, the recent-posts widget `title`
 and `summary`. A name the widget's renderer does not bind
 reads as null. `url` is in both contracts because story 1 registered it for
 every template.
+
+## The result of a view
+
+A template of kind `core.viewresult` draws what a view definition returned
+(views.md). It reads one variable, `use view;`:
+
+```
+view    = { name, total, page, page_size, sort, sorts: [{name, label}],
+            args: {name: text}, columns: [column], rows: [record] }
+column  = { key, label, type, steps: [{key, list}] }
+record  = { "#id", "#type", "#can": {action: bool}, <step>: cell | record | list }
+cell    = { value, lang, locked }
+list    = { items: [record], total, locked }
+```
+
+- A key of a record is one step of a shown path as the definition saved it: a
+  field name, `@creator`, a fact such as `@id` or `@published`, a reverse step
+  in full (`<site.post:author>`), a named path (`{blog.coauthors}`) or
+  `@value`. A key of the record itself starts with `#`, which no step can.
+  `column.key` is the path, `label` the definition's label for it, else the
+  path, and `type` the kind of what the path ends at: `text`, `integer`,
+  `decimal`, `float`, `boolean`, `date`, `datetime` or `reference`.
+  `column.steps` leads from a row to the column's cell.
+- What can be stepped into is always a record. A shown path that ends at a
+  followed reference, at `@creator` or at a list of plain values gets a last
+  step `@value`, so `author` is `row.author["@value"]`, beside
+  `row.author.username`, and a list of words is
+  `items[i]["@value"]`. A named path is one key, and one that goes through
+  several lists has one step for each, all under that key.
+- The shape does not depend on the data: every row and item has every key of
+  every shown path. A record that is absent, not readable or not published is a
+  record of empty cells with `#id` and `#type` null; a list with nothing is
+  `{items: [], total: 0, locked: false}`.
+- An empty cell has `value` null and `locked` false. A cell an access callback
+  refused, where the field asks to be marked, has `value` null and `locked`
+  true, and a refused list is empty with `locked` true. What the reader may not
+  see at all is not there.
+- `value` is a boolean or an integer for those types, else the value's canonical
+  text. `lang` is its language, or null. `total` of a list counts its items
+  before the cap, and `view.total` the rows, or null.
+- `#can` has every action asked for. It is answered for rows and list items;
+  on a single record, a plain item or a group every action is false.
+- `args` holds the arguments a visitor may give (`url` and `exposed`), each
+  with the value the run used or `""`.
+
+Every string and key, at every depth, is tagged `HTML_ATTRIBUTE`, so a template
+prints it bare and it is inert, in text and in either quote style of an
+attribute. The tag methods change that as for any template (render.md): `.raw`
+turns escaping off, `.html` leaves quotes unescaped.
+
+Tang has no loop over a map and no type test: a template finds the keys of a
+record through `view.columns[i].steps`. A function sees its parameters and not
+the template's variables, so values are passed to it.
+
+`upper(x)` and `lower(x)` map the case of a whole string; `upper(x, tag)` and
+`lower(x, tag)` use the rules of the language of `tag` (Turkish, Azerbaijani,
+Lithuanian). Anything but a string gives an empty string, and the result is
+escaped whatever the argument carried.
+
+A template that reads `view` without `use view;`, or calls a function it did not
+`use`, does not validate.
+
+### The two that are stored
+
+The starter kit stores `view-table`, which a definition naming no template is
+drawn with, and `view-list`. Both walk `column.steps`, so they draw any
+definition: a list is a nested list, followed by `+N` where the cap cut it; a
+value that has a language is in a `<span lang="...">`; a locked value or list is
+`[locked]`. With no rows the table has its head and no body. A site changes one
+by editing it, and may name a template of its own in a definition.
+
+### Writing a column's format
+
+With `row` a member of `view.rows` and `use upper; use lower;`:
+
+```
+<% /* print the value as it is */ %>
+<%= row.title.value %>
+<%= upper(row.title.value) %>
+<%= lower(row.title.value) %>
+
+<% /* the first 3 characters, with an ellipsis when there are more */ %>
+<% t = row.title.value;
+if (t != null && t.length > 3) { print(t[0:3] + "..."); } else { print(t); } %>
+
+<% /* yes, no, or nothing for an empty value */ %>
+<% b = row.featured.value;
+print(b == null ? "" : (b ? "yes" : "no")); %>
+
+<% /* the date of a date or a datetime */ %>
+<% d = row.at.value;
+if (d != null) { print(d[0:10]); } %>
+
+<% /* how many items a list has */ %>
+<%= row.keywords.total %>
+
+<% /* the items of a list, joined */ %>
+<% sep = "";
+for (item : row.keywords.items) {
+  print(sep); print(item["@value"].value);
+  sep = ", ";
+} %>
+```
+
+A length and a slice count graphemes, so a cut never splits a character.
 
 ## The effective contract
 

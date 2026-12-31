@@ -37,7 +37,10 @@
 #include <ghoti.io/defiant-core/template.h>
 #include <ghoti.io/lang-tang/execution.h>
 
+#include <ghoti.io/defiant-core/view.h>
+
 #include <algorithm>
+#include <regex>
 #include <set>
 
 namespace {
@@ -163,8 +166,13 @@ class ViewDraw : public vdfx::ViewDefFixture,
     title.indexed = 1;
     GDEFCORE_Field price = Typed("price", GDEFSTOR_FIELD_DECIMAL);
     price.scale = 2;
+    GDEFCORE_Field inner[2] = {Typed("qty", GDEFSTOR_FIELD_INTEGER),
+        Ref("tag", tag, tag_len, 1)};
+    GDEFCORE_Field group = Typed("lines", GDEFSTOR_FIELD_GROUP, 1);
+    group.children = inner;
+    group.child_count = 2;
     Define("blog.post",
-        {title, Typed("featured", GDEFSTOR_FIELD_BOOLEAN),
+        {title, group, Typed("featured", GDEFSTOR_FIELD_BOOLEAN),
             Typed("count", GDEFSTOR_FIELD_INTEGER), price,
             Typed("ratio", GDEFSTOR_FIELD_FLOAT),
             Typed("day", GDEFSTOR_FIELD_DATE),
@@ -187,7 +195,18 @@ class ViewDraw : public vdfx::ViewDefFixture,
     EXPECT_EQ(GDEFCORE_OK,
         gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
     EXPECT_EQ(GDEFCORE_OK, gdefcore_tree_create(catalog_, &tree));
+    size_t line = 0;
     for (const auto & f : content) {
+      if (f.first.compare(0, 6, "lines.") == 0) {
+        if (line == 0) {
+          EXPECT_EQ(GDEFCORE_OK,
+              gdefcore_tree_add(tree, 0, "lines", 5, 0, &line));
+        }
+        EXPECT_EQ(GDEFCORE_OK,
+            gdefcore_tree_set(tree, line, f.first.data() + 6,
+                f.first.size() - 6, f.second[0].data(), f.second[0].size()));
+        continue;
+      }
       const bool many = (f.first == "tags" || f.first == "coauthors" ||
                          f.first == "keywords" || f.first == "related");
       for (const std::string & v : f.second) {
@@ -595,6 +614,17 @@ TEST_P(ViewDraw, LockedAndHiddenShowNothing) {
   EXPECT_EQ(std::string::npos, d.html.find("ann"));
   EXPECT_EQ(std::string::npos, d.html.find("red"));
   Drop(&d);
+  V v = Posts({"title", "count", "author.username", "tags.label"});
+  v.template_name = "";
+  d = Run(v);
+  ASSERT_EQ(GDEFCORE_OK, d.result) << d.why;
+  const std::string mark = "<td><span class=\"locked\">[locked]</span></td>";
+  EXPECT_NE(std::string::npos,
+      d.html.find("</span></td>" + mark + mark + mark + "</tr>"))
+      << d.html;
+  EXPECT_EQ(std::string::npos, d.html.find("ann"));
+  EXPECT_EQ(std::string::npos, d.html.find("red"));
+  Drop(&d);
 }
 
 TEST_P(ViewDraw, NoAuthorAndAnUnreadableOneAreTheSameBytes) {
@@ -674,6 +704,331 @@ TEST_P(ViewDraw, HostileTextIsInert) {
     EXPECT_NE(std::string::npos, d.html.find("&lt;/td&gt;")) << d.html;
     Drop(&d);
   }
+}
+
+/* What is left of a default template's output once its own tags are out: the
+ * text of the data, which must hold nothing that could end it. */
+std::string Text(std::string html) {
+  static const std::regex tag(
+      "</?(table|thead|tbody|tr|th|td|ul|li|dl|dt|dd|span)"
+      "( (class|lang)=\"[a-z-]*\")?>");
+  return std::regex_replace(html, tag, " ");
+}
+
+/* The defaults, exactly: a flat table and list, with a boolean, a followed
+ * reference, a list of records and a list of values, and nothing on the
+ * second row. */
+TEST_P(ViewDraw, TheDefaultsDrawTheBlog) {
+  V v = Posts({"title", "featured", "author.username", "tags.label",
+      "keywords"});
+  v.labels = {"Title"};
+  v.template_name = "";
+  Drawn d = Run(v);
+  ASSERT_EQ(GDEFCORE_OK, d.result) << d.why;
+  EXPECT_EQ(0, d.truncated);
+  const std::string cells[2][5] = {
+      {"<span lang=\"en\">p0</span>", "true", "ann",
+          "<ul><li>red</li><li>blue</li></ul>",
+          "<ul><li>k1</li><li>k2</li></ul>"},
+      {"<span lang=\"en\">p1</span>", "false", "", "", ""}};
+  const std::string labels[5] = {
+      "Title", "featured", "author.username", "tags.label", "keywords"};
+  std::string table = "<table class=\"view\"><thead><tr>";
+  for (const std::string & l : labels) {
+    table += "<th>" + l + "</th>";
+  }
+  table += "</tr></thead><tbody>";
+  std::string list = "<ul class=\"view\">";
+  for (const auto & row : cells) {
+    table += "<tr>";
+    list += "<li><dl>";
+    for (int c = 0; c < 5; c++) {
+      table += "<td>" + row[c] + "</td>";
+      list += "<dt>" + labels[c] + "</dt><dd>" + row[c] + "</dd>";
+    }
+    table += "</tr>";
+    list += "</dl></li>";
+  }
+  EXPECT_EQ(table + "</tbody></table>", d.html);
+  Drop(&d);
+  v.template_name = "view-list";
+  d = Run(v);
+  ASSERT_EQ(GDEFCORE_OK, d.result) << d.why;
+  EXPECT_EQ(list + "</ul>", d.html);
+  Drop(&d);
+  /* A cut list says how many more there are, and a fallback its language. */
+  v.template_name = "";
+  d = Run(v, {}, 1, "fr");
+  ASSERT_EQ(GDEFCORE_OK, d.result) << d.why;
+  EXPECT_NE(std::string::npos,
+      d.html.find("<ul><li>red</li></ul><span class=\"more\">+1</span>"))
+      << d.html;
+  EXPECT_NE(std::string::npos, d.html.find("<span lang=\"en\">p0</span>"));
+  Drop(&d);
+  /* No rows: no body. */
+  Drawn empty;
+  Fetch(v, {}, &empty, 100, "en", 9);
+  Draw(&empty);
+  ASSERT_EQ(GDEFCORE_OK, empty.result);
+  EXPECT_EQ(std::string::npos, empty.html.find("<tbody")) << empty.html;
+  EXPECT_EQ(std::string::npos, empty.html.find("<td")) << empty.html;
+  EXPECT_NE(std::string::npos, empty.html.find("<th>Title</th>"));
+  Drop(&empty);
+}
+
+/* Every kind of step a column can take, four deep at the deepest, with the
+ * hostile text in what they reach, the labels and the keys. */
+TEST_P(ViewDraw, TheDefaultsDrawEveryShapeAndKeepTextInert) {
+  const std::string bad = "zq<>\"'&</td><script>";
+  ModDef * m = NewMod("t");
+  m->Relation("t.editor", {{"post", GDEFCORE_RELATION_ENTITY, "blog.post"},
+                              {"user", GDEFCORE_RELATION_ENTITY,
+                                  "blog.person"}});
+  m->Path("editors", "blog.post", {ModDef::Across("t.editor", "post", "user")});
+  m->Path("deep", "blog.post",
+      {ModDef::Field_("related"), ModDef::Field_("tags")});
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK, Enable("t", {})) << last_error_;
+  const std::string tag = Make("blog.tag", {{"label", {bad}}});
+  const std::string who =
+      Make("blog.person", {{"username", {bad}}, {"tags", {tag}}});
+  const std::string inner = Make("blog.post",
+      {{"title", {"a" + bad}}, {"author", {who}}, {"tags", {tag}},
+          {"coauthors", {who}}, {"keywords", {bad}}, {"lines.qty", {"7"}},
+          {"lines.tag", {tag}}});
+  const std::string outer =
+      Make("blog.post", {{"title", {bad}}, {"related", {inner}}});
+  const char * row[2] = {inner.c_str(), who.c_str()};
+  const size_t lens[2] = {inner.size(), who.size()};
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_relation_add(catalog_, "t", 1, "t.editor", 8, row, lens, 2,
+          NULL, 0, NULL));
+  V v = Posts({"title", "author", "author.username", "tags.label", "keywords",
+      "lines.qty", "lines.tag.label", "<blog.post:related>.title",
+      "related.coauthors.tags.label", "{t.deep}.label", "{t.editors}.username",
+      "@creator.username"});
+  v.labels = std::vector<std::string>(v.fields.size(), bad);
+  for (const char * name : {"", "view-list", "walker"}) {
+    SCOPED_TRACE(name);
+    if (std::string(name) == "walker") {
+      Template("walker", kWalker);
+    }
+    v.template_name = name;
+    Drawn d = Run(v);
+    ASSERT_EQ(GDEFCORE_OK, d.result) << d.why;
+    EXPECT_EQ(0, d.truncated);
+    EXPECT_EQ(std::string::npos, d.html.find("lang=\"\"")) << d.html;
+    const std::string text = Text(d.html);
+    EXPECT_EQ(std::string::npos, text.find('<')) << d.html;
+    EXPECT_EQ(std::string::npos, text.find('>')) << d.html;
+    EXPECT_EQ(std::string::npos, text.find('\'')) << d.html;
+    if (std::string(name) != "walker") {
+      EXPECT_EQ(std::string::npos, text.find('"')) << d.html;
+      /* The label of every column, and each shape's own value. */
+      EXPECT_NE(std::string::npos, d.html.find("zq&lt;&gt;")) << d.html;
+      EXPECT_NE(std::string::npos, d.html.find(">7<")) << d.html;
+      EXPECT_NE(std::string::npos,
+          d.html.find("<ul><li><ul><li><ul><li>zq&lt;"))
+          << "four deep\n" << d.html;
+      EXPECT_NE(std::string::npos, d.html.find("<span lang=\"en\">azq&lt;"))
+          << d.html;
+    } else {
+      /* CAP-7: what knows nothing of the view prints the group's cells. */
+      EXPECT_NE(std::string::npos, d.html.find(".lines[0].qty=7 "));
+      EXPECT_NE(std::string::npos, d.html.find(".lines[0].tag.label=zq&lt;"));
+      EXPECT_NE(std::string::npos,
+          d.html.find(".{t.editors}[0].username=zq&lt;"))
+          << d.html;
+    }
+    for (size_t at = d.html.find("zq"); at != std::string::npos;
+        at = d.html.find("zq", at + 1)) {
+      EXPECT_EQ("&lt;", d.html.substr(at + 2, 4)) << d.html.substr(at, 20);
+    }
+    Drop(&d);
+  }
+}
+
+/* Each formatter of the old runner, written in Tang, gives the old runner's
+ * cell for the same ASCII value, an empty one included. These are the examples
+ * of documentation/templates.md. */
+TEST_P(ViewDraw, EachOldFormatterIsWrittenInTang) {
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_view_declare(catalog_));
+  Make("blog.post",
+      {{"title", {"Alpha beta"}}, {"featured", {"true"}},
+          {"day", {"2026-03-04"}}, {"at", {"2026-03-04T05:06:07Z"}},
+          {"keywords", {"one", "two", "three"}}});
+  Make("blog.post", {{"title", {"Cd"}}, {"featured", {"false"}}});
+  Make("blog.post", {{"title", {"Ef"}}});
+  static const struct {
+    const char * field, * formatter;
+  } kColumns[] = {{"title", "raw"}, {"title", "upper"}, {"title", "lower"},
+      {"title", "truncate-3"}, {"featured", "raw"}, {"featured", "yesno"},
+      {"day", "date"}, {"at", "date"}, {"keywords", "count"},
+      {"keywords", "join"}};
+  const size_t n = sizeof kColumns / sizeof kColumns[0];
+  std::vector<GDEFCORE_View_Column> columns(n);
+  /* Two columns may not share a heading. */
+  std::vector<std::string> headings(n);
+  for (size_t i = 0; i < n; i++) {
+    headings[i] = "c" + std::to_string(i);
+    memset(&columns[i], 0, sizeof columns[i]);
+    columns[i].size = sizeof columns[i];
+    columns[i].field = kColumns[i].field;
+    columns[i].field_len = strlen(kColumns[i].field);
+    columns[i].formatter = kColumns[i].formatter;
+    columns[i].formatter_len = strlen(kColumns[i].formatter);
+    columns[i].label = headings[i].data();
+    columns[i].label_len = headings[i].size();
+  }
+  GDEFCORE_View_Def old;
+  memset(&old, 0, sizeof old);
+  old.size = sizeof old;
+  old.name = "old";
+  old.name_len = 3;
+  old.type = "blog.post";
+  old.type_len = 9;
+  old.sort = "title";
+  old.sort_len = 5;
+  old.columns = columns.data();
+  old.column_count = n;
+  old.format = GDEFCORE_VIEW_FORMAT_TABLE;
+  old.limit = 50;
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_view_stage(cs, &old));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_apply(cs, GDEFCORE_VIEW_TYPE,
+          strlen(GDEFCORE_VIEW_TYPE)));
+  gdefcore_changeset_destroy(cs);
+  GDEFCORE_View_Result * r = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_view_run(catalog_, Req(reader_), "old", 3, NULL, 0, 0, &r));
+  std::string want;
+  ASSERT_EQ(5u, gdefcore_view_result_rows(r));
+  for (size_t row = 0; row < gdefcore_view_result_rows(r); row++) {
+    for (size_t c = 0; c < n; c++) {
+      size_t len = 0;
+      const char * cell = gdefcore_view_result_cell(r, row, c, &len);
+      want += std::string(cell, len) + "|";
+    }
+    want += "\n";
+  }
+  gdefcore_view_result_free(r);
+  Template("formats",
+      "<% use view; use upper; use lower;\n"
+      "for (row : view.rows) {\n"
+      "  t = row.title.value;\n"
+      "  print(t); print(\"|\");\n"
+      "  print(upper(t)); print(\"|\");\n"
+      "  print(lower(t)); print(\"|\");\n"
+      "  if (t != null && t.length > 3) { print(t[0:3] + \"...\"); }\n"
+      "  else { print(t); }\n"
+      "  print(\"|\");\n"
+      "  b = row.featured.value;\n"
+      "  print(b); print(\"|\");\n"
+      "  print(b == null ? \"\" : (b ? \"yes\" : \"no\")); print(\"|\");\n"
+      "  d = row.day.value;\n"
+      "  if (d != null) { print(d[0:10]); }\n"
+      "  print(\"|\");\n"
+      "  a = row.at.value;\n"
+      "  if (a != null) { print(a[0:10]); }\n"
+      "  print(\"|\");\n"
+      "  print(row.keywords.total); print(\"|\");\n"
+      "  sep = \"\";\n"
+      "  for (item : row.keywords.items) {\n"
+      "    print(sep); print(item[\"@value\"].value);\n"
+      "    sep = \", \";\n"
+      "  }\n"
+      "  print(\"|\\n\");\n"
+      "}\n"
+      "%>");
+  V v = Posts({"title", "featured", "day", "at", "keywords"});
+  v.template_name = "formats";
+  Drawn d = Run(v);
+  ASSERT_EQ(GDEFCORE_OK, d.result) << d.why;
+  EXPECT_EQ(want, d.html);
+  /* CONTROL: the cut, the yes and the count are there to be compared. */
+  EXPECT_NE(std::string::npos, want.find("Alp...|true|yes|2026-03-04|"));
+  EXPECT_NE(std::string::npos, want.find("|3|one, two, three|"));
+  EXPECT_NE(std::string::npos, want.find("Ef|EF|ef|Ef||||"));
+  Drop(&d);
+}
+
+/* The stored defaults validate as the kind, and hold nothing that turns
+ * escaping off or changes it. */
+TEST_P(ViewDraw, TheDefaultsValidate) {
+  for (const char * name : {"view-table", "view-list"}) {
+    SCOPED_TRACE(name);
+    const std::string id = vdfx::TemplateId(catalog_, name);
+    ASSERT_FALSE(id.empty());
+    char ** texts = NULL;
+    size_t * lens = NULL;
+    size_t n = 0;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_values(catalog_, NULL, GDEFCORE_VIEW_CURRENT,
+            id.data(), id.size(), "en", 2, "body", 4, &texts, &lens, &n));
+    ASSERT_EQ(1u, n);
+    const std::string body(texts[0], lens[0]);
+    gdefcore_values_free(catalog_, texts, lens, n);
+    GDEFCORE_Template_Report * report = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_template_validate(catalog_, NULL, "core.viewresult", 15,
+            body.data(), body.size(), &report));
+    EXPECT_EQ(0u, gdefcore_template_report_count(report));
+    gdefcore_template_report_free(report);
+    for (const char * no : {".raw", ".html", ".percent", ".javascript"}) {
+      EXPECT_EQ(std::string::npos, body.find(no)) << no;
+    }
+  }
+}
+
+/* The budget the draw computes draws the blog case whole with either default,
+ * at 200 posts and at 2,000. */
+TEST_P(ViewDraw, TheDefaultsDrawALargeBlogWhole) {
+  const std::string green = Make("blog.tag", {{"label", {"green"}}});
+  const std::string cat = Make("blog.person",
+      {{"username", {"catherine"}}, {"tags", {red_, blue_}}});
+  const std::string dan = Make("blog.person",
+      {{"username", {"dan"}}, {"tags", {green, red_}}});
+  Make("blog.post",
+      {{"title", {"A post with a title of a usual length"}}, {"author", {cat}},
+          {"tags", {red_, blue_, green}}, {"coauthors", {cat, dan}}});
+  V v = Posts({"title", "author.username", "tags.label", "coauthors.username",
+      "coauthors.tags.label"});
+  v.template_name = "";
+  Drawn d;
+  Fetch(v, {}, &d);
+  ASSERT_EQ(GDEFCORE_OK, d.prepared) << d.why;
+  /* The first post and everything under it, over and over. */
+  size_t block = 1;
+  while (block < d.rows->count && d.rows->rows[block].node != 0) {
+    block++;
+  }
+  ASSERT_EQ(10u, block);
+  for (const char * name : {"view-table", "view-list"}) {
+    const_cast<GDEFCORE_ViewDef_Resolved *>(d.query->view)->template_name =
+        const_cast<char *>(name);
+    for (size_t posts : {200u, 2000u}) {
+      SCOPED_TRACE(std::string(name) + " " + std::to_string(posts));
+      std::vector<VdRow> many;
+      for (size_t i = 0; i < posts; i++) {
+        many.insert(many.end(), d.rows->rows, d.rows->rows + block);
+      }
+      VdRows rows = *d.rows;
+      rows.rows = many.data();
+      rows.count = many.size();
+      Draw(&d, &rows);
+      ASSERT_EQ(GDEFCORE_OK, d.result);
+      EXPECT_EQ(0, d.truncated);
+      size_t drawn = 0;
+      for (size_t at = d.html.find("usual length"); at != std::string::npos;
+          at = d.html.find("usual length", at + 1)) {
+        drawn++;
+      }
+      EXPECT_EQ(posts, drawn);
+    }
+  }
+  Drop(&d);
 }
 
 TEST_P(ViewDraw, UpperAndLowerMapInFull) {

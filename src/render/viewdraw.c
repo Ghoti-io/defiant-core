@@ -43,7 +43,9 @@
 #include <string.h>
 
 /* The template's budget when the caller names none: a base, and an amount for
- * each node and byte of the value. */
+ * each node and byte of the value. The stored table and list need under ten a
+ * node for a blog's posts (render.md); the rest is room for a site's own
+ * template to do more with each. */
 #define VIEWDRAW_FUEL_BASE 1000000ull
 #define VIEWDRAW_FUEL_PER_NODE 64ull
 #define VIEWDRAW_FUEL_PER_BYTE 1ull

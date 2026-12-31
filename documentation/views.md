@@ -171,6 +171,15 @@ and a restore are not refused for this, and a view that has no template
 already blocks nothing. `gdefcore_template_preview()` lists the views a
 changeset would leave without their template, as `GDEFCORE_ISSUE_BREAKS`.
 
+#### Drawing the result
+
+A run's result is drawn by the definition's template as one nested value,
+`view`, with the same shape on every row whatever the data holds, and every
+string in it escaped. [Templates](templates.md#the-result-of-a-view) says what
+the value holds, which functions the template has and what the stored
+`view-table` and `view-list` draw, and [rendering](render.md#a-views-result)
+how much work a draw is given.
+
 Writing one takes the permission `core.view.edit`, decided before anything is
 said about what was sent. The apply checks every view a changeset writes,
 whether it was staged by that call, by a save of the entity, by publishing a

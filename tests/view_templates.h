@@ -187,8 +187,8 @@ inline void DeclareKind(GDEFCORE_Catalog * catalog, const char * kind,
 }
 
 /* The kind of a view's result, and a template of it under each of @p names
- * that has none. The render kit is installed only before a test has types of
- * its own, so this declares no more than a template needs. */
+ * that has none. A test that does not install the render kit gets no more
+ * declared than a template needs. */
 inline void StoreViewTemplates(GDEFCORE_Catalog * catalog,
     std::initializer_list<const char *> names = {"view-table"}) {
   DeclareKind(catalog, "core.viewresult", "view structure The result.");

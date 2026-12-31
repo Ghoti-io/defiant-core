@@ -506,6 +506,36 @@ TEST_F(Render, Kit) {
   gdefcore_text_free(catalog_, (char *)bytes);
 }
 
+/* A type of the site's own under a name the kit uses does not keep the kit's
+ * other types from being defined. */
+TEST_F(Render, AnInstallDefinesTheTypesTheSiteLacks) {
+  GDEFCORE_Field fields[2];
+  int kind = 0;
+  memset(fields, 0, sizeof fields);
+  const char * const names[2] = {"title", "body"};
+  for (int i = 0; i < 2; i++) {
+    fields[i].size = sizeof fields[i];
+    fields[i].name = names[i];
+    fields[i].name_len = strlen(names[i]);
+  }
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_type_define(catalog_, "site.post", 9, GDEFCORE_TYPE_CONTENT,
+          fields, 2));
+  Install();
+  for (const char * type :
+      {"core.template", "core.template-kind", "core.view", "core.display"}) {
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_type_kind(catalog_, type, strlen(type), &kind))
+        << type;
+  }
+  char ** ids = NULL;
+  size_t count = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_ids(catalog_, "core.template", 13, &ids, &count));
+  EXPECT_LT(0u, count);
+  gdefcore_ids_free(catalog_, ids, count);
+}
+
 TEST_F(Render, Miss) {
   GDEFCORE_Field fields[2];
   GDEFCORE_Permission permission;

@@ -116,9 +116,11 @@ everyone without an account`, and to the `admin` role: a signed-in principal
 holds none of the anonymous role's grants.
 
 A second install writes nothing once the front and post displays exist.
-If `site.post` exists and those displays do not, install does not apply
-the changeset again. It still writes whichever of the view,
-the displays, and the two grants are missing. Render never opens
+Until then, install defines those of the kit's five types (`core.display`,
+`core.template`, `core.template-kind`, `core.view`, `site.post`) that the
+catalog does not have, and leaves one it has as it is: an earlier install's, or
+a type of the site's own under that name. It then writes whichever of the kinds,
+the templates, the view, the displays and the grants are missing. Render never opens
 the archive: after install, the store is the only source.
 
 The changeset defines the types, among them `core.template-kind`. The
@@ -147,6 +149,26 @@ kind, against sample data, under an overlay that no shared cache may keep. See
 two optional fields, `attached` (a public id) and `classification` (text),
 which a module's grant of `core.template.edit` can be conditioned on
 (templates.md, "Who may edit a template").
+
+## A view's result
+
+A view definition's result is drawn by a template of kind `core.viewresult`
+([templates](templates.md#the-result-of-a-view)). The draw computes the
+template's budget from the value it is given: 1,000,000, plus 64 for each node
+of the value, plus 1 for each of its bytes. A page size has no maximum, so a
+fixed budget would draw a large page empty.
+
+Measured with the stored templates on posts that show an author, three tags and
+two co-authors with their tags (10 rows of the value a post, about 115 nodes
+and 2.9 KB), `view-table` needs 208,854 for 200 posts and 2,090,453 for 2,000,
+and `view-list` 215,530 and 2,151,488: under ten a node. The computed budget
+for 2,000 posts is about 21 million, which leaves a site's own template room to
+do several times the work of the stored ones for each value.
+
+A template that runs out keeps what it wrote, as any render does; the draw says
+it was cut short and marks the request so that no fragment of it is cached. A
+value larger than a Tang value may be is refused with a limit and nothing is
+drawn.
 
 ## An entity in the context
 
