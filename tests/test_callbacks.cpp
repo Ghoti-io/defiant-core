@@ -825,6 +825,87 @@ TEST_F(Callbacks, AnOperationCallbackDecidesCanOnOneEntity) {
   EXPECT_EQ(0, Permits(reader_, "update"));
 }
 
+/* Reads of entity version counters, one at a time and in batches. */
+decltype(GDEFSTOR_ModelBackend::counter_get) g_one;
+decltype(GDEFSTOR_ModelBackend::counter_get_many) g_many;
+int g_single_versions;
+int g_batched_versions;
+
+GDEFSTOR_Result CountOne(void * ctx, const char * tenant, size_t tenant_len,
+    int kind, const char * name, size_t name_len, uint64_t * out) {
+  g_single_versions += std::string(name, name_len).rfind("core.v:", 0) == 0;
+  return g_one(ctx, tenant, tenant_len, kind, name, name_len, out);
+}
+
+GDEFSTOR_Result CountMany(void * ctx, const char * tenant, size_t tenant_len,
+    int kind, const char * const * names, const size_t * lens, size_t count,
+    uint64_t * out) {
+  g_batched_versions += 1;
+  return g_many(ctx, tenant, tenant_len, kind, names, lens, count, out);
+}
+
+void CountReads(GDEFSTOR_ModelBackend * mb) {
+  g_one = mb->counter_get;
+  g_many = mb->counter_get_many;
+  mb->counter_get = CountOne;
+  mb->counter_get_many = CountMany;
+}
+
+class CallbackReads : public Callbacks {
+ protected:
+  void SetUp() override {
+    use_sqlite_ = true;
+    wrap_ = CountReads;
+    Callbacks::SetUp();
+  }
+
+  void Rewrite(const std::string & id, const char * body) {
+    GDEFCORE_Changeset * cs = NULL;
+    GDEFCORE_Value value;
+    size_t len = strlen(body);
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    memset(&value, 0, sizeof value);
+    value.size = sizeof value;
+    value.field = "body";
+    value.field_len = 4;
+    value.texts = &body;
+    value.text_lens = &len;
+    value.count = 1;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_save(cs, id.data(), id.size(), "en", 2, &value, 1));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+  }
+};
+
+TEST_F(CallbackReads, TheVersionsOfAPageAreReadTogether) {
+  for (int i = 0; i < 20; i++) {
+    char title[16];
+    snprintf(title, sizeof title, "a%02d", i);
+    Article(title, "body");
+  }
+  Install(BillingMod());
+  EnableBilling();
+  GDEFCORE_Request * req = Req(reader_);
+  GDEFCORE_Access_List q = Query(20);
+  std::vector<std::string> ids;
+  ASSERT_EQ(GDEFCORE_OK, ListRc(req, q, &ids));
+  ASSERT_EQ(20u, ids.size());
+  g_single_versions = 0;
+  g_batched_versions = 0;
+  g_billing.calls = 0;
+  for (const std::string & id : ids) {
+    EXPECT_EQ("<locked>", Body(req, id));
+  }
+  EXPECT_EQ(1, g_billing.calls);
+  EXPECT_EQ(0, g_single_versions);
+  EXPECT_EQ(1, g_batched_versions);
+  /* A changed entity is a new question, in the same request. */
+  Rewrite(ids[3], "other");
+  EXPECT_EQ("<locked>", Body(req, ids[3]));
+  EXPECT_EQ(2, g_billing.calls);
+}
+
 }  // namespace
 
 int main(int argc, char ** argv) {

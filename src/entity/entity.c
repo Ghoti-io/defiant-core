@@ -6559,6 +6559,8 @@ GDEFCORE_Result gdefcore_changeset_apply(GDEFCORE_Changeset * changeset,
     } else {
       rc = map_stor(src);
     }
+    /* A version read before the commit is the old one. */
+    gdefcore_ent_versions_moved();
   }
   if (rc != GDEFCORE_OK || conflict) {
     if (changeset->catalog->host != NULL) {

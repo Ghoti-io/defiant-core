@@ -391,6 +391,27 @@ TEST_F(Account, AdminLogin) {
   EXPECT_EQ(99u, missing_len);
 }
 
+/* A view matches a row's principal to an account, so the port indexes it. */
+TEST_F(Account, ThePrincipalOfAnAccountIsIndexed) {
+  char admin[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  GDEFSTOR_Type * type = NULL;
+  GDEFSTOR_FieldInfo info;
+  size_t at = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_access_admin_principal(catalog_, admin));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_account_bind(catalog_, keyring_, root_, sizeof root_, admin,
+          strlen(admin), "ada", 3, "secret", 6, id));
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_type_get(store_, "t", 1, "core.account", 12, &type));
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_find(type, "principal", 9, &at));
+  memset(&info, 0, sizeof info);
+  info.size = sizeof info;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_field(type, at, &info));
+  EXPECT_NE(0u, info.flags & GDEFSTOR_FIELD_INDEXED);
+  gdefstor_type_free(type);
+}
+
 TEST_F(Account, EmptyPassword) {
   char admin[GDEFCORE_PUBLIC_ID_LEN + 1];
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];

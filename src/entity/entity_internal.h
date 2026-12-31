@@ -646,6 +646,15 @@ GDEFCORE_Result gdefcore_ent_history(GDEFCORE_Catalog * cat,
 /* The entity's version: the counter every write that touches it bumps. */
 GDEFCORE_Result gdefcore_ent_version(GDEFCORE_Catalog * cat,
     const char * canon, uint64_t * out);
+/* The versions of @p count entities in one read of the counters: 0 for an id
+ * no write has touched, or that is no id. */
+GDEFCORE_Result gdefcore_ent_versions(GDEFCORE_Catalog * cat,
+    const char * const * ids, size_t count, uint64_t * out);
+/* A number that changes whenever a write of this process moves a version, so
+ * that versions held onto are read again. gdefcore_ent_versions_moved() says
+ * that one has: after the commit, when the new version can be read. */
+size_t gdefcore_ent_versions_stamp(void);
+void gdefcore_ent_versions_moved(void);
 GDEFCORE_Result gdefcore_ent_bump(GDEFSTOR_Write * write, const char * canon,
     uint64_t * out);
 

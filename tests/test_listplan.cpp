@@ -1683,10 +1683,9 @@ TEST(ListPlan, AFieldWithAFieldGrantIsDecidedEntityByEntity) {
   }
 }
 
-TEST(ListPlan, APlanThatCannotBePromisedIsEvaluatedInstead) {
-  /* A catalog that lets a field hold more than 64 values: the evaluator fails
-   * on such a field and the stored document does not say how many a save was
-   * allowed, so the plan declines and the list is the evaluated one. */
+TEST(ListPlan, AConditionReadsHoweverManyValuesAFieldHolds) {
+  /* Seventy values, the one that matches late among them: the evaluator reads
+   * them all and the list is still compiled. */
   GDEFCORE_Limits limits;
   gdefcore_limits_default(&limits);
   limits.max_values = 100;
@@ -1698,7 +1697,7 @@ TEST(ListPlan, APlanThatCannotBePromisedIsEvaluatedInstead) {
     std::string p = site.Principal("seer");
     std::vector<std::string> many;
     for (int i = 0; i < 70; i++) {
-      many.push_back(i == 3 ? "x" : "y" + std::to_string(i));
+      many.push_back(i == 68 ? "x" : "y" + std::to_string(i));
     }
     Vals v;
     v.push_back({"title", {"overfull"}});
@@ -1708,8 +1707,8 @@ TEST(ListPlan, APlanThatCannotBePromisedIsEvaluatedInstead) {
     GDEFCORE_Request * r = site.Req(p);
     Q q;
     Listed l = List(site, r, q);
-    EXPECT_EQ("fits", Titles(site, l.ids)) << "an entity the evaluator fails on is not listed";
-    EXPECT_EQ("evaluated", l.how);
+    EXPECT_EQ(2u, l.ids.size()) << Titles(site, l.ids);
+    EXPECT_EQ("planned", l.how);
     EXPECT_EQ(l.ids, Reference(site, r, q).ids);
   }
 }

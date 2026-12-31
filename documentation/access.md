@@ -207,8 +207,6 @@ order and the same total, when:
   entity, and a refusal refuses the whole list);
 - a filter or a sort names a personal field (its stored value is ciphertext,
   which the query form never reads: a *condition* naming one is refused);
-- the catalog lets a field hold more than 64 values (the evaluator fails past
-  64 and a stored document does not say how many a save was allowed);
 - the compiled predicate is over a cap of the query form (8192 nodes, 64
   deep), or a plan builds more than 6000 nodes; or
 - `GDEFCORE_ACCESS_LIST_EVALUATE` is set, which is how a test or a person
@@ -306,7 +304,11 @@ holds, and:
   call;
 - **memoized per request**: by callback, principal, acting principal, entity
   and the entity's version, so a second read in the request, of the field or a
-  tree, asks nothing, and a changed entity is a new question;
+  tree, asks nothing, and a changed entity is a new question. A batch's
+  versions are read in one call and held until a write of the same process
+  moves a version or a list gives the request a new batch, so a page of
+  governed values costs no read for each row; a write by another process is
+  seen by the next list or request;
 - **bounded**: a call has the fuel and the timeout its registration declares
   (never past the request's deadline) and costs the request
   `GDEFCORE_CALLBACK_REQUEST_FUEL`; a callback runs in process (remote

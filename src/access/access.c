@@ -2099,6 +2099,103 @@ static void callback_validity(GDEFCORE_Request * request,
   }
 }
 
+/* The entity versions a request's callback answers are keyed by, read a batch
+ * at a time and held for the request, until a write of this process moves a
+ * version or a list gives the request a new batch. */
+static const char kVersionsKey[] = "defiant.access.versions";
+
+enum { kVersionsHeld = 2 * GDEFCORE_CALLBACK_BATCH_MAX };
+
+typedef struct Versions {
+  GDEFCORE_Catalog * catalog;
+  size_t stamp;
+  size_t n;
+  struct {
+    char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+    uint64_t version;
+  } at[kVersionsHeld];
+} Versions;
+
+static void versions_release(void * data) {
+  gcu_allocator_free(NULL, data);
+}
+
+/* The request's held versions, emptied if they are stale; NULL if there is no
+ * memory or no room to hold them, and each is then read when asked. */
+static Versions * versions_of(Eval * ev) {
+  Versions * v =
+      (Versions *)gdefcore_request_attached(ev->request, kVersionsKey);
+  size_t stamp = gdefcore_ent_versions_stamp();
+  if (v == NULL) {
+    v = (Versions *)gcu_allocator_calloc(NULL, 1, sizeof *v);
+    if (v == NULL) {
+      return NULL;
+    }
+    v->catalog = ev->catalog;
+    v->stamp = stamp;
+    if (gdefcore_request_attach(ev->request, kVersionsKey, v,
+            versions_release) != GDEFCORE_OK) {
+      gcu_allocator_free(NULL, v);
+      return NULL;
+    }
+  }
+  if (v->catalog != ev->catalog || v->stamp != stamp) {
+    v->catalog = ev->catalog;
+    v->stamp = stamp;
+    v->n = 0;
+  }
+  return v;
+}
+
+static int versions_find(const Versions * v, const char * id, uint64_t * out) {
+  size_t i;
+  for (i = 0; v != NULL && i < v->n; i++) {
+    if (strcmp(v->at[i].id, id) == 0) {
+      *out = v->at[i].version;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* The versions of @p ids into @p out: those not held are read together, and
+ * held. 0 when they could not be read. */
+static int versions_get(Eval * ev, const char * const * ids, size_t count,
+    uint64_t * out) {
+  const char * want[GDEFCORE_CALLBACK_BATCH_MAX + 1];
+  uint64_t got[GDEFCORE_CALLBACK_BATCH_MAX + 1];
+  size_t which[GDEFCORE_CALLBACK_BATCH_MAX + 1];
+  Versions * v = versions_of(ev);
+  size_t n = 0;
+  size_t i;
+  for (i = 0; i < count; i++) {
+    if (!versions_find(v, ids[i], &out[i])) {
+      want[n] = ids[i];
+      which[n] = i;
+      n += 1;
+    }
+  }
+  if (n == 0) {
+    return 1;
+  }
+  if (gdefcore_ent_versions(ev->catalog, want, n, got) != GDEFCORE_OK) {
+    return 0;
+  }
+  if (v != NULL && v->n + n > kVersionsHeld) {
+    v->n = 0;
+  }
+  for (i = 0; i < n; i++) {
+    out[which[i]] = got[i];
+    if (v != NULL && v->n < kVersionsHeld &&
+        strlen(want[i]) == GDEFCORE_PUBLIC_ID_LEN) {
+      memcpy(v->at[v->n].id, want[i], GDEFCORE_PUBLIC_ID_LEN + 1);
+      v->at[v->n].version = got[i];
+      v->n += 1;
+    }
+  }
+  return 1;
+}
+
 /*
  * Ask @p grant's callback whether it grants on ev->id (story A6). Asked once
  * per (callback, principal, acting principal, entity, version) per request:
@@ -2114,6 +2211,9 @@ static int callback_holds(Eval * ev, const Grant * grant) {
   const char * ids[GDEFCORE_CALLBACK_BATCH_MAX];
   uint64_t versions[GDEFCORE_CALLBACK_BATCH_MAX];
   int granted[GDEFCORE_CALLBACK_BATCH_MAX];
+  const char * asked[GDEFCORE_CALLBACK_BATCH_MAX];
+  uint64_t read[GDEFCORE_CALLBACK_BATCH_MAX];
+  size_t nasked = 0;
   char key[512];
   int key_len;
   int value = 0;
@@ -2140,8 +2240,32 @@ static int callback_holds(Eval * ev, const Grant * grant) {
   }
   /* Its answer is about the principal: what renders from it is too. */
   gdefcore_request_mark_principal_dependent(request);
-  if (gdefcore_entity_version(ev->catalog, ev->id, GDEFCORE_PUBLIC_ID_LEN,
-          &version) != GDEFCORE_OK) {
+  /* ev->id, then the batch's others of its type: their versions are read in
+   * one call, so a page of them costs no read each. */
+  asked[0] = ev->id;
+  nasked = 1;
+  {
+    const char * btype = NULL;
+    size_t btype_len = 0;
+    size_t nb = gdefcore_request_batch(request, &btype, &btype_len);
+    if (nb > 0 && same(btype, btype_len, grant->type_name, grant->type_len)) {
+      for (i = 0; i < nb && nasked < GDEFCORE_CALLBACK_BATCH_MAX; i++) {
+        const char * id = gdefcore_request_batch_at(request, i);
+        if (id == NULL || same(id, strlen(id), ev->id, GDEFCORE_PUBLIC_ID_LEN)) {
+          continue;
+        }
+        asked[nasked++] = id;
+      }
+    }
+  }
+  if (!versions_get(ev, asked, nasked, read)) {
+    return 0;
+  }
+  version = read[0];
+  /* No write has touched it: a draft's id, or none at all, which the record
+   * says. */
+  if (version == 0 && gdefcore_entity_version(ev->catalog, ev->id,
+                          GDEFCORE_PUBLIC_ID_LEN, &version) != GDEFCORE_OK) {
     return 0;
   }
   key_len = callback_key(key, sizeof key, request, cb, ev->id, version);
@@ -2159,32 +2283,23 @@ static int callback_holds(Eval * ev, const Grant * grant) {
   ids[n] = ev->id;
   versions[n] = version;
   n += 1;
-  {
-    const char * btype = NULL;
-    size_t btype_len = 0;
-    size_t nb = gdefcore_request_batch(request, &btype, &btype_len);
-    if (nb > 0 && same(btype, btype_len, grant->type_name, grant->type_len)) {
-      for (i = 0; i < nb && n < GDEFCORE_CALLBACK_BATCH_MAX; i++) {
-        const char * id = gdefcore_request_batch_at(request, i);
-        char other[512];
-        int other_len;
-        int ignored = 0;
-        uint64_t v = 0;
-        if (id == NULL || same(id, strlen(id), ev->id, GDEFCORE_PUBLIC_ID_LEN) ||
-            gdefcore_entity_version(ev->catalog, id, GDEFCORE_PUBLIC_ID_LEN,
-                &v) != GDEFCORE_OK) {
-          continue;
-        }
-        other_len = callback_key(other, sizeof other, request, cb, id, v);
-        if (other_len > 0 && gdefcore_request_memo_get(request, other,
-                                 (size_t)other_len, &ignored)) {
-          continue;
-        }
-        ids[n] = id;
-        versions[n] = v;
-        n += 1;
-      }
+  for (i = 1; i < nasked && n < GDEFCORE_CALLBACK_BATCH_MAX; i++) {
+    char other[512];
+    int other_len;
+    int ignored = 0;
+    /* One no write has touched is asked about by itself, if at all. */
+    if (read[i] == 0) {
+      continue;
     }
+    other_len = callback_key(other, sizeof other, request, cb, asked[i],
+        read[i]);
+    if (other_len > 0 && gdefcore_request_memo_get(request, other,
+                             (size_t)other_len, &ignored)) {
+      continue;
+    }
+    ids[n] = asked[i];
+    versions[n] = read[i];
+    n += 1;
   }
   memset(granted, 0, sizeof granted);
   if (gdefcore_request_spend_fuel(request, GDEFCORE_CALLBACK_REQUEST_FUEL) !=
@@ -5472,6 +5587,8 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
      * is listed and counted is the conditions' alone. */
     (void)gdefcore_request_set_batch(request, local.type_name,
         local.type_name_len, (const char * const *)*out_ids, *out_count);
+    /* A new list is a new read: its versions are read again. */
+    (void)gdefcore_request_attach(request, kVersionsKey, NULL, NULL);
   }
   if (out_total != NULL) {
     *out_total = total;

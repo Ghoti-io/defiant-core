@@ -849,6 +849,7 @@ class GrantsFixture : public ::testing::Test {
   bool use_sqlite_ = false;
   std::string sqlite_dir_;
   const GDEFCORE_Allocator * catalog_alloc_ = NULL;
+  const GDEFCORE_Limits * catalog_limits_ = NULL;
   /* With SQLite, a test may wrap the backend before the store opens. */
   void (*wrap_)(GDEFSTOR_ModelBackend *) = NULL;
 
@@ -895,8 +896,8 @@ class GrantsFixture : public ::testing::Test {
       ASSERT_EQ(GDEFSMEMORY_OK, gdefsmemory_store_create(NULL, NULL, &store_));
     }
     ASSERT_EQ(GDEFCORE_OK,
-        gdefcore_catalog_open(store_, (const uint8_t *)kTenant, 1, NULL,
-            catalog_alloc_, &catalog_));
+        gdefcore_catalog_open(store_, (const uint8_t *)kTenant, 1,
+            catalog_limits_, catalog_alloc_, &catalog_));
     ASSERT_EQ(GDEFCORE_OK, gdefcore_host_open(store_, NULL, &host_));
     gdefcore_catalog_bind_host(catalog_, host_);
     installed_ = 0;

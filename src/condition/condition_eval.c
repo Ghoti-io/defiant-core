@@ -46,6 +46,7 @@
 #include "../language/language_internal.h"
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -55,7 +56,8 @@ typedef struct Span {
 } Span;
 
 typedef struct Vals {
-  Span v[kMaxFieldValues];
+  Span * v;        /* &one, or memory of its own where a field has many */
+  Span one;
   size_t n;
   int kind;        /* the operand node's kind */
   CondField f;     /* kField: what the field is */
@@ -109,15 +111,22 @@ static void vals_free(Ctx * ctx, Vals * vals) {
   vals->lens = NULL;
   vals->ntexts = 0;
   vals->n = 0;
+  if (vals->v != &vals->one) {
+    gcu_allocator_free(ctx->catalog != NULL ? ctx->catalog->alloc : NULL,
+        vals->v);
+  }
+  vals->v = NULL;
 }
 
 static void vals_one(Vals * vals, const char * p, size_t n) {
+  vals->v = &vals->one;
   vals->v[0].p = p;
   vals->v[0].n = n;
   vals->n = 1;
 }
 
-/* The field's values, or the single empty text when it has none. */
+/* The field's values, however many, or the single empty text when it has
+ * none. */
 static int read_field(Ctx * ctx, const CNode * node, Vals * vals) {
   const char * name = ctx->c->pool + node->str;
   size_t name_len = node->str_len;
@@ -166,13 +175,24 @@ static int read_field(Ctx * ctx, const CNode * node, Vals * vals) {
     vals_one(vals, kEmpty, 0);
     return 1;
   }
-  if (n > kMaxFieldValues) {
-    gdefcore_values_free(ctx->catalog, texts, lens, n);
-    return ctx_fail(ctx);
-  }
   vals->texts = texts;
   vals->lens = lens;
   vals->ntexts = n;
+  if (n == 1) {
+    vals->v = &vals->one;
+  } else {
+    /* As many as the field holds: without the memory for them the condition
+     * fails rather than comparing some. */
+    vals->v = n <= SIZE_MAX / sizeof *vals->v
+                  ? (Span *)gcu_allocator_calloc(
+                        ctx->catalog != NULL ? ctx->catalog->alloc : NULL, n,
+                        sizeof *vals->v)
+                  : NULL;
+    if (vals->v == NULL) {
+      vals_free(ctx, vals);
+      return ctx_fail(ctx);
+    }
+  }
   for (i = 0; i < n; i++) {
     vals->v[i].p = texts[i];
     vals->v[i].n = lens[i];
@@ -542,9 +562,16 @@ static int eval_related(Ctx * ctx, const CNode * node) {
   Vals vals[GDEFCORE_RELATION_COLUMNS_MAX];
   int any[GDEFCORE_RELATION_COLUMNS_MAX];
   size_t got = 0;
-  GDEFSTOR_Value values[1 + GDEFCORE_RELATION_COLUMNS_MAX * kMaxFieldValues];
+  /* The port query's constants and leaves: as many as the operands have
+   * values, a list of them split where the port's cap on one operand is. */
+  GDEFSTOR_Value * values = NULL;
   size_t nvalues = 0;
-  GDEFSTOR_QueryNode leaves[2 + GDEFCORE_RELATION_COLUMNS_MAX];
+  size_t cap_values = 1;
+  GDEFSTOR_QueryNode * leaves = NULL; /* the column lists, and their ORs */
+  size_t nparts = 0;
+  size_t cap_parts = 0;
+  const GDEFSTOR_QueryNode ** parts = NULL; /* an OR's children */
+  GDEFSTOR_QueryNode fixed[2];
   const GDEFSTOR_QueryNode * kids[2 + GDEFCORE_RELATION_COLUMNS_MAX];
   GDEFSTOR_Value published;
   size_t nleaves = 0;
@@ -597,22 +624,40 @@ static int eval_related(Ctx * ctx, const CNode * node) {
     bad = 1;
   }
   if (!bad) {
+    const GDEFSTOR_Allocator * alloc =
+        ctx->catalog != NULL ? ctx->catalog->alloc : NULL;
+    for (i = 0; i < arity; i++) {
+      if (!any[i]) {
+        cap_values += vals[i].n;
+        /* Each list's parts, and the OR over them. */
+        cap_parts += vals[i].n / GDEFSTOR_QUERY_MAX_TEXTS + 2;
+      }
+    }
+    values = (GDEFSTOR_Value *)gcu_allocator_calloc(alloc, cap_values,
+        sizeof *values);
+    leaves = (GDEFSTOR_QueryNode *)gcu_allocator_calloc(alloc, cap_parts + 1,
+        sizeof *leaves);
+    parts = (const GDEFSTOR_QueryNode **)gcu_allocator_calloc(alloc,
+        cap_parts + 1, sizeof *parts);
+    bad = values == NULL || leaves == NULL || parts == NULL;
+  }
+  if (!bad) {
     GDEFSTOR_QueryOperand * left;
     /* relation = the name */
     memset(&values[nvalues], 0, sizeof values[nvalues]);
     values[nvalues].type = GDEFSTOR_FIELD_TEXT;
     values[nvalues].bytes = (const uint8_t *)rel;
     values[nvalues].len = rel_len;
-    memset(&leaves[nleaves], 0, sizeof leaves[nleaves]);
-    leaves[nleaves].op = GDEFSTOR_QUERY_EQ;
-    left = &leaves[nleaves].left;
+    memset(&fixed[nleaves], 0, sizeof fixed[nleaves]);
+    fixed[nleaves].op = GDEFSTOR_QUERY_EQ;
+    left = &fixed[nleaves].left;
     left->kind = GDEFSTOR_QUERY_FIELD;
     left->field = GDEFCORE_RELATION_FIELD_NAME;
     left->field_len = strlen(GDEFCORE_RELATION_FIELD_NAME);
-    leaves[nleaves].right.kind = GDEFSTOR_QUERY_VALUES;
-    leaves[nleaves].right.values = &values[nvalues];
-    leaves[nleaves].right.value_count = 1;
-    kids[nleaves] = &leaves[nleaves];
+    fixed[nleaves].right.kind = GDEFSTOR_QUERY_VALUES;
+    fixed[nleaves].right.values = &values[nvalues];
+    fixed[nleaves].right.value_count = 1;
+    kids[nleaves] = &fixed[nleaves];
     nvalues += 1;
     nleaves += 1;
     /* A row counts once it is published: one saved unpublished, or
@@ -620,14 +665,14 @@ static int eval_related(Ctx * ctx, const CNode * node) {
     memset(&published, 0, sizeof published);
     published.type = GDEFSTOR_FIELD_BOOLEAN;
     published.integer = 1;
-    memset(&leaves[nleaves], 0, sizeof leaves[nleaves]);
-    leaves[nleaves].op = GDEFSTOR_QUERY_EQ;
-    leaves[nleaves].left.kind = GDEFSTOR_QUERY_META;
-    leaves[nleaves].left.meta = GDEFSTOR_META_PUBLISHED;
-    leaves[nleaves].right.kind = GDEFSTOR_QUERY_VALUES;
-    leaves[nleaves].right.values = &published;
-    leaves[nleaves].right.value_count = 1;
-    kids[nleaves] = &leaves[nleaves];
+    memset(&fixed[nleaves], 0, sizeof fixed[nleaves]);
+    fixed[nleaves].op = GDEFSTOR_QUERY_EQ;
+    fixed[nleaves].left.kind = GDEFSTOR_QUERY_META;
+    fixed[nleaves].left.meta = GDEFSTOR_META_PUBLISHED;
+    fixed[nleaves].right.kind = GDEFSTOR_QUERY_VALUES;
+    fixed[nleaves].right.values = &published;
+    fixed[nleaves].right.value_count = 1;
+    kids[nleaves] = &fixed[nleaves];
     nleaves += 1;
     for (i = 0; i < arity && !empty; i++) {
       size_t k;
@@ -656,23 +701,44 @@ static int eval_related(Ctx * ctx, const CNode * node) {
         empty = 1; /* a none: equal to nothing */
         break;
       }
-      memset(&leaves[nleaves], 0, sizeof leaves[nleaves]);
-      leaves[nleaves].op = GDEFSTOR_QUERY_IN;
-      left = &leaves[nleaves].left;
-      left->kind = GDEFSTOR_QUERY_FIELD;
-      left->field = integer ? gdefcore_relation_number_field(i)
-                            : gdefcore_relation_column_field(i);
-      left->field_len = strlen(left->field);
-      if (!integer) {
-        /* A row's text column holds "" for an empty text: the operand's
-         * empty text is one. */
-        left->flags = GDEFSTOR_QUERY_EMPTY_IF_NONE;
+      {
+        size_t start = nparts;
+        size_t count = nvalues - first;
+        size_t at;
+        for (at = 0; at < count; at += GDEFSTOR_QUERY_MAX_TEXTS) {
+          GDEFSTOR_QueryNode * in = &leaves[nparts];
+          in->op = GDEFSTOR_QUERY_IN;
+          left = &in->left;
+          left->kind = GDEFSTOR_QUERY_FIELD;
+          left->field = integer ? gdefcore_relation_number_field(i)
+                                : gdefcore_relation_column_field(i);
+          left->field_len = strlen(left->field);
+          if (!integer) {
+            /* A row's text column holds "" for an empty text: the operand's
+             * empty text is one. */
+            left->flags = GDEFSTOR_QUERY_EMPTY_IF_NONE;
+          }
+          in->right.kind = GDEFSTOR_QUERY_VALUES;
+          in->right.values = &values[first + at];
+          in->right.value_count = count - at < GDEFSTOR_QUERY_MAX_TEXTS
+                                      ? count - at
+                                      : GDEFSTOR_QUERY_MAX_TEXTS;
+          parts[nparts] = in;
+          nparts += 1;
+        }
+        if (nparts == start + 1) {
+          kids[nleaves] = &leaves[start];
+        } else {
+          GDEFSTOR_QueryNode * any_of = &leaves[nparts];
+          any_of->op = GDEFSTOR_QUERY_OR;
+          any_of->children = &parts[start];
+          any_of->child_count = nparts - start;
+          parts[nparts] = NULL;
+          nparts += 1;
+          kids[nleaves] = any_of;
+        }
+        nleaves += 1;
       }
-      leaves[nleaves].right.kind = GDEFSTOR_QUERY_VALUES;
-      leaves[nleaves].right.values = &values[first];
-      leaves[nleaves].right.value_count = nvalues - first;
-      kids[nleaves] = &leaves[nleaves];
-      nleaves += 1;
     }
     if (!empty) {
       memset(&root, 0, sizeof root);
@@ -695,6 +761,13 @@ static int eval_related(Ctx * ctx, const CNode * node) {
   }
   for (i = 0; i < got; i++) {
     vals_free(ctx, &vals[i]);
+  }
+  {
+    const GDEFSTOR_Allocator * alloc =
+        ctx->catalog != NULL ? ctx->catalog->alloc : NULL;
+    gcu_allocator_free(alloc, values);
+    gcu_allocator_free(alloc, leaves);
+    gcu_allocator_free(alloc, (void *)parts);
   }
   if (bad) {
     return ctx_fail(ctx);

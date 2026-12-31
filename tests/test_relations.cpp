@@ -1347,6 +1347,99 @@ struct Rng {
   bool chance(unsigned p) { return below(100) < p; }
 };
 
+/* A relation is tested with every value of an operand, more than the store
+ * takes in one list of constants among them. */
+TEST_F(Relations, EveryValueOfALongOperandIsLookedFor) {
+  static GDEFCORE_Limits limits;
+  gdefcore_limits_default(&limits);
+  limits.max_values = 600;
+  for (int sqlite = 0; sqlite < 2; sqlite++) {
+    Close();
+    Defs().clear();
+    use_sqlite_ = sqlite == 1;
+    sqlite_dir_.clear();
+    catalog_limits_ = &limits;
+    Open();
+    GDEFCORE_Field f[2] = {Field("title"), Field("group")};
+    f[1].many = 1;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_type_define(catalog_, kPost, strlen(kPost),
+            GDEFCORE_TYPE_CONTENT, f, 2));
+    ModDef * m = Declare_t(false);
+    ASSERT_EQ(GDEFCORE_OK, Install(m));
+    ASSERT_EQ(GDEFCORE_OK, Enable("t", {}));
+    Declare(Perm("Read posts", "read", GDEFCORE_ACCESS_ANY));
+    Role("members");
+    ASSERT_EQ(GDEFCORE_OK, GrantWhen("members", "Read posts", kOwn));
+    std::string alice = Principal("members");
+    std::string bob = Principal("members");
+    std::vector<std::string> groups;
+    std::vector<const char *> texts;
+    std::vector<size_t> lens;
+    for (int i = 0; i < 600; i++) {
+      groups.push_back("g" + std::to_string(i));
+    }
+    for (const std::string & g : groups) {
+      texts.push_back(g.data());
+      lens.push_back(g.size());
+    }
+    char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+    GDEFCORE_Changeset * cs = NULL;
+    GDEFCORE_Value values[2];
+    const char * title = "p1";
+    size_t title_len = 2;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_create(catalog_, kPost, strlen(kPost), id, NULL));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    memset(values, 0, sizeof values);
+    values[0].size = sizeof values[0];
+    values[0].field = "title";
+    values[0].field_len = 5;
+    values[0].texts = &title;
+    values[0].text_lens = &title_len;
+    values[0].count = 1;
+    values[1].size = sizeof values[1];
+    values[1].field = "group";
+    values[1].field_len = 5;
+    values[1].texts = texts.data();
+    values[1].text_lens = lens.data();
+    values[1].count = texts.size();
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_save(cs, id, strlen(id), "en", 2, values, 2));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+    ASSERT_EQ(GDEFCORE_OK, Add(kEditor, {alice, "g517"}));
+    ASSERT_EQ(GDEFCORE_OK, Add(kEditor, {bob, "g600"}));
+    EXPECT_EQ("p1", Read(alice, id)) << sqlite;
+    EXPECT_EQ("<denied>", Read(bob, id)) << sqlite;
+  }
+}
+
+/* A reference is indexed in the port, so that following it backwards seeks;
+ * the declaration's own hint is not set by it, which would start language
+ * copies. */
+TEST_F(Relations, AReferenceFieldIsIndexedInThePort) {
+  DefinePost();
+  GDEFSTOR_Type * type = NULL;
+  GDEFSTOR_FieldInfo info;
+  GDEFCORE_FieldInfo core;
+  size_t at = 0;
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_type_get(store_, kTenant, 1, kPost, strlen(kPost), &type));
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_find(type, "who", 3, &at));
+  memset(&info, 0, sizeof info);
+  info.size = sizeof info;
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_type_field(type, at, &info));
+  EXPECT_NE(0u, info.flags & GDEFSTOR_FIELD_INDEXED);
+  gdefstor_type_free(type);
+  memset(&core, 0, sizeof core);
+  core.size = sizeof core;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_type_tree_field(catalog_, kPost, strlen(kPost), 4, &core));
+  EXPECT_EQ(std::string("who"), std::string(core.path, core.path_len));
+  EXPECT_EQ(0, core.indexed);
+}
+
 }  // namespace
 
 /*

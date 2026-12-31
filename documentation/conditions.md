@@ -110,7 +110,8 @@ or a cleared one has no fields: a field condition cannot hold on it. Values are 
 as the language of the call shows the record, falling back value by value to
 the record's source ([entities.md](entities.md), "Reading across languages"),
 as the filter reads them; with no language, and always for a grant, they are
-the source's. A many-valued field is all its values (at most 64).
+the source's. A many-valued field is all its values, however many it holds; a
+condition that cannot get the memory to read them fails.
 
 One function reads a value that is not stored. `gdefcore_condition_eval_with()`
 takes a few `GDEFCORE_Condition_Value`s (a field and its one text) and reads each
@@ -307,7 +308,7 @@ administrator or a module wrote, never one a principal supplied.
   `failed` stays 0. A hidden entity whose condition is false and an id that was
   never created answer the same.
 - Anything else that goes wrong (an allocation, a store error, a field the
-  type no longer has, a personal field, more than 64 values in a field): 0, and
+  type no longer has, a personal field): 0, and
   `failed` is set to 1. This holds under `not` too: a failure never becomes a
   grant.
 - With no entity and a type, the subject is a hypothetical entity of that type

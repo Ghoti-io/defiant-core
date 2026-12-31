@@ -79,8 +79,7 @@ static inline int cond_op_searches(int op) {
 enum {
   kMaxNodes = GDEFCORE_CONDITION_MAX_NODES,
   kMaxPool = GDEFCORE_CONDITION_MAX_BYTES + 16,
-  kMaxFieldName = 64,
-  kMaxFieldValues = 64
+  kMaxFieldName = 64
 };
 
 typedef struct CNode {

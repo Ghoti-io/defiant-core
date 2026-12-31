@@ -79,7 +79,6 @@ struct GDEFCORE_Plan {
   size_t principal_len;
   int has_principal;
   int64_t now;
-  size_t max_values;
   Chunk * chunks;
   size_t nodes;
   int unsupported;
@@ -91,9 +90,10 @@ struct GDEFCORE_Plan {
   const GDEFSTOR_QueryNode * pub0;
   const GDEFSTOR_QueryNode * outer_pub1;
   const GDEFSTOR_QueryNode * outer_pub0;
-  char * rels[GDEFCORE_CONDITION_MAX_RELATIONS * 8];
-  size_t rel_lens[GDEFCORE_CONDITION_MAX_RELATIONS * 8];
+  char ** rels; /* plan memory, grown as relations are noted */
+  size_t * rel_lens;
   size_t nrels;
+  size_t caprels;
   const CondViewPlan * view; /* a view's condition is being compiled */
   int refused;
 };
@@ -143,7 +143,6 @@ GDEFCORE_Result gdefcore_plan_create(GDEFCORE_Catalog * catalog,
     size_t principal_len, int64_t now,
     GDEFCORE_Plan ** out_plan) {
   GDEFCORE_Plan * p;
-  GDEFCORE_Limits limits;
   const GDEFCORE_Allocator * alloc = gdefcore_allocator_default();
   if (catalog == NULL || type_name == NULL || type_name_len == 0 ||
       type_name_len >= sizeof p->type || out_plan == NULL ||
@@ -165,8 +164,6 @@ GDEFCORE_Result gdefcore_plan_create(GDEFCORE_Catalog * catalog,
     p->has_principal = 1;
   }
   p->now = now;
-  gdefcore_catalog_limits(catalog, &limits);
-  p->max_values = limits.max_values;
   *out_plan = p;
   return GDEFCORE_OK;
 }
@@ -471,12 +468,6 @@ static int field_operand(GDEFCORE_Plan * p, const char * name, size_t name_len,
   if (cond_field_info(p->catalog, p->type, p->type_len, name, name_len, info) !=
           0 ||
       !info->found || info->personal || info->governed) {
-    return 1;
-  }
-  if (info->many && p->max_values > kMaxFieldValues) {
-    /* The evaluator fails on a field with more than 64 values; the stored
-     * tree says nothing of how many a save was allowed. */
-    p->unsupported = 1;
     return 1;
   }
   key = plan_str(p, name, name_len);
@@ -1101,9 +1092,20 @@ static void note_relation(GDEFCORE_Plan * p, const char * name, size_t name_len)
       return;
     }
   }
-  if (p->nrels >= sizeof p->rels / sizeof p->rels[0]) {
-    p->unsupported = 1;
-    return;
+  if (p->nrels == p->caprels) {
+    size_t cap = p->caprels == 0 ? 8 : p->caprels * 2;
+    char ** rels = (char **)plan_mem(p, cap * sizeof *rels);
+    size_t * lens = (size_t *)plan_mem(p, cap * sizeof *lens);
+    if (rels == NULL || lens == NULL) {
+      return;
+    }
+    if (p->nrels != 0) {
+      memcpy(rels, p->rels, p->nrels * sizeof *rels);
+      memcpy(lens, p->rel_lens, p->nrels * sizeof *lens);
+    }
+    p->rels = rels;
+    p->rel_lens = lens;
+    p->caprels = cap;
   }
   keep = plan_str(p, name, name_len);
   if (keep == NULL) {

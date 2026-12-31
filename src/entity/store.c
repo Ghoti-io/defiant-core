@@ -898,6 +898,12 @@ static GDEFCORE_Result build_specs(GDEFCORE_Catalog * cat,
         !d->personal && d->type == GDEFSTOR_FIELD_DECIMAL ? d->scale : 0;
     sp->flags = (d->many ? GDEFSTOR_FIELD_MULTIPLE : 0u) |
                 (d->indexed && !d->personal ? GDEFSTOR_FIELD_INDEXED : 0u) |
+                /* Every reference too: the port index is what a reference
+                 * followed backwards seeks in. The hint itself is not set
+                 * for one, which would start language copies of it. */
+                (d->type == GDEFSTOR_FIELD_REFERENCE && !port_personal
+                        ? GDEFSTOR_FIELD_INDEXED
+                        : 0u) |
                 (d->translatable ? GDEFSTOR_FIELD_TRANSLATABLE : 0u) |
                 (d->per_language ? GDEFSTOR_FIELD_PER_LANGUAGE : 0u) |
                 /* The port refuses a commit that leaves a published record
@@ -1037,6 +1043,17 @@ GDEFCORE_Result gdefcore_ent_type_write(GDEFCORE_Catalog * cat,
   if (rc != GDEFCORE_OK) {
     gdefstor_type_free(stored);
     return rc;
+  }
+  /* An account is found by its principal, once for every row that names one. */
+  if (name_len == strlen("core.account") &&
+      memcmp(name, "core.account", name_len) == 0) {
+    for (i = 0; i < nspecs; i++) {
+      if (specs[i].name_len == strlen("principal") &&
+          memcmp(specs[i].name, "principal", specs[i].name_len) == 0 &&
+          (specs[i].flags & GDEFSTOR_FIELD_PERSONAL) == 0) {
+        specs[i].flags |= GDEFSTOR_FIELD_INDEXED;
+      }
+    }
   }
   rc = stored_indexes(stored, &had);
   if (rc != GDEFCORE_OK) {
@@ -4208,6 +4225,69 @@ GDEFCORE_Result gdefcore_ent_version(GDEFCORE_Catalog * cat,
       (const char *)cat->tenant, cat->tenant_len, name, n, out));
 }
 
+/* Zero at start, being static. */
+static GCU_Atomic_Size versions_stamp;
+
+size_t gdefcore_ent_versions_stamp(void) {
+  return gcu_atomic_size_load(&versions_stamp);
+}
+
+void gdefcore_ent_versions_moved(void) {
+  gcu_atomic_size_fetch_add(&versions_stamp, 1);
+}
+
+GDEFCORE_Result gdefcore_ent_versions(GDEFCORE_Catalog * cat,
+    const char * const * ids, size_t count, uint64_t * out) {
+  char (*names)[40];
+  const char ** at;
+  size_t * lens;
+  size_t * which;
+  uint64_t * got;
+  size_t i;
+  size_t n = 0;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  if (count == 0) {
+    return GDEFCORE_OK;
+  }
+  names = (char (*)[40])gcu_allocator_calloc(cat->alloc, count, sizeof *names);
+  at = (const char **)gcu_allocator_calloc(cat->alloc, count, sizeof *at);
+  lens = (size_t *)gcu_allocator_calloc(cat->alloc, count, sizeof *lens);
+  which = (size_t *)gcu_allocator_calloc(cat->alloc, count, sizeof *which);
+  got = (uint64_t *)gcu_allocator_calloc(cat->alloc, count, sizeof *got);
+  if (names == NULL || at == NULL || lens == NULL || which == NULL ||
+      got == NULL) {
+    rc = GDEFCORE_ERR_OOM;
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < count; i++) {
+    char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
+    out[i] = 0;
+    if (ids[i] == NULL ||
+        gdefcore_id_canonical(ids[i], strlen(ids[i]), canon) != GDEFCORE_OK) {
+      continue;
+    }
+    if (!version_name(canon, names[n], &lens[n])) {
+      rc = GDEFCORE_ERR_INTERNAL;
+      break;
+    }
+    at[n] = names[n];
+    which[n] = i;
+    n += 1;
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_ent_map(gdefstor_counter_peek_many(cat->store,
+        (const char *)cat->tenant, cat->tenant_len, at, lens, n, got));
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < n; i++) {
+    out[which[i]] = got[i];
+  }
+  gcu_allocator_free(cat->alloc, names);
+  gcu_allocator_free(cat->alloc, (void *)at);
+  gcu_allocator_free(cat->alloc, lens);
+  gcu_allocator_free(cat->alloc, which);
+  gcu_allocator_free(cat->alloc, got);
+  return rc;
+}
+
 GDEFCORE_Result gdefcore_ent_bump(GDEFSTOR_Write * write, const char * canon,
     uint64_t * out) {
   char name[40];
@@ -4219,6 +4299,7 @@ GDEFCORE_Result gdefcore_ent_bump(GDEFSTOR_Write * write, const char * canon,
   if (out == NULL) {
     out = &v;
   }
+  gdefcore_ent_versions_moved();
   return gdefcore_ent_map(gdefstor_counter_next(write, name, n, out));
 }
 
