@@ -5067,7 +5067,9 @@ GDEFCORE_Result gdefcore_view_access_create(GDEFCORE_Catalog * catalog,
     return GDEFCORE_ERR_INVALID;
   }
   *out = NULL;
-  rc = ensure(catalog);
+  /* A projection is a changeset being applied: seeding the built-in roles
+   * here would be a write under it, and it would then conflict. */
+  rc = projection != NULL ? GDEFCORE_OK : ensure(catalog);
   if (rc != GDEFCORE_OK) {
     return rc;
   }

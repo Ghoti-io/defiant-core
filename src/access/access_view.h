@@ -124,7 +124,8 @@ typedef struct GDEFCORE_View_Action {
  * whose types, relations and enabled modules are read as it would leave
  * them; the grants read are the stored ones. The plan is given the
  * projection (gdefcore_plan_project()) and may then hold more nodes than a
- * list's plan (gdefcore_plan_widen()). */
+ * list's plan (gdefcore_plan_widen()). With a @p projection nothing is
+ * seeded or written. */
 GDEFCORE_Result gdefcore_view_access_create(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const GDEFCORE_Changeset * projection,
     GDEFCORE_Plan * plan, GDEFCORE_View_Access ** out);
