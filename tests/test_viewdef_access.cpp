@@ -1585,29 +1585,62 @@ TEST_P(AccessRuns, WhatARuleMayNotSayIsRefused) {
       << Explain(v);
 }
 
-/* A grant whose condition compiles past what one query holds is refused
- * where it is written. Only a SQL store has a bound a condition can pass. */
-TEST_P(AccessRuns, AGrantTooLargeOnItsOwnIsRefused) {
-  if (backend_ == kMemory) {
-    GTEST_SKIP() << "no statement to bound";
+/* A grant the store would not take is refused where it is written, whether a
+ * permission declares it or a module brings it, and the permission is named.
+ * The store here takes no nested query at all: a condition's own limits are
+ * reached long before a real store's. */
+class SizeRuns : public AccessRuns {
+ protected:
+  int Backend() override {
+    return kSqlite;
   }
-  /* The longest chain of languages, over which a translated value is read. */
-  ASSERT_EQ(GDEFCORE_OK,
-      DeclareLanguages(catalog_,
-          "en aa aa-bb aa-bb-cc aa-bb-cc-dd aa-bb-cc-dd-ee "
-          "aa-bb-cc-dd-ee-ff aa-bb-cc-dd-ee-ff-gg aa-bb-cc-dd-ee-ff-gg-hh"));
-  std::string text = "(or";
-  for (int i = 0; i < 80; i++) {
-    text += " (not (= field.title field.motto))";
+
+  /* The store's own check, and whether to answer in its place. */
+  static inline GDEFSTOR_Result (*check_)(
+      void *, void *, const GDEFSTOR_ModelNestedPlan *) = NULL;
+  static inline bool refuse_ = false;
+
+  static GDEFSTOR_Result Check(
+      void * ctx, void * txn, const GDEFSTOR_ModelNestedPlan * plan) {
+    return refuse_ ? GDEFSTOR_ERR_LIMIT : check_(ctx, txn, plan);
   }
-  text += ")";
+
+  static void Wrap(GDEFSTOR_ModelBackend * backend) {
+    check_ = backend->nested_check;
+    backend->nested_check = Check;
+  }
+
+  void SetUp() override {
+    refuse_ = false;
+    wrap_ = Wrap;
+    AccessRuns::SetUp();
+    refuse_ = true;
+  }
+};
+
+TEST_F(SizeRuns, AGrantTheStoreWouldNotTakeIsRefused) {
   const GDEFCORE_Permission large = Perm("Too large", "read", 0, kPost, NULL,
-      text.c_str());
+      "(= field.teaser \"open\")");
   EXPECT_EQ(GDEFCORE_ERR_INVALID,
       gdefcore_access_declare(catalog_, &large));
-  const GDEFCORE_Permission small = Perm("Small", "read", 0, kPost, NULL,
-      "(= field.title field.motto)");
-  EXPECT_EQ(GDEFCORE_OK, gdefcore_access_declare(catalog_, &small));
+  refuse_ = false;
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_access_declare(catalog_, &large));
+  refuse_ = true;
+  /* One without a condition asks nothing of the store. */
+  const GDEFCORE_Permission plain = Perm("Plain", "read",
+      GDEFCORE_ACCESS_ANY, kPost);
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_access_declare(catalog_, &plain));
+  const std::string cond = "(= field.teaser \"open\")";
+  ModDef * m = NewMod("sized");
+  m->Perm("sized.see", "read", GDEFCORE_ACCESS_ANY, kPost);
+  m->Grant("sized.see", kPost, cond);
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      Enable("sized",
+          {GrantLine("sized", "sized.see", "low", cond)}));
+  EXPECT_NE(std::string::npos,
+      last_error_.find("its condition is too large to compile"))
+      << last_error_;
 }
 
 /* ---- callbacks ------------------------------------------------------------ */
