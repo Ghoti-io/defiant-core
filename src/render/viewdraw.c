@@ -35,11 +35,14 @@
 #include "render_internal.h"
 #include "viewdraw.h"
 
+#include <ghoti.io/defiant-core/access.h>
 #include <ghoti.io/defiant-core/view.h>
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/defiant-storage/model.h>
+#include <ghoti.io/security/sha256.h>
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 /* The template's budget when the caller names none: a base, and an amount for
@@ -598,6 +601,130 @@ GDEFCORE_Result gdefcore_viewdraw(GDEFCORE_Catalog * catalog,
   *out_html = html;
   *out_len = len;
   return GDEFCORE_OK;
+}
+
+/* ---- the render key ------------------------------------------------------ */
+
+/* The hash of the view's part of the key. Every text goes in after its
+ * length, so that no two lists of parts make the same bytes. */
+typedef struct Hash {
+  GSEC_Sha256 sha;
+  int failed;
+} Hash;
+
+static void put_bytes(Hash * h, const void * p, size_t n) {
+  if (!h->failed && n > 0) {
+    h->failed = gsec_sha256_update(&h->sha, p, n) != GSEC_OK;
+  }
+}
+
+static void put_number(Hash * h, uint64_t value) {
+  char buf[24];
+  int n = snprintf(buf, sizeof buf, "%llu;", (unsigned long long)value);
+  put_bytes(h, buf, n > 0 ? (size_t)n : 0);
+}
+
+static void put_text(Hash * h, const char * s, size_t n) {
+  put_number(h, n);
+  put_bytes(h, s, n);
+}
+
+static void put_name(Hash * h, const char * s) {
+  put_text(h, s, s == NULL ? 0 : strlen(s));
+}
+
+GDEFCORE_Result gdefcore_viewdraw_key(GDEFCORE_Catalog * catalog,
+    const VdQuery * query, char ** out_key, size_t * out_len) {
+  static const char hexd[] = "0123456789abcdef";
+  static const char kLine[] = "\nview:";
+  Hash h;
+  uint8_t digest[GSEC_SHA256_DIGEST_LEN];
+  char * base = NULL;
+  char * explain = NULL;
+  char * joined;
+  char * key = NULL;
+  size_t base_len = 0;
+  size_t explain_len = 0;
+  size_t len;
+  size_t i;
+  GDEFCORE_Result rc;
+  if (catalog == NULL || query == NULL || query->view == NULL ||
+      query->request == NULL || out_key == NULL || out_len == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  if (gdefcore_request_dependencies_overflowed(query->request)) {
+    gdefcore_request_mark_uncacheable(query->request);
+  }
+  memset(&h, 0, sizeof h);
+  if (gsec_sha256_init(&h.sha) != GSEC_OK) {
+    return GDEFCORE_ERR_INTERNAL;
+  }
+  put_number(&h, query->epoch);
+  /* Here as well as in the request's dependencies, which drop what is past
+   * the most they keep. */
+  put_number(&h, query->type_count);
+  for (i = 0; i < query->type_count; i++) {
+    put_name(&h, query->type_names[i]);
+    put_number(&h, query->type_writes[i]);
+  }
+  rc = gdefcore_viewdef_explain_of(query->view, &explain, &explain_len);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  put_text(&h, explain, explain_len);
+  gcu_allocator_free(query->view->alloc, explain);
+  put_name(&h, query->view->template_name);
+  put_number(&h, query->language_count);
+  for (i = 0; i < query->language_count; i++) {
+    put_text(&h, query->languages[i].tag, query->languages[i].len);
+  }
+  put_number(&h, query->view->arg_count);
+  for (i = 0; i < query->view->arg_count; i++) {
+    put_number(&h, query->arg_values[i] != NULL);
+    put_text(&h, query->arg_values[i], query->arg_lens[i]);
+  }
+  put_name(&h, query->sort_name);
+  put_number(&h, query->page);
+  put_number(&h, query->cap);
+  put_number(&h, query->row_budget);
+  put_number(&h, query->action_count);
+  for (i = 0; i < query->action_count; i++) {
+    put_name(&h, query->actions[i]);
+  }
+  if (query->uses_now) {
+    put_number(&h, (uint64_t)query->now);
+  }
+  if (h.failed || gsec_sha256_final(&h.sha, digest) != GSEC_OK) {
+    return GDEFCORE_ERR_INTERNAL;
+  }
+  rc = gdefcore_access_render_key(catalog, query->request, NULL, 0, NULL, 0,
+      &base, &base_len);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  len = base_len + sizeof kLine - 1 + 2 * sizeof digest;
+  joined = (char *)gcu_allocator_malloc(catalog->alloc, len);
+  if (joined == NULL) {
+    rc = GDEFCORE_ERR_OOM;
+  } else {
+    char * at = joined;
+    memcpy(at, base, base_len);
+    at += base_len;
+    memcpy(at, kLine, sizeof kLine - 1);
+    at += sizeof kLine - 1;
+    for (i = 0; i < sizeof digest; i++) {
+      *at++ = hexd[digest[i] >> 4];
+      *at++ = hexd[digest[i] & 0x0fu];
+    }
+    rc = gdefcore_text_dup(catalog, joined, len, &key);
+  }
+  gcu_allocator_free(catalog->alloc, joined);
+  gdefcore_text_free(catalog, base);
+  if (rc == GDEFCORE_OK) {
+    *out_key = key;
+    *out_len = len;
+  }
+  return rc;
 }
 
 /* ---- the sample ---------------------------------------------------------- */

@@ -6313,6 +6313,7 @@ GDEFCORE_Result gdefcore_access_render_key(GDEFCORE_Catalog * catalog,
   const uint8_t * tenant = NULL;
   size_t tenant_len = 0;
   uint64_t epoch = 0;
+  char restored[GDEFCORE_ENT_RESTORE_LEN + 1];
   char perm_hex[65];
   char module_hex[65];
   char deps_hex[80];
@@ -6360,6 +6361,10 @@ GDEFCORE_Result gdefcore_access_render_key(GDEFCORE_Catalog * catalog,
     return rc;
   }
   rc = gdefcore_epoch(catalog, &epoch);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = gdefcore_ent_restore_mark(catalog, restored);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
@@ -6544,6 +6549,10 @@ GDEFCORE_Result gdefcore_access_render_key(GDEFCORE_Catalog * catalog,
     ADD_KEY(tenant_hex, hex_n);
     ADD_KEY("\nepoch:", 7);
     ADD_KEY(epoch_text, (size_t)en);
+    if (restored[0] != '\0') {
+      ADD_KEY("\nrestore:", 9);
+      ADD_KEY(restored, GDEFCORE_ENT_RESTORE_LEN);
+    }
     ADD_KEY("\nedition:\npermissions:", 22);
     ADD_KEY(perm_hex, 64);
     ADD_KEY("\noverlay:", 9);

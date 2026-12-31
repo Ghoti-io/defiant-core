@@ -4511,7 +4511,12 @@ static GDEFCORE_Result define_kit_types(GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = gdefcore_changeset_apply(cs, confirm, confirm_len);
+  /* The archive names the config epoch of the catalog that built it, which
+   * says nothing of this one: apply it on the epoch this one is at. */
+  rc = gdefcore_changeset_rebase(cs);
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_changeset_apply(cs, confirm, confirm_len);
+  }
   gdefcore_changeset_destroy(cs);
   return rc;
 }

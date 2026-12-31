@@ -35,6 +35,8 @@
 
 #include "viewdef_fixture.h"
 
+#include "../src/render/viewdraw.h"
+
 #include "declare_languages.h"
 #include "keystore_rig.h"
 
@@ -143,6 +145,15 @@ class AccessRuns : public vdfx::ViewDefFixture,
   std::set<std::string> paid_;
   /* What the reference saw and what it left out, by node kind. */
   std::map<std::string, size_t> seen_, unseen_;
+  /* When set, the reference also says what a template of the view's result
+   * should find, one fact each, a row's place written `1 tags.2`. */
+  std::set<std::string> * facts_ = NULL;
+
+  void Fact(const std::string & fact) {
+    if (facts_ != NULL) {
+      facts_->insert(fact);
+    }
+  }
 
   virtual int Backend() {
     return GetParam();
@@ -776,7 +787,7 @@ class AccessRuns : public vdfx::ViewDefFixture,
   }
 
   std::string Columns(const Ask & ask, const Spec & spec,
-      const std::string & id, bool saved) {
+      const std::string & id, bool saved, const std::string & at) {
     std::string s;
     for (const auto & c : spec.columns) {
       int locked = 0;
@@ -786,10 +797,12 @@ class AccessRuns : public vdfx::ViewDefFixture,
       Saw("field " + c.second, !v.empty());
       if (locked) {
         s += " " + std::to_string(c.first) + "=LOCKED";
+        Fact(at + " cell " + std::to_string(c.first) + " LOCKED");
       }
       if (!v.empty()) {
         s += " " + std::to_string(c.first) + "=" +
              (c.second == "secret" ? "*" : v[0]);
+        Fact(at + " cell " + std::to_string(c.first) + " =" + v[0]);
       }
     }
     return s;
@@ -800,7 +813,7 @@ class AccessRuns : public vdfx::ViewDefFixture,
   void Record(const Ask & ask, const Spec & spec, const std::string & id,
       bool saved, const std::string & at, std::string & line,
       std::vector<std::string> & marks, std::vector<std::string> & below) {
-    line += Columns(ask, spec, id, saved);
+    line += Columns(ask, spec, id, saved, at);
     for (const Step & step : spec.steps) {
       const Spec & under = *step.spec;
       if (step.kind == Step::kFollow || step.kind == Step::kCreator) {
@@ -825,6 +838,9 @@ class AccessRuns : public vdfx::ViewDefFixture,
         const bool there = May(ask, "read", under.type, targets[0]);
         Saw(step.kind == Step::kFollow ? "follow" : "creator", there);
         if (there) {
+          Fact(at + " id " +
+               (step.kind == Step::kFollow ? step.field : "creator") + " " +
+               targets[0]);
           Record(ask, under, targets[0], false, at, line, marks, below);
         }
         continue;
@@ -895,12 +911,20 @@ class AccessRuns : public vdfx::ViewDefFixture,
       for (const std::string & v : Stored(id, step.field)) {
         if (May(ask, "read", under.type, v)) {
           marks.push_back(step.field);
+          Fact(at + " locked " + step.field);
           break;
         }
       }
     }
+    if (!items.empty()) {
+      Fact(at + " total " + name + " " + std::to_string(items.size()));
+    }
     for (size_t i = 0; i < items.size(); i++) {
       std::string line = at + " " + name + "." + std::to_string(i + 1);
+      Fact(line + " item " +
+           (step.kind == Step::kPlain || step.kind == Step::kLines
+                   ? std::string()
+                   : items[i].first));
       const std::string head = line + "/" + std::to_string(items.size()) + ":";
       std::string columns;
       std::vector<std::string> inner_marks, inner;
@@ -908,23 +932,31 @@ class AccessRuns : public vdfx::ViewDefFixture,
       if (step.kind == Step::kPlain) {
         for (const auto & c : under.columns) {
           columns += " " + std::to_string(c.first) + "=" + items[i].first;
+          Fact(line + " cell " + std::to_string(c.first) + " =" +
+               items[i].first);
         }
       } else if (step.kind == Step::kLines) {
         for (const auto & c : under.columns) {
           if (!items[i].first.empty()) {
             columns += " " + std::to_string(c.first) + "=" + items[i].first;
+            Fact(line + " cell " + std::to_string(c.first) + " =" +
+                 items[i].first);
           }
         }
         for (const Step & s : under.steps) {
           if (!items[i].second.empty() &&
               May(ask, "read", s.spec->type, items[i].second)) {
-            columns += Columns(ask, *s.spec, items[i].second, false);
+            Fact(line + " id " + s.field + " " + items[i].second);
+            columns += Columns(ask, *s.spec, items[i].second, false, line);
           }
         }
       } else {
         Record(ask, under, items[i].first, false, line, columns, inner_marks,
             inner);
         actions = Actions(ask, under.type, items[i].first);
+        if (!actions.empty()) {
+          Fact(line + " can" + actions);
+        }
       }
       std::string full = head + columns + actions;
       for (const std::string & m : inner_marks) {
@@ -983,7 +1015,12 @@ class AccessRuns : public vdfx::ViewDefFixture,
       std::string columns;
       std::vector<std::string> marks, below;
       Record(ask, spec, id, true, at, columns, marks, below);
-      std::string line = at + ":" + columns + Actions(ask, spec.type, id);
+      const std::string can = Actions(ask, spec.type, id);
+      Fact(at + " row " + id);
+      if (!can.empty()) {
+        Fact(at + " can" + can);
+      }
+      std::string line = at + ":" + columns + can;
       for (const std::string & m : marks) {
         line += " locked:" + m;
       }
@@ -1071,6 +1108,177 @@ class AccessRuns : public vdfx::ViewDefFixture,
     }
   }
 
+  /* A template that knows nothing of any view: it walks `columns` and
+   * `rows`, and prints a line for each cell, id, total and row. */
+  static const char * Walker() {
+    return "<% use view;\n"
+           "function say(a, b, c, d, e, f) {\n"
+           "  print(a); print(\"|\"); print(b); print(\"|\"); print(c);\n"
+           "  print(\"|\"); print(d); print(\"|\"); print(e); print(\"|\");\n"
+           "  print(f); print(\"\\n\");\n"
+           "}\n"
+           "function can(r) {\n"
+           "  bits = 0;\n"
+           "  if (r[\"#can\"].read) { bits = bits + 1; }\n"
+           "  if (r[\"#can\"].update) { bits = bits + 2; }\n"
+           "  if (r[\"#can\"].vanish) { bits = bits + 4; }\n"
+           "  return bits;\n"
+           "}\n"
+           "function walk(pos, chain, node, column, i) {\n"
+           "  step = column.steps[i];\n"
+           "  here = node[step.key];\n"
+           "  if (step.list) {\n"
+           "    say(\"T\", pos, chain, step.key, here.total, here.locked);\n"
+           "    n = 1;\n"
+           "    for (item : here.items) {\n"
+           "      under = chain + \"/\" + step.key + \".\" + (n as string);\n"
+           "      say(\"E\", pos, under, item[\"#id\"], can(item), \"\");\n"
+           "      walk(pos, under, item, column, i + 1);\n"
+           "      n = n + 1;\n"
+           "    }\n"
+           "  } else if (i == column.steps.size - 1) {\n"
+           "    say(\"C\", pos, chain, column.key, here.value, here.locked);\n"
+           "  } else {\n"
+           "    say(\"I\", pos, chain, step.key, here[\"#id\"], \"\");\n"
+           "    walk(pos, chain, here, column, i + 1);\n"
+           "  }\n"
+           "}\n"
+           "say(\"V\", view.total, \"\", \"\", \"\", \"\");\n"
+           "n = 1;\n"
+           "for (row : view.rows) {\n"
+           "  say(\"R\", n, \"\", row[\"#id\"], can(row), \"\");\n"
+           "  for (c : view.columns) { walk(n, \"\", row, c, 0); }\n"
+           "  n = n + 1;\n"
+           "}\n"
+           "%>";
+  }
+
+  void StoreWalker() {
+    vdfx::DeclareKind(catalog_, "core.viewresult",
+        "view structure The result.");
+    const std::string id = vdfx::NewTemplate(catalog_, "walker");
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    vdfx::StageTemplate(cs, id, "walker", Walker(), "core.viewresult");
+    Apply(cs, "core.template");
+  }
+
+  /* The facts the walker finds in a draw of @p v, in the reference's words. */
+  void Walked(const V & v, const Ask & ask, std::set<std::string> * out,
+      std::string * total) {
+    V drawn = v;
+    drawn.template_name = "walker";
+    vdfx::Built b(drawn);
+    std::vector<const char *> actions;
+    for (const std::string & a : ask.actions) {
+      actions.push_back(a.c_str());
+    }
+    GDEFSTOR_QueryLanguage langs[2] = {{ask.lang.data(), ask.lang.size()},
+        {"en", 2}};
+    VdRequest q;
+    memset(&q, 0, sizeof q);
+    q.subjects = subjects_;
+    q.cap = ask.page_cap;
+    q.languages = langs;
+    q.language_count = ask.lang == "en" ? 1 : 2;
+    q.request = Req(ask.who, ask.acting);
+    q.actions = actions.data();
+    q.action_count = actions.size();
+    VdQuery * query = NULL;
+    char why[400] = "";
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_prepare(catalog_, &b.def, &q,
+                               &query, why, sizeof why))
+        << why;
+    GDEFSTOR_NestedResult * r = NULL;
+    ASSERT_EQ(GDEFSTOR_OK,
+        gdefstor_nested_query(store_, kTenant, 1, &query->query, &r));
+    VdRows * rows = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_viewdef_fetched(catalog_, query, r, &rows));
+    char * html = NULL;
+    size_t len = 0;
+    int truncated = 1;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdraw(catalog_, query, rows, 0, &html,
+                               &len, &truncated));
+    EXPECT_EQ(0, truncated);
+    /* What was printed, unescaped: the facts compare what was read. */
+    std::string text(html, len);
+    for (const auto & entity :
+        std::initializer_list<std::pair<const char *, const char *>>{
+            {"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&#39;", "'"},
+            {"&amp;", "&"}}) {
+      for (size_t at = 0;
+           (at = text.find(entity.first, at)) != std::string::npos; at++) {
+        text.replace(at, strlen(entity.first), entity.second);
+      }
+    }
+    std::istringstream in(text);
+    gdefcore_text_free(catalog_, html);
+    gdefcore_viewdef_rows_free(catalog_, rows);
+    gdefcore_viewdef_query_free(query);
+    static const std::map<std::string, std::string> spelled = {
+        {"<site.post:related>", "related"}, {"{t.coauthors}", "t.coauthor"},
+        {"@creator", "creator"}};
+    const auto name = [&](const std::string & key) {
+      return spelled.count(key) ? spelled.at(key) : key;
+    };
+    std::string line;
+    while (std::getline(in, line)) {
+      std::vector<std::string> w;
+      size_t from = 0;
+      for (size_t at; (at = line.find('|', from)) != std::string::npos;
+          from = at + 1) {
+        w.push_back(line.substr(from, at - from));
+      }
+      w.push_back(line.substr(from));
+      ASSERT_EQ(6u, w.size()) << line;
+      if (w[0] == "V") {
+        *total = w[1];
+        continue;
+      }
+      /* `/tags.2/x.1` is the chain of items. */
+      std::string at = w[1];
+      std::string last;
+      std::istringstream chain(w[2]);
+      for (std::string part; std::getline(chain, part, '/');) {
+        if (!part.empty()) {
+          const size_t dot = part.rfind('.');
+          at += " " + name(part.substr(0, dot)) + part.substr(dot);
+        }
+      }
+      if (w[0] == "R" || w[0] == "E") {
+        out->insert(at + (w[0] == "R" ? " row " : " item ") + w[3]);
+        if (!w[3].empty() && !ask.actions.empty()) {
+          out->insert(at + " can a=" + w[4]);
+        }
+      } else if (w[0] == "I") {
+        if (!w[4].empty()) {
+          out->insert(at + " id " + name(w[3]) + " " + w[4]);
+        }
+      } else if (w[0] == "T") {
+        if (w[4] != "0") {
+          out->insert(at + " total " + name(w[3]) + " " + w[4]);
+        }
+        if (w[5] == "true") {
+          out->insert(at + " locked " + name(w[3]));
+        }
+      } else {
+        size_t f = 0;
+        while (f < v.fields.size() && v.fields[f] != w[3]) {
+          f++;
+        }
+        ASSERT_LT(f, v.fields.size()) << line;
+        if (w[5] == "true") {
+          out->insert(at + " cell " + std::to_string(f) + " LOCKED");
+        }
+        if (!w[4].empty()) {
+          out->insert(at + " cell " + std::to_string(f) + " =" + w[4]);
+        }
+      }
+    }
+  }
+
   void BuildCopies() {
     int remaining = 1;
     for (int i = 0; remaining != 0; i++) {
@@ -1112,6 +1320,58 @@ TEST_P(AccessRuns, EveryNodeKindIsTheOneAtATimeAnswer) {
   }
   NoCopies();
   Compare({});
+}
+
+/* A template that knows nothing of the view finds in the drawn value what the
+ * one at a time reads give each reader: every cell, id and list total, through
+ * a group, a named path and a reverse step (CAP-7). The personal `secret` is
+ * left out: a value still sealed is not drawn. */
+TEST_P(AccessRuns, ATemplateWalksWhatTheReaderReads) {
+  BuildCopies();
+  StoreWalker();
+  ASSERT_FALSE(HasFatalFailure());
+  V wide = Wide();
+  wide.fields = {"title", "teaser", "rating", "motto", "meta.note",
+      "author.username", "tags.label", "words.@value", "lines.qty",
+      "lines.product.label", "@creator.username"};
+  const std::shared_ptr<Spec> wide_spec = Of(kPost,
+      {{0, "title"}, {1, "teaser"}, {2, "rating"}, {3, "motto"},
+          {4, "meta.note"}},
+      {{Step::kFollow, "author", Of("core.account", {{5, "username"}})},
+          {Step::kRefs, "tags", Of("site.tag", {{6, "label"}})},
+          {Step::kPlain, "words", Of("", {{7, "words"}})},
+          {Step::kLines, "lines",
+              Of("", {{8, "lines.qty"}},
+                  {{Step::kFollow, "product",
+                      Of("site.tag", {{9, "label"}})}})},
+          {Step::kCreator, "", Of("core.account", {{10, "username"}})}});
+  size_t facts = 0;
+  for (const auto & p : Principals()) {
+    for (const char * lang : {"en", "fr"}) {
+      Ask ask = As(p.first, p.second);
+      ask.lang = lang;
+      ask.actions = {"read", "update", "vanish"};
+      SCOPED_TRACE("who " + p.first + " acting " + p.second + " " + lang);
+      const struct {
+        V view;
+        std::shared_ptr<Spec> spec;
+      } views[] = {{wide, wide_spec}, {Across(), AcrossSpec()}};
+      for (const auto & v : views) {
+        std::set<std::string> want, got;
+        std::string shown;
+        int64_t total = 0;
+        facts_ = &want;
+        (void)Expected(ask, *v.spec, posts_, &total);
+        facts_ = NULL;
+        Walked(v.view, ask, &got, &shown);
+        ASSERT_FALSE(HasFatalFailure());
+        EXPECT_EQ(std::to_string(total), shown);
+        ASSERT_EQ(want, got);
+        facts += want.size();
+      }
+    }
+  }
+  EXPECT_GT(facts, 500u);
 }
 
 /* Filters and sorts see what the reads give, with and without copies. */
@@ -1382,8 +1642,9 @@ TEST_P(AccessRuns, TheRequestIsToldWhatTheRunRead) {
   ASSERT_EQ(GDEFCORE_OK, Run(without, As(other_)).fetched);
   const size_t before = gdefcore_request_dependency_count(last_request_);
   ASSERT_EQ(GDEFCORE_OK, Run(v, As(other_)).fetched);
-  /* The relation the link crosses is one more. */
-  EXPECT_EQ(before + 1, gdefcore_request_dependency_count(last_request_));
+  /* The relation the link crosses is one more, and the write count of the
+   * type it reaches another. */
+  EXPECT_EQ(before + 2, gdefcore_request_dependency_count(last_request_));
   EXPECT_TRUE(gdefcore_request_principal_dependent(last_request_));
   EXPECT_EQ(NULL, gdefcore_request_note(last_request_,
                       "defiant.condition.failed", 24, &len));

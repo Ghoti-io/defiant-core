@@ -793,6 +793,11 @@ text), types, fields and actions. A condition that reads the principal
 (`principal`, `creator`, `revision.creator`) makes the key depend on who asks. It does not
 cover role names. This edition is empty. The live overlay is `live`.
 
+A restore brings every counter back to what the data set held, the config
+epoch with them, so later writes reuse values that have already meant other
+content. A restore therefore writes a fresh random mark into the tenant, and
+the key of a restored tenant carries it on a `restore:` line.
+
 A fragment for any other overlay is not stored in a shared cache. A
 module's compiled filter is also keyed by the hash of that module's
 bytes, not its name. Two principals with the same grants and an `own`

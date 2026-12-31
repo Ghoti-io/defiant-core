@@ -47,6 +47,8 @@
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/defiant-storage/model.h>
 #include <ghoti.io/defiant-storage/query.h>
+#include <ghoti.io/security/random.h>
+#include <ghoti.io/security/sha256.h>
 
 #include <locale.h>
 #include <math.h>
@@ -4306,6 +4308,146 @@ GDEFCORE_Result gdefcore_ent_bump(GDEFSTOR_Write * write, const char * canon,
   }
   gdefcore_ent_versions_moved();
   return gdefcore_ent_map(gdefstor_counter_next(write, name, n, out));
+}
+
+/* ---- writes counted by type ---------------------------------------------- */
+
+GDEFCORE_Result gdefcore_ent_type_mark(const char * type, size_t len,
+    char out[GDEFCORE_PUBLIC_ID_LEN + 1]) {
+  static const char kSalt[] = "core.type"; /* its NUL separates */
+  GSEC_Sha256 ctx;
+  uint8_t digest[GSEC_SHA256_DIGEST_LEN];
+  if (type == NULL || len == 0) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  if (gsec_sha256_init(&ctx) != GSEC_OK ||
+      gsec_sha256_update(&ctx, kSalt, sizeof kSalt) != GSEC_OK ||
+      gsec_sha256_update(&ctx, type, len) != GSEC_OK ||
+      gsec_sha256_final(&ctx, digest) != GSEC_OK) {
+    return GDEFCORE_ERR_INTERNAL;
+  }
+  return gdefcore_id_encode(digest, out);
+}
+
+#define TYPE_COUNTER_BYTES (GDEFCORE_PUBLIC_ID_LEN + 8)
+
+static int type_counter_name(const char * mark, char out[TYPE_COUNTER_BYTES],
+    size_t * out_len) {
+  int n = snprintf(out, TYPE_COUNTER_BYTES, "core.t:%.*s",
+      GDEFCORE_PUBLIC_ID_LEN, mark);
+  if (n <= 0 || n >= TYPE_COUNTER_BYTES) {
+    return 0;
+  }
+  *out_len = (size_t)n;
+  return 1;
+}
+
+GDEFCORE_Result gdefcore_ent_type_written(GDEFSTOR_Write * write,
+    const char * type, size_t len) {
+  char mark[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char name[TYPE_COUNTER_BYTES];
+  size_t n = 0;
+  uint64_t v = 0;
+  GDEFCORE_Result rc = gdefcore_ent_type_mark(type, len, mark);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  if (!type_counter_name(mark, name, &n)) {
+    return GDEFCORE_ERR_INTERNAL;
+  }
+  return gdefcore_ent_map(gdefstor_counter_next(write, name, n, &v));
+}
+
+GDEFCORE_Result gdefcore_ent_type_writes(GDEFCORE_Catalog * cat,
+    const char (*marks)[GDEFCORE_PUBLIC_ID_LEN + 1], size_t count,
+    uint64_t * out) {
+  char (*names)[TYPE_COUNTER_BYTES];
+  const char ** at;
+  size_t * lens;
+  size_t i;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  if (count == 0) {
+    return GDEFCORE_OK;
+  }
+  names = (char (*)[TYPE_COUNTER_BYTES])gcu_allocator_calloc(cat->alloc, count,
+      sizeof *names);
+  at = (const char **)gcu_allocator_calloc(cat->alloc, count, sizeof *at);
+  lens = (size_t *)gcu_allocator_calloc(cat->alloc, count, sizeof *lens);
+  if (names == NULL || at == NULL || lens == NULL) {
+    rc = GDEFCORE_ERR_OOM;
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < count; i++) {
+    if (!type_counter_name(marks[i], names[i], &lens[i])) {
+      rc = GDEFCORE_ERR_INTERNAL;
+    }
+    at[i] = names[i];
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_ent_map(gdefstor_counter_peek_many(cat->store,
+        (const char *)cat->tenant, cat->tenant_len, at, lens, count, out));
+  }
+  gcu_allocator_free(cat->alloc, names);
+  gcu_allocator_free(cat->alloc, (void *)at);
+  gcu_allocator_free(cat->alloc, lens);
+  return rc;
+}
+
+/* ---- the restore mark ---------------------------------------------------- */
+
+static const char kRestoreNs[] = "core.restore-mark";
+static const char kRestoreKey[] = "mark";
+
+GDEFCORE_Result gdefcore_ent_restore_mark_write(GDEFSTOR_Store * store,
+    const uint8_t * tenant, size_t tenant_len) {
+  static const char hexd[] = "0123456789abcdef";
+  uint8_t random[GDEFCORE_ENT_RESTORE_LEN / 2];
+  char mark[GDEFCORE_ENT_RESTORE_LEN];
+  GDEFSTOR_Write * write = NULL;
+  size_t i;
+  GDEFCORE_Result rc;
+  if (gsec_random_bytes(random, sizeof random, NULL) != GSEC_OK) {
+    return GDEFCORE_ERR_INTERNAL;
+  }
+  for (i = 0; i < sizeof random; i++) {
+    mark[2 * i] = hexd[random[i] >> 4];
+    mark[2 * i + 1] = hexd[random[i] & 0x0fu];
+  }
+  rc = gdefcore_ent_map(gdefstor_write_begin(store, (const char *)tenant,
+      tenant_len, NULL, &write));
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = gdefcore_ent_map(gdefstor_record_put(write, kRestoreNs,
+      sizeof kRestoreNs - 1, kRestoreKey, sizeof kRestoreKey - 1,
+      GDEFCORE_SCHEMA_CORE_STAMP, sizeof GDEFCORE_SCHEMA_CORE_STAMP - 1,
+      (const uint8_t *)mark, sizeof mark));
+  if (rc != GDEFCORE_OK) {
+    gdefstor_write_abort(write);
+    return rc;
+  }
+  return gdefcore_ent_map(gdefstor_write_commit(write));
+}
+
+GDEFCORE_Result gdefcore_ent_restore_mark(GDEFCORE_Catalog * cat,
+    char out[GDEFCORE_ENT_RESTORE_LEN + 1]) {
+  uint8_t * bytes = NULL;
+  size_t len = 0;
+  int found = 0;
+  GDEFCORE_Result rc = gdefcore_ent_map(gdefstor_record_get(cat->store,
+      (const char *)cat->tenant, cat->tenant_len, kRestoreNs,
+      sizeof kRestoreNs - 1, kRestoreKey, sizeof kRestoreKey - 1, &found,
+      &bytes, &len, NULL, NULL));
+  out[0] = '\0';
+  if (rc == GDEFCORE_OK && found) {
+    if (len != GDEFCORE_ENT_RESTORE_LEN) {
+      rc = GDEFCORE_ERR_CORRUPT;
+    } else {
+      memcpy(out, bytes, len);
+      out[len] = '\0';
+    }
+  }
+  gdefstor_bytes_free(NULL, bytes);
+  return rc;
 }
 
 GDEFCORE_Result gdefcore_ent_ids(GDEFCORE_Catalog * cat, const char * type,

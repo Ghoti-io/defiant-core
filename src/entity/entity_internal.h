@@ -674,6 +674,33 @@ void gdefcore_ent_versions_moved(void);
 GDEFCORE_Result gdefcore_ent_bump(GDEFSTOR_Write * write, const char * canon,
     uint64_t * out);
 
+/* ---- writes counted by type --------------------------------------------- */
+
+/* The id a request records a dependency on the type @p type under, and that
+ * names its write counter: made from a hash of the name, which may be longer
+ * than the port's counter names allow. */
+GDEFCORE_Result gdefcore_ent_type_mark(const char * type, size_t len,
+    char out[GDEFCORE_PUBLIC_ID_LEN + 1]);
+/* Count a write of an entity of @p type, in the write that makes it. */
+GDEFCORE_Result gdefcore_ent_type_written(GDEFSTOR_Write * write,
+    const char * type, size_t len);
+/* How many writes each of the types with the marks @p marks has had. */
+GDEFCORE_Result gdefcore_ent_type_writes(GDEFCORE_Catalog * cat,
+    const char (*marks)[GDEFCORE_PUBLIC_ID_LEN + 1], size_t count,
+    uint64_t * out);
+
+/* ---- the restore mark ---------------------------------------------------- */
+
+#define GDEFCORE_ENT_RESTORE_LEN 32
+
+/* A restore repeats values of every counter, the config epoch's included:
+ * write a fresh random mark into @p store, which render keys carry. */
+GDEFCORE_Result gdefcore_ent_restore_mark_write(GDEFSTOR_Store * store,
+    const uint8_t * tenant, size_t tenant_len);
+/* The mark of @p cat's store, or "" when it was never restored. */
+GDEFCORE_Result gdefcore_ent_restore_mark(GDEFCORE_Catalog * cat,
+    char out[GDEFCORE_ENT_RESTORE_LEN + 1]);
+
 /* The ids of a type's port entities, in creation order. */
 GDEFCORE_Result gdefcore_ent_ids(GDEFCORE_Catalog * cat, const char * type,
     size_t type_len, char *** out_ids, size_t * out_count);

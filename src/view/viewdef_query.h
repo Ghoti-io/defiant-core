@@ -168,6 +168,20 @@ typedef struct VdQuery {
   const char * sort_name;
   const char ** arg_values;
   size_t * arg_lens;
+  /* What a prepared run's render key reads (gdefcore_viewdraw_key()); unset
+   * in a query that was only lowered. The config epoch and each type's write
+   * counter were read before the query could run, so that a write after
+   * them gives a key no later request computes. */
+  uint64_t epoch;
+  const char ** type_names; /* every target type of every query node, once */
+  uint64_t * type_writes;
+  size_t type_count;
+  const GDEFSTOR_QueryLanguage * languages;
+  size_t language_count;
+  uint64_t cap; /* what a list without one was given */
+  uint64_t row_budget;
+  int uses_now; /* a condition of the definition reads the time */
+  int64_t now;
 } VdQuery;
 
 /* The query of @p resolved for @p request, with no access rule.

@@ -1363,6 +1363,123 @@ static VdRequest of_reader(const VdRequest * request) {
   return q;
 }
 
+/* The conditions of a definition: filters (a named one's own with them),
+ * trims and the conditions of hops. */
+static uint32_t condition_uses(const GDEFCORE_ViewDef_Resolved * v) {
+  uint32_t uses = 0;
+  size_t i;
+  for (i = 0; i < v->filter_count; i++) {
+    uses |= gdefcore_condition_uses(v->filters[i].cond->parsed);
+  }
+  for (i = 0; i < v->list_count; i++) {
+    if (v->lists[i].trim != NULL) {
+      uses |= gdefcore_condition_uses(v->lists[i].trim->parsed);
+    }
+  }
+  for (i = 0; i < v->node_count; i++) {
+    if (v->nodes[i].cond != NULL) {
+      uses |= gdefcore_condition_uses(v->nodes[i].cond->parsed);
+    }
+  }
+  return uses;
+}
+
+/* Keep what the render key needs of @p q and of the definition, and record on
+ * the request what the run depends on: who asks, when the definition reads
+ * it, and every type a node reads, at its write count. Before the query runs. */
+static GDEFCORE_Result depend(GDEFCORE_Catalog * catalog, const VdRequest * q,
+    VdQuery * out) {
+  const GDEFCORE_ViewDef_Resolved * v = out->view;
+  char (*marks)[GDEFCORE_PUBLIC_ID_LEN + 1];
+  GDEFSTOR_QueryLanguage * languages;
+  const char ** names;
+  size_t most = 0;
+  size_t count = 0;
+  size_t i;
+  size_t t;
+  size_t k;
+  uint32_t uses = condition_uses(v);
+  GDEFCORE_Result rc;
+  for (i = 0; i < v->arg_count; i++) {
+    if (v->args[i].source == GDEFCORE_VIEW_SOURCE_PRINCIPAL) {
+      uses |= GDEFCORE_CONDITION_USES_PRINCIPAL;
+    }
+  }
+  if ((uses & GDEFCORE_CONDITION_USES_PRINCIPAL) != 0) {
+    gdefcore_request_mark_principal_dependent(q->request);
+  }
+  out->uses_now = (uses & GDEFCORE_CONDITION_USES_TIME) != 0;
+  out->now = q->now;
+  out->cap = q->cap == 0 ? 100 : q->cap;
+  out->row_budget = q->row_budget;
+  languages = (GDEFSTOR_QueryLanguage *)gdefcore_plan_memory(out->plan,
+      (q->language_count + 1) * sizeof *languages);
+  if (languages == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  for (i = 0; i < q->language_count; i++) {
+    char * copy = (char *)gdefcore_plan_memory(out->plan,
+        q->languages[i].len + 1);
+    if (copy == NULL) {
+      return GDEFCORE_ERR_OOM;
+    }
+    memcpy(copy, q->languages[i].tag, q->languages[i].len);
+    copy[q->languages[i].len] = '\0';
+    languages[i].tag = copy;
+    languages[i].len = q->languages[i].len;
+  }
+  out->languages = languages;
+  out->language_count = q->language_count;
+  for (i = 0; i < out->query.node_count; i++) {
+    most += out->query.nodes[i].target_count;
+  }
+  names = (const char **)gdefcore_plan_memory(out->plan,
+      (most + 1) * sizeof *names);
+  marks = (char (*)[GDEFCORE_PUBLIC_ID_LEN + 1])gdefcore_plan_memory(
+      out->plan, (most + 1) * sizeof *marks);
+  out->type_writes = (uint64_t *)gdefcore_plan_memory(out->plan,
+      (most + 1) * sizeof *out->type_writes);
+  if (names == NULL || marks == NULL || out->type_writes == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  for (i = 0; i < out->query.node_count; i++) {
+    for (t = 0; t < out->query.nodes[i].target_count; t++) {
+      const GDEFSTOR_NestedTarget * target = &out->query.nodes[i].targets[t];
+      char * copy;
+      for (k = 0; k < count; k++) {
+        if (same_span(names[k], target->type, target->type_len)) {
+          break;
+        }
+      }
+      if (k < count) {
+        continue;
+      }
+      copy = (char *)gdefcore_plan_memory(out->plan, target->type_len + 1);
+      if (copy == NULL) {
+        return GDEFCORE_ERR_OOM;
+      }
+      memcpy(copy, target->type, target->type_len);
+      copy[target->type_len] = '\0';
+      names[count] = copy;
+      rc = gdefcore_ent_type_mark(copy, target->type_len, marks[count]);
+      if (rc != GDEFCORE_OK) {
+        return rc;
+      }
+      count++;
+    }
+  }
+  out->type_names = names;
+  out->type_count = count;
+  rc = gdefcore_ent_type_writes(catalog,
+      (const char(*)[GDEFCORE_PUBLIC_ID_LEN + 1])marks, count,
+      out->type_writes);
+  for (k = 0; rc == GDEFCORE_OK && k < count; k++) {
+    rc = gdefcore_request_record_dependency(q->request, marks[k],
+        GDEFCORE_PUBLIC_ID_LEN, out->type_writes[k]);
+  }
+  return rc;
+}
+
 static void say(char * why, size_t why_cap, const char * text) {
   if (why != NULL && why_cap > 0) {
     (void)snprintf(why, why_cap, "%s", text);
@@ -1377,6 +1494,7 @@ GDEFCORE_Result gdefcore_viewdef_prepare(GDEFCORE_Catalog * catalog,
   GDEFCORE_ViewDef_Resolved * resolved = NULL;
   VdSource source;
   VdRequest q;
+  uint64_t epoch = 0;
   GDEFCORE_Result rc = GDEFCORE_OK;
   say(why, why_cap, "");
   if (catalog == NULL || def == NULL || request == NULL ||
@@ -1393,6 +1511,12 @@ GDEFCORE_Result gdefcore_viewdef_prepare(GDEFCORE_Catalog * catalog,
     return GDEFCORE_ERR_INVALID;
   }
   q = of_reader(request);
+  /* Before anything of the view is read: a template, definition, label or
+   * grant changed after this gives a key of an epoch that is past. */
+  rc = gdefcore_epoch(catalog, &epoch);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
   memset(&source, 0, sizeof source);
   /* A base that is no name is for the resolver to refuse. */
   if (def->base != NULL && def->base_len > 0 &&
@@ -1448,7 +1572,13 @@ GDEFCORE_Result gdefcore_viewdef_prepare(GDEFCORE_Catalog * catalog,
   (*out)->owned = resolved;
   (*out)->access = access;
   (*out)->request = q.request;
-  return GDEFCORE_OK;
+  (*out)->epoch = epoch;
+  rc = depend(catalog, &q, *out);
+  if (rc != GDEFCORE_OK) {
+    gdefcore_viewdef_query_free(*out);
+    *out = NULL;
+  }
+  return rc;
 }
 
 /* Whether the store would take the query of @p resolved lowered without

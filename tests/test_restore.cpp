@@ -72,6 +72,7 @@ extern "C" {
 #include <filesystem>
 #include <map>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -553,6 +554,30 @@ class Restore : public ::testing::Test {
     return why == NULL ? std::string() : std::string(why, n);
   }
 
+  std::string KeyIn(GDEFCORE_Catalog * catalog) {
+    char * key = NULL;
+    size_t n = 0;
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_access_render_key(catalog, Req(), NULL, 0,
+                               NULL, 0, &key, &n));
+    std::string out(key == NULL ? "" : std::string(key, n));
+    gdefcore_text_free(catalog, key);
+    return out;
+  }
+
+  /* Take the restore mark out of a restored tenant, which is the one record it
+   * has that the data set did not; returns it. */
+  static std::string Unmark(GDEFSTOR_Store * store) {
+    const std::string mark = Record(store, "core.restore-mark", "mark");
+    EXPECT_EQ(32u, mark.size());
+    GDEFSTOR_Write * write = NULL;
+    EXPECT_EQ(GDEFSTOR_OK,
+        gdefstor_write_begin(store, kTenant, 1, NULL, &write));
+    EXPECT_EQ(GDEFSTOR_OK, gdefstor_record_delete(write, "core.restore-mark",
+                               17, "mark", 4, NULL));
+    EXPECT_EQ(GDEFSTOR_OK, gdefstor_write_commit(write));
+    return mark;
+  }
+
   /* The tenant's truth, as its snapshot holds it: the same truth gives the
    * same bytes, whichever backend holds it. */
   static Bytes Truth(GDEFSTOR_Store * store) {
@@ -741,6 +766,7 @@ TEST_F(Restore, ATenantTakenOnMemoryComesBackThroughCoreOnEveryBackend) {
   ASSERT_EQ(std::vector<std::string>({ann_}), Find(catalog_, "Anne"));
   ASSERT_EQ(std::vector<std::string>({bob_}), Find(catalog_, "Bob"));
   ASSERT_NE(std::string::npos, ann_doc.find("\"text\":\"Annie\""));
+  std::set<std::string> marks;
   for (int backend : Backends()) {
     SCOPED_TRACE(BackendName(backend));
     Dest d(backend);
@@ -756,6 +782,21 @@ TEST_F(Restore, ATenantTakenOnMemoryComesBackThroughCoreOnEveryBackend) {
     const char * ed = gdefcore_restore_edition(report, &en);
     EXPECT_EQ(std::string(kEdition), std::string(ed, en));
     gdefcore_restore_free(report);
+    /* What the counters repeat, the restore mark tells apart in a render
+     * key; the store it was taken from has none. */
+    {
+      GDEFCORE_Catalog * dc = OpenCatalog(d.store);
+      ASSERT_NE(nullptr, dc);
+      EXPECT_EQ(std::string::npos, KeyIn(catalog_).find("\nrestore:"));
+      const std::string restored = KeyIn(dc);
+      EXPECT_NE(std::string::npos, restored.find("\nrestore:")) << restored;
+      EXPECT_EQ(restored, KeyIn(dc));
+      const std::string mark = Unmark(d.store);
+      EXPECT_EQ(0u, marks.count(mark)) << "each restore has its own";
+      marks.insert(mark);
+      gdefcore_catalog_bind_subjects(dc, NULL);
+      gdefcore_catalog_destroy(dc);
+    }
     /* Entities, revisions, records, drafts: the same truth. */
     EXPECT_EQ(truth, Truth(d.store));
     EXPECT_EQ("1", Record(d.store, GDEFCORE_SCHEMA_TYPE, "blog"));
@@ -1921,6 +1962,7 @@ TEST_F(Migration, ALiveUpgradeAndARestoreEndByteIdentical) {
   ASSERT_EQ(GDEFCORE_OK, Migrate(up, site_, &why, &moved)) << why;
   EXPECT_EQ(0u, moved);
   EXPECT_EQ(live, Dump(site_));
+  (void)Unmark(d.store);
   EXPECT_EQ(live, Dump(d.store));
   EXPECT_EQ(Truth(site_), Truth(d.store));
   gdefcore_host_destroy(up);

@@ -180,6 +180,19 @@ the value holds, which functions the template has and what the stored
 `view-table` and `view-list` draw, and [rendering](render.md#a-views-result)
 how much work a draw is given.
 
+A drawn view has a [render key](access.md#the-render-key) of its own: the
+request's, and a hash of what the run read before its query (the config epoch
+and the write count of every type a node reads), of the resolved definition
+and the name of its template, of the query's languages, and of what the run
+was asked (argument values, sort, page, list cap, row budget, actions). What
+is written while a run is under way therefore files its output under a key no
+later request computes. Every write of an entity counts under its type, in the
+write that makes it, and preparing a view records each type it reads as a
+dependency of the request. A definition that reads who asks puts the principal
+in the key, and one that reads `now` the request's time. A request with more
+dependencies than it keeps, and a page its template's budget cut short, are
+not cached.
+
 Writing one takes the permission `core.view.edit`, decided before anything is
 said about what was sent. The apply checks every view a changeset writes,
 whether it was staged by that call, by a save of the entity, by publishing a

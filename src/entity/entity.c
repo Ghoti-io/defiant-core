@@ -6386,6 +6386,12 @@ static GDEFCORE_Result apply_op(GDEFCORE_Changeset * cs, GDEFSTOR_Write * write,
   if (changed) {
     rc = gdefcore_ent_bump(write, op->id.p, NULL);
   }
+  if (changed && rc == GDEFCORE_OK) {
+    /* The same write counts it under the type it is stored as. */
+    rc = gdefcore_ent_type_written(write,
+        look.exists || look.reserved ? look.type : op->type_name.p,
+        look.exists || look.reserved ? look.type_len : op->type_name.n);
+  }
   return rc;
 }
 

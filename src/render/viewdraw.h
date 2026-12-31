@@ -58,6 +58,18 @@ GDEFCORE_Result gdefcore_viewdraw(GDEFCORE_Catalog * catalog,
     const VdQuery * query, const VdRows * rows, uint64_t fuel,
     char ** out_html, size_t * out_len, int * out_truncated);
 
+/**
+ * The render key of a view drawn from @p query, to be asked after
+ * gdefcore_viewdef_fetched(): gdefcore_access_render_key() and a hash of what
+ * the run read before its query (the config epoch, each type's write count),
+ * of the definition and its template's name, of the query's languages, and of
+ * what the run was asked. A request that recorded more dependencies than it
+ * keeps is marked uncacheable, since two states could then share a key. Free
+ * @p out_key with gdefcore_text_free().
+ */
+GDEFCORE_Result gdefcore_viewdraw_key(GDEFCORE_Catalog * catalog,
+    const VdQuery * query, char ** out_key, size_t * out_len);
+
 /** A made-up value of the same shape, for a preview of a template: columns,
  * one row, a list and a locked cell. Release it with
  * gltang_value_description_release(). */

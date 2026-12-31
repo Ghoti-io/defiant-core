@@ -30,6 +30,9 @@
 
 #include "declare_languages.h"
 
+extern "C" {
+#include "../src/entity/entity_internal.h"
+}
 #include "../src/render/render_internal.h"
 #include "../src/render/viewdraw.h"
 
@@ -39,7 +42,10 @@
 
 #include <ghoti.io/defiant-core/view.h>
 
+#include <ghoti.io/defiant-storage/model.h>
+
 #include <algorithm>
+#include <functional>
 #include <regex>
 #include <set>
 
@@ -132,6 +138,13 @@ class ViewDraw : public vdfx::ViewDefFixture,
   std::set<std::string> allowed_;
   std::map<std::string, std::string> names_;
   std::vector<std::string> statements_;
+  /* What a run is asked beyond its arguments, cap, language and page. */
+  std::string sort_;
+  uint64_t row_budget_ = 0;
+  std::vector<std::string> actions_ = {"update"};
+  std::string chain_first_; /* a query language before the request's */
+  std::function<void()> between_; /* after prepare, before the query */
+  bool crowd_ = false; /* the request has all the dependencies it keeps */
 
   void SetUp() override {
     use_sqlite_ = GetParam() != 0;
@@ -313,18 +326,35 @@ class ViewDraw : public vdfx::ViewDefFixture,
       values.push_back({a.first.data(), a.first.size(), a.second.data(),
           a.second.size()});
     }
-    static const char * const actions[] = {"update"};
-    GDEFSTOR_QueryLanguage chain[2] = {{lang.c_str(), lang.size()},
-        {"en", 2}};
+    std::vector<const char *> actions;
+    for (const std::string & a : actions_) {
+      actions.push_back(a.c_str());
+    }
+    GDEFSTOR_QueryLanguage chain[3];
+    size_t links = 0;
+    if (!chain_first_.empty()) {
+      chain[links++] = {chain_first_.c_str(), chain_first_.size()};
+    }
+    chain[links++] = {lang.c_str(), lang.size()};
+    if (lang != "en") {
+      chain[links++] = {"en", 2};
+    }
     VdRequest q;
     memset(&q, 0, sizeof q);
     q.values = values.data();
     q.value_count = values.size();
     q.languages = chain;
-    q.language_count = lang == "en" ? 1 : 2;
+    q.language_count = links;
     q.request = out->request = Req(reader_);
-    q.actions = actions;
-    q.action_count = 1;
+    q.actions = actions.data();
+    q.action_count = actions.size();
+    q.sort = sort_.c_str();
+    q.sort_len = sort_.size();
+    q.row_budget = row_budget_;
+    for (int i = 0; crowd_ && i <= GDEFCORE_REQUEST_READS_MAX; i++) {
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_request_record_dependency(q.request,
+                                 p0_.data(), p0_.size(), 1000 + i));
+    }
     q.cap = cap;
     q.page = page;
     char why[400] = "";
@@ -333,6 +363,11 @@ class ViewDraw : public vdfx::ViewDefFixture,
     out->why = why;
     if (out->prepared != GDEFCORE_OK) {
       return;
+    }
+    if (between_) {
+      std::function<void()> once;
+      once.swap(between_);
+      once();
     }
     GDEFSTOR_NestedResult * r = NULL;
     ASSERT_EQ(GDEFSTOR_OK,
@@ -371,6 +406,74 @@ class ViewDraw : public vdfx::ViewDefFixture,
       Draw(&d);
     }
     return d;
+  }
+
+  std::string KeyOf(const Drawn & d) {
+    char * key = NULL;
+    size_t len = 0;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_viewdraw_key(catalog_, d.query, &key, &len));
+    std::string out(key == NULL ? "" : std::string(key, len));
+    gdefcore_text_free(catalog_, key);
+    return out;
+  }
+
+  /* The key of one run of @p v, from prepare to after the fetch. */
+  std::string Key(const V & v,
+      const std::vector<std::pair<std::string, std::string>> & args = {},
+      uint64_t cap = 100, const std::string & lang = "en",
+      uint64_t page = 1) {
+    Drawn d;
+    Fetch(v, args, &d, cap, lang, page);
+    EXPECT_EQ(GDEFCORE_OK, d.prepared) << d.why;
+    if (d.prepared != GDEFCORE_OK) {
+      return "";
+    }
+    const std::string out = KeyOf(d);
+    Drop(&d);
+    return out;
+  }
+
+  static std::string Mark(const char * type) {
+    char mark[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_ent_type_mark(type, strlen(type), mark));
+    return mark;
+  }
+
+  /* How many writes of @p type the store has counted. */
+  uint64_t Writes(const char * type) {
+    char marks[1][GDEFCORE_PUBLIC_ID_LEN + 1];
+    uint64_t n = 0;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_ent_type_mark(type, strlen(type), marks[0]));
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_ent_type_writes(catalog_, marks, 1, &n));
+    return n;
+  }
+
+  /* Move @p type's write counter by the store's port, which leaves the
+   * config epoch where it is. */
+  void CountWrite(const char * type) {
+    const std::string name = "core.t:" + Mark(type);
+    GDEFSTOR_Write * write = NULL;
+    uint64_t value = 0;
+    ASSERT_EQ(GDEFSTOR_OK,
+        gdefstor_write_begin(store_, kTenant, 1, NULL, &write));
+    ASSERT_EQ(GDEFSTOR_OK,
+        gdefstor_counter_next(write, name.data(), name.size(), &value));
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_write_commit(write));
+  }
+
+  /* Apply what @p stage puts in a changeset of its own. */
+  void Write(const std::function<GDEFCORE_Result(GDEFCORE_Changeset *)> &
+                 stage) {
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK, stage(cs));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
   }
 
   /* The output's lines, public ids spelled by name. */
@@ -1178,6 +1281,351 @@ TEST_P(ViewDraw, APreviewHasASampleResult) {
           "row0.summary= lang= locked=true"}) {
     EXPECT_EQ(1u, Count(lines, line)) << line;
   }
+}
+
+/* ---- the render key and its dependencies ---------------------------------- */
+
+/* Every kind of write of an entity counts its type, and no other type. */
+TEST_P(ViewDraw, EveryKindOfWriteCountsItsType) {
+  char made[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+  uint64_t tags = Writes("blog.tag");
+  const uint64_t people = Writes("blog.person");
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_create(catalog_, "blog.tag", 8, made, NULL));
+  const char * text = "green";
+  size_t len = 5;
+  GDEFCORE_Value label = {sizeof label, "label", 5, &text, &len, 1};
+  const std::string id = made;
+  const struct {
+    const char * what;
+    std::function<GDEFCORE_Result(GDEFCORE_Changeset *)> stage;
+  } kinds[] = {
+      {"first save as a draft",
+          [&](GDEFCORE_Changeset * cs) {
+            return gdefcore_entity_save_draft(cs, id.data(), id.size(), "en",
+                2, &label, 1);
+          }},
+      {"publish",
+          [&](GDEFCORE_Changeset * cs) {
+            return gdefcore_entity_publish(cs, id.data(), id.size());
+          }},
+      {"save",
+          [&](GDEFCORE_Changeset * cs) {
+            text = "lime!";
+            return gdefcore_entity_save(cs, id.data(), id.size(), "en", 2,
+                &label, 1);
+          }},
+      {"draft",
+          [&](GDEFCORE_Changeset * cs) {
+            text = "olive";
+            return gdefcore_entity_save_draft(cs, id.data(), id.size(), "en",
+                2, &label, 1);
+          }},
+      {"unpublish",
+          [&](GDEFCORE_Changeset * cs) {
+            return gdefcore_entity_unpublish(cs, id.data(), id.size());
+          }},
+      {"clear",
+          [&](GDEFCORE_Changeset * cs) {
+            return gdefcore_entity_clear(cs, id.data(), id.size());
+          }},
+  };
+  for (const auto & k : kinds) {
+    SCOPED_TRACE(k.what);
+    /* A revert, while there is a revision to go back to. */
+    if (std::string(k.what) == "clear") {
+      GDEFCORE_Changeset * cs = NULL;
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_revert(catalog_, id.data(),
+                                 id.size(), NULL, 0, &cs));
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+      gdefcore_changeset_destroy(cs);
+      EXPECT_EQ(tags + 1, Writes("blog.tag")) << "revert";
+      tags = Writes("blog.tag");
+    }
+    Write(k.stage);
+    ASSERT_FALSE(HasFatalFailure());
+    EXPECT_EQ(tags + 1, Writes("blog.tag"));
+    tags = Writes("blog.tag");
+  }
+  EXPECT_EQ(people, Writes("blog.person"));
+}
+
+/* The type of every node, those of a sort and of `@creator` with them, is a
+ * dependency of the request, at its write count. */
+TEST_P(ViewDraw, EveryNodesTypeIsADependency) {
+  V v = Posts({"title", "@creator.username", "tags.label"});
+  v.sorts = {{"writer", "By writer", {{"author.username", 0}}}};
+  Drawn d;
+  Fetch(v, {}, &d);
+  ASSERT_EQ(GDEFCORE_OK, d.prepared) << d.why;
+  std::map<std::string, uint64_t> got;
+  for (size_t i = 0; i < gdefcore_request_dependency_count(d.request); i++) {
+    const char * id = NULL;
+    size_t n = 0;
+    uint64_t revision = 0;
+    ASSERT_EQ(1,
+        gdefcore_request_dependency_at(d.request, i, &id, &n, &revision));
+    got[std::string(id, n)] = revision;
+  }
+  for (const char * type :
+      {"blog.post", "blog.tag", "blog.person", "core.account"}) {
+    ASSERT_EQ(1u, got.count(Mark(type))) << type;
+    EXPECT_EQ(Writes(type), got[Mark(type)]) << type;
+  }
+  EXPECT_GT(Writes("blog.post"), 0u);
+  Drop(&d);
+}
+
+/* The config epoch moves on every apply, so a write alone would change the
+ * key with no counters at all: a counter moved by the store's port, which
+ * leaves the epoch, changes it too. */
+TEST_P(ViewDraw, ACounterAloneChangesTheKey) {
+  const V v = Posts({"title", "tags.label"});
+  const std::string before = Key(v);
+  EXPECT_EQ(before, Key(v)) << "the same request twice";
+  uint64_t epoch = 0;
+  uint64_t after = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_epoch(catalog_, &epoch));
+  CountWrite("blog.tag");
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_epoch(catalog_, &after));
+  ASSERT_EQ(epoch, after);
+  EXPECT_NE(before, Key(v));
+}
+
+/* The counters and the epoch are read before the query: what is written
+ * after that is filed under a key no later request computes. */
+TEST_P(ViewDraw, AWriteDuringARunGivesAKeyNoLaterRequestHas) {
+  const V v = Posts({"title", "tags.label"});
+  Template("walker", kWalker);
+  Drawn d;
+  between_ = [&]() { Make("blog.tag", {{"label", {"late"}}}); };
+  Fetch(v, {}, &d);
+  ASSERT_EQ(GDEFCORE_OK, d.prepared) << d.why;
+  const std::string during = KeyOf(d);
+  Drop(&d);
+  EXPECT_NE(during, Key(v));
+
+  /* The template, edited between the fetch and the key. */
+  Fetch(v, {}, &d);
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  vdfx::StageTemplate(cs, vdfx::TemplateId(catalog_, "walker"), "walker", "y",
+      "core.viewresult");
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_apply(cs, "core.template", 13));
+  gdefcore_changeset_destroy(cs);
+  const std::string edited = KeyOf(d);
+  Drop(&d);
+  EXPECT_NE(edited, Key(v));
+}
+
+/* The counters are in the key itself, not only among the request's
+ * dependencies, which keep no more than they keep. */
+TEST_P(ViewDraw, TheCountersAreInTheKeyItself) {
+  const V v = Posts({"title", "tags.label"});
+  crowd_ = true;
+  Drawn d;
+  between_ = [&]() { CountWrite("blog.tag"); };
+  Fetch(v, {}, &d);
+  ASSERT_EQ(GDEFCORE_OK, d.prepared) << d.why;
+  ASSERT_EQ(1, gdefcore_request_dependencies_overflowed(d.request));
+  const std::string during = KeyOf(d);
+  Drop(&d);
+  EXPECT_NE(during, Key(v));
+}
+
+/* A locked cell is drawn with no value, whatever the result it came with
+ * holds. */
+TEST_P(ViewDraw, ALockedCellIsDrawnWithoutItsValue) {
+  Template("walker", kWalker);
+  Drawn d;
+  Fetch(Posts({"title"}), {}, &d);
+  ASSERT_EQ(GDEFCORE_OK, d.prepared) << d.why;
+  const_cast<VdCell &>(d.rows->rows[0].cells[0]).locked = 1;
+  Draw(&d);
+  ASSERT_EQ(GDEFCORE_OK, d.result);
+  EXPECT_EQ(1u, Count(Lines(d.html), "row0.title= lang= locked=true"))
+      << d.html;
+  Drop(&d);
+}
+
+/* Each thing a run is asked, and who asks, with everything else held. */
+TEST_P(ViewDraw, EachInputOfARunChangesTheKey) {
+  vdfx::StoreViewTemplates(catalog_, {"walker", "other"});
+  V v = Posts({"title", "tags.label"});
+  v.sorts = {{"title", "By title", {{"title", 0}}},
+      {"back", "Backwards", {{"title", 1}}}};
+  v.args = {{"q", GDEFCORE_VIEW_SOURCE_URL, ""}};
+  v.Filter("(= field.title $q)", 1);
+  const std::string base = Key(v);
+  ASSERT_FALSE(base.empty());
+  EXPECT_EQ(base, Key(v));
+  EXPECT_NE(base, Key(v, {{"q", "p0"}})) << "argument";
+  EXPECT_NE(base, Key(v, {}, 3)) << "cap";
+  EXPECT_NE(base, Key(v, {}, 100, "en", 2)) << "page";
+  sort_ = "back";
+  EXPECT_NE(base, Key(v)) << "sort";
+  sort_.clear();
+  row_budget_ = 1000;
+  EXPECT_NE(base, Key(v)) << "row budget";
+  row_budget_ = 0;
+  actions_ = {"update", "vanish"};
+  EXPECT_NE(base, Key(v)) << "actions";
+  actions_ = {"update"};
+  chain_first_ = "fr";
+  EXPECT_NE(base, Key(v)) << "the query's languages, the request's the same";
+  chain_first_.clear();
+  V other = v;
+  other.template_name = "other";
+  EXPECT_NE(base, Key(other)) << "template";
+  const std::string one = reader_;
+  Role("narrow");
+  Grant("narrow", "Read blog.post");
+  reader_ = Principal("narrow");
+  EXPECT_NE(base, Key(v)) << "permissions";
+  reader_ = one;
+}
+
+/* A reader whose grants are all `any` changes nothing by who they are, unless
+ * the definition reads it. */
+TEST_P(ViewDraw, ADefinitionThatReadsThePrincipalOrTheTimeKeysThem) {
+  vdfx::StoreViewTemplates(catalog_, {"walker"});
+  const std::string one = reader_;
+  const std::string two = Principal("reader");
+  const V plain = Posts({"title"});
+  V reads = plain;
+  reads.Filter("(!= creator principal)");
+  V times = plain;
+  times.Filter("(< created now)");
+  const std::string plain_one = Key(plain);
+  const std::string reads_one = Key(reads);
+  reader_ = two;
+  EXPECT_EQ(plain_one, Key(plain));
+  EXPECT_NE(reads_one, Key(reads));
+  reader_ = one;
+  Drawn d;
+  Fetch(times, {}, &d);
+  ASSERT_EQ(GDEFCORE_OK, d.prepared) << d.why;
+  const std::string at = KeyOf(d);
+  d.query->now += 1;
+  EXPECT_NE(at, KeyOf(d)) << "the request's time";
+  Drop(&d);
+  Fetch(plain, {}, &d);
+  const std::string still = KeyOf(d);
+  d.query->now += 1;
+  EXPECT_EQ(still, KeyOf(d));
+  Drop(&d);
+}
+
+/* Every member of a definition that the run is of. */
+TEST_P(ViewDraw, EachMemberOfADefinitionChangesTheKey) {
+  vdfx::StoreViewTemplates(catalog_, {"walker"});
+  V v = Posts({"title", "tags.label"});
+  v.labels = {"Title", "Tags"};
+  v.args = {{"q", GDEFCORE_VIEW_SOURCE_URL, "p0"}};
+  v.Filter("(= field.title $q)", 1);
+  v.lists = {{"tags", 5, {{"label", 0}}, "", 0}};
+  const std::string base = Key(v);
+  const std::vector<std::pair<const char *, std::function<void(V &)>>> edits =
+      {{"name", [](V & e) { e.name = "others"; }},
+          {"field", [](V & e) { e.fields.push_back("featured"); }},
+          {"label", [](V & e) { e.labels[0] = "Heading"; }},
+          {"page size", [](V & e) { e.page = 7; }},
+          {"sort label", [](V & e) { e.sorts[0].label = "Title"; }},
+          {"sort key", [](V & e) { e.sorts[0].keys[0].descending = 1; }},
+          {"argument default", [](V & e) { e.args[0].value = "p1"; }},
+          {"filter", [](V & e) { e.Filter("(= field.title \"p1\")"); }},
+          {"list cap", [](V & e) { e.lists[0].cap = 4; }},
+          {"list sort", [](V & e) { e.lists[0].keys[0].descending = 1; }},
+          {"trim", [](V & e) { e.lists[0].trim = "(= (path \"label\") \"red\")"; }},
+          {"action", [](V & e) { e.actions = {"update"}; }},
+          {"unpublished", [](V & e) { e.Unpublished("tags"); }}};
+  for (const auto & edit : edits) {
+    SCOPED_TRACE(edit.first);
+    V e = v;
+    edit.second(e);
+    const std::string key = Key(e);
+    EXPECT_FALSE(key.empty());
+    EXPECT_NE(base, key);
+  }
+}
+
+/* A request that read more than its dependencies keep, and one that asked a
+ * callback that says nothing of how long its answer holds, are not cached. */
+TEST_P(ViewDraw, WhatCannotBeKeyedIsNotCached) {
+  vdfx::StoreViewTemplates(catalog_, {"walker"});
+  GDEFCORE_FragmentCache * cache = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_fragment_cache_create(NULL, 0, &cache));
+  const V v = Posts({"title", "count"});
+  Drawn d;
+  Fetch(v, {}, &d);
+  ASSERT_EQ(GDEFCORE_OK, d.prepared) << d.why;
+  std::string key = KeyOf(d);
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_fragment_put(cache, d.request, key.data(),
+                             key.size(), "x", 1));
+  for (int i = 0; i <= GDEFCORE_REQUEST_READS_MAX; i++) {
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_request_record_dependency(d.request,
+                               p0_.data(), p0_.size(), 1000 + i));
+  }
+  ASSERT_EQ(1, gdefcore_request_dependencies_overflowed(d.request));
+  key = KeyOf(d);
+  EXPECT_EQ(GDEFCORE_ERR_LIMIT, gdefcore_fragment_put(cache, d.request,
+                                    key.data(), key.size(), "x", 1));
+  Drop(&d);
+
+  ModDef * m = NewMod("billing");
+  m->Perm("Paid count", "read", GDEFCORE_ACCESS_ANY, "blog.post", "count");
+  m->Callback("count", GDEFCORE_CALLBACK_FIELD, "Paid count", "blog.post",
+      "count", OnlyListed, &allowed_, GDEFCORE_CALLBACK_CACHE_NONE,
+      GDEFCORE_CALLBACK_LOCKED);
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK,
+      Enable("billing",
+          {"Module billing decides Paid count per entity with its callback "
+           "count (field scope, high risk): its breadth cannot be judged."}))
+      << last_error_;
+  Fetch(v, {}, &d);
+  ASSERT_EQ(GDEFCORE_OK, d.prepared) << d.why;
+  key = KeyOf(d);
+  EXPECT_EQ(GDEFCORE_ERR_LIMIT, gdefcore_fragment_put(cache, d.request,
+                                    key.data(), key.size(), "x", 1));
+  Drop(&d);
+  gdefcore_fragment_cache_destroy(cache);
+}
+
+/* The kit's archive names the config epoch of the catalog that built it: it
+ * installs where the epoch is another. */
+TEST_P(ViewDraw, AKitInstallsAtAnyConfigEpoch) {
+  GDEFCORE_Catalog * fresh = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(store_,
+                             (const uint8_t *)"u", 1, NULL, NULL, &fresh));
+  uint8_t * kit = NULL;
+  size_t n = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_render_kit(fresh, &kit, &n));
+  GDEFCORE_Field f = gfx::Field("title");
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(fresh, "blog.note", 9,
+                             GDEFCORE_TYPE_CONTENT, &f, 1));
+  GDEFCORE_Changeset * cs = NULL;
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_create(fresh, "blog.note", 9, id, NULL));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(fresh, NULL, 0, &cs));
+  const char * text = "t";
+  size_t len = 1;
+  GDEFCORE_Value value = {sizeof value, "title", 5, &text, &len, 1};
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_save(cs, id, strlen(id), "en", 2, &value, 1));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  uint64_t epoch = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_epoch(fresh, &epoch));
+  ASSERT_GT(epoch, 0u);
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_render_install(fresh, kit, n));
+  int kind = 0;
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_type_kind(fresh, "core.viewdef", 12, &kind));
+  gdefcore_text_free(catalog_, (char *)kit);
+  gdefcore_catalog_destroy(fresh);
 }
 
 INSTANTIATE_TEST_SUITE_P(Stores, ViewDraw, ::testing::Values(0, 1));

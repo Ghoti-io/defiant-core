@@ -57,6 +57,38 @@
 #   refused-lock-needs-a-value    a cell under a refused record is locked only
 #                                 when it had a value
 #
+# A view's draw, against testViewdraw and testViewdef_access: the value a
+# template reads is inert, hides what is locked and has the reader's shape:
+#
+#   text-tagged-trusted           a string of the value is not escaped
+#   key-tagged-trusted            nor a key
+#   locked-value-drawn            a locked cell is drawn with its value
+#   items-under-the-wrong-row     a list's items hang under another record
+#   total-counts-the-items        `total` is what was kept, not what there is
+#   empty-record-lacks-keys       a record that is not there has no cells
+#   default-template-fallback     a template that is gone draws the default
+#
+# and a string or key made anywhere but through the one helper of each, which a
+# check of the source finds (and is seen to find, on a copy with one more).
+#
+# Its render key and what goes into it:
+#
+#   state-change-not-counted      an unpublish does not count its type
+#   joined-type-not-a-dependency  only the base's type is recorded
+#   counters-read-late            a type's writes are counted after the query
+#   epoch-read-late               the config epoch is read after the fetch
+#   languages-not-keyed           the query's languages are left out
+#   sort-not-keyed                nor the sort
+#   definition-not-keyed          nor the definition
+#   principal-mark-dropped        a definition that reads who asks keys nobody
+#   truncated-cacheable           a page cut short is cached
+#   template-removal-unchecked    a view is left without its template
+#   restore-mark-left-out         a restored tenant repeats its keys
+#   kit-keeps-its-epoch           the kit installs only where it was built
+#
+# The template's name is in the key twice over, the definition's explain text
+# naming it too, so no one edit of where it is hashed can be seen.
+#
 # Usage: check-viewdef.sh <make> <build-dir> [make args]
 
 set -u
@@ -71,6 +103,29 @@ plant_control testViewdef 'UncheckedViews.*'
 plant_control testViewdef 'LargeViews.*'
 plant_control testViewdef_access '*'
 plant_control testRestore 'Restore.*View*'
+plant_control testRestore 'Restore.ATenantTakenOnMemory*'
+plant_control testViewdraw '*'
+
+# The one function that makes a string, and the one that sets a key.
+one_maker() {
+  [ "$(grep -c 'gltang_value_string(' "$1")" = 1 ] &&
+    [ "$(grep -c 'gltang_value_map_set(' "$1")" = 1 ]
+}
+D=src/render/viewdraw.c
+if ! one_maker "$D"; then
+  echo "FAIL: $D makes a string or a key outside its one helper" >&2
+  exit 1
+fi
+for call in gltang_value_string gltang_value_map_set; do
+  planted=$(mktemp)
+  { cat "$D"; printf '  %s(b->d);\n' "$call"; } > "$planted"
+  if one_maker "$planted"; then
+    echo "FAIL: a second $call in $D is not seen" >&2
+    rm -f "$planted"
+    exit 1
+  fi
+  rm -f "$planted"
+done
 
 R=src/view/viewdef_resolve.c
 
@@ -324,5 +379,130 @@ plant refused-lock-needs-a-value "$F" testViewdef_access \
     out->locked = locks;' \
   '  if (under_refused(f, row, node, list, &locks)) {
     out->locked = locks && value_at(f, row, column).value.type != 0;'
+
+K=src/view/viewdef_query.c
+DRAW='Stores/ViewDraw'
+
+plant text-tagged-trusted "$D" testViewdraw "$DRAW.HostileTextIsInert/0," \
+  'GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE, &out));' \
+  'GLTANG_UNICODE_STRING_TYPE_TRUSTED, &out));'
+
+plant key-tagged-trusted "$D" testViewdraw "$DRAW.HostileTextIsInert/0," \
+  'GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE, value));' \
+  'GLTANG_UNICODE_STRING_TYPE_TRUSTED, value));'
+
+plant locked-value-drawn "$D" testViewdraw \
+  "$DRAW.ALockedCellIsDrawnWithoutItsValue/0," \
+  '  if (cell->locked) {
+    set(b, map, "value", null_of(b));' \
+  '  if (cell->locked && cell->value.type == 0) {
+    set(b, map, "value", null_of(b));'
+
+plant items-under-the-wrong-row "$D" testViewdef_access \
+  'Stores/AccessRuns.ATemplateWalksWhatTheReaderReads/0,' \
+  '    holder = stack[d - 1];' \
+  '    holder = d == 1 ? 0 : stack[d - 1];'
+
+plant total-counts-the-items "$D" testViewdraw \
+  "$DRAW.CutListsEmptyPagesAndLanguages/0," \
+  '    total = b->rows->rows[item].list_total;' \
+  '    total++;'
+
+plant empty-record-lacks-keys "$D" testViewdraw \
+  "$DRAW.TheWalkerPrintsEveryNodeOfTheBlog/0," \
+  '  keys_of(b, row, at, map);
+  return map;' \
+  '  if (id != NULL || node == NONE) {
+    keys_of(b, row, at, map);
+  }
+  return map;'
+
+plant default-template-fallback "$D" testViewdraw \
+  "$DRAW.WhatCannotBeDrawnWritesNothing/0," \
+  '      "core.viewresult", "view", value, fuel, &html, &len, &truncated);' \
+  '      "core.viewresult", "view", value, fuel, &html, &len, &truncated);
+  if (rc == GDEFCORE_ERR_INVALID) {
+    rc = gdefcore_render_described(catalog, query->request, "view-table", 10,
+        "core.viewresult", "view", value, fuel, &html, &len, &truncated);
+  }'
+
+plant state-change-not-counted "$E" testViewdraw \
+  "$DRAW.EveryKindOfWriteCountsItsType/0," \
+  '  if (changed && rc == GDEFCORE_OK) {' \
+  '  if (changed && rc == GDEFCORE_OK && op->kind != GDEFCORE_OP_UNPUBLISH) {'
+
+plant joined-type-not-a-dependency "$K" testViewdraw \
+  "$DRAW.EveryNodesTypeIsADependency/0," \
+  '    for (t = 0; t < out->query.nodes[i].target_count; t++) {
+      const GDEFSTOR_NestedTarget * target' \
+  '    for (t = 0; i == 0 && t < out->query.nodes[i].target_count; t++) {
+      const GDEFSTOR_NestedTarget * target'
+
+plant counters-read-late "$D" testViewdraw \
+  "$DRAW.TheCountersAreInTheKeyItself/0," \
+  '    put_number(&h, query->type_writes[i]);' \
+  '    {
+      char mark[1][GDEFCORE_PUBLIC_ID_LEN + 1];
+      uint64_t late = 0;
+      (void)gdefcore_ent_type_mark(query->type_names[i],
+          strlen(query->type_names[i]), mark[0]);
+      (void)gdefcore_ent_type_writes(catalog,
+          (const char(*)[GDEFCORE_PUBLIC_ID_LEN + 1])mark, 1, &late);
+      put_number(&h, late);
+    }'
+
+plant epoch-read-late "$D" testViewdraw \
+  "$DRAW.AWriteDuringARunGivesAKeyNoLaterRequestHas/0," \
+  '  put_number(&h, query->epoch);' \
+  '  {
+    uint64_t late = 0;
+    (void)gdefcore_epoch(catalog, &late);
+    put_number(&h, late);
+  }'
+
+plant languages-not-keyed "$D" testViewdraw \
+  "$DRAW.EachInputOfARunChangesTheKey/0," \
+  '  put_number(&h, query->language_count);
+  for (i = 0; i < query->language_count; i++) {' \
+  '  for (i = query->language_count; i < query->language_count; i++) {'
+
+plant sort-not-keyed "$D" testViewdraw \
+  "$DRAW.EachInputOfARunChangesTheKey/0," \
+  '  put_name(&h, query->sort_name);' \
+  '  ;'
+
+plant definition-not-keyed "$D" testViewdraw \
+  "$DRAW.EachMemberOfADefinitionChangesTheKey/0," \
+  '  put_text(&h, explain, explain_len);' \
+  '  ;'
+
+plant principal-mark-dropped "$K" testViewdraw \
+  "$DRAW.ADefinitionThatReadsThePrincipalOrTheTimeKeysThem/0," \
+  '    gdefcore_request_mark_principal_dependent(q->request);' \
+  '    ;'
+
+plant truncated-cacheable "$D" testViewdraw \
+  "$DRAW.LargePagesLimitsAndTruncation/0," \
+  '    gdefcore_request_mark_uncacheable(query->request);
+  }
+  if (out_truncated' \
+  '    ;
+  }
+  if (out_truncated'
+
+plant template-removal-unchecked src/view/viewdef.c testViewdef \
+  'TemplateViews.ATemplateAViewNamesIsNotTakenAway' \
+  '    rc = gdefcore_viewdef_templates_lost(changeset, refuse_lost, changeset);' \
+  '    rc = GDEFCORE_OK;'
+
+plant restore-mark-left-out "$A" testRestore \
+  'Restore.ATenantTakenOnMemoryComesBackThroughCoreOnEveryBackend' \
+  "    if (restored[0] != '\\0') {" \
+  '    if (0) {'
+
+plant kit-keeps-its-epoch src/render/render.c testViewdraw \
+  "$DRAW.AKitInstallsAtAnyConfigEpoch/0," \
+  '  rc = gdefcore_changeset_rebase(cs);' \
+  '  rc = GDEFCORE_OK;'
 
 plant_finish

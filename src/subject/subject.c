@@ -44,6 +44,7 @@
 #include <ghoti.io/defiant-core/subject.h>
 
 #include "subject_internal.h"
+#include "../entity/entity_internal.h"
 #include "../entity/layers.h"
 #include "../language/language_internal.h"
 #include "../view/viewdef_internal.h"
@@ -3263,6 +3264,12 @@ GDEFCORE_Result gdefcore_subject_restore(GDEFCORE_Subjects * subjects,
   if (rc == GDEFCORE_OK) {
     /* 2. The data set, its grants to a state held back. */
     rc = import_data(subjects, host, tenant_store, data, data_len, report);
+  }
+  if (rc == GDEFCORE_OK) {
+    /* The counters are the set's now, the config epoch with them: later
+     * writes reuse values that have already meant other content. */
+    rc = gdefcore_ent_restore_mark_write(tenant_store, subjects->tenant,
+        subjects->tenant_len);
   }
   if (rc == GDEFCORE_OK) {
     /* 3. The forward migrations. */

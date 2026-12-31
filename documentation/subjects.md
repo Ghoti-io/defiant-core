@@ -220,7 +220,9 @@ both versions), with the manifest and the records it carries agreeing
 1. it merges the key set into the key store (its ledger replayed as erasures;
    no key comes back for a subject the live ledger or the set's names);
 2. it imports the data set into an empty tenant (the storage import's refusal,
-   in words, is the report's reason) and holds back every grant the data gives
+   in words, is the report's reason), writes a fresh random restore mark that
+   render keys carry (the set's counters repeat values that have meant other
+   content), and holds back every grant the data gives
    the anonymous or authenticated state (`gdefcore_access_hold_for_confirmation`):
    granting one is what the admin edit asks a typed confirmation for, so a
    restore nobody watches never applies one. Each is rated as the matrix rates
