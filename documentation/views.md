@@ -160,8 +160,7 @@ draft, by an undo or by an import:
 A resolved definition is lowered, for one request, to the one nested query of
 the storage port (`nested_query.h` in defiant-storage), so that a page of
 records with their lists is one call of the backend however many records it
-has. The lowering adds no access rule: it compiles the definition and nothing
-else.
+has. The reader's access rules go into it (below).
 
 - Each step of a path is a node: the items of a list, the record a reference
   names, the records that refer to this one, the rows of a relation and the
@@ -180,3 +179,91 @@ else.
   caller's row budget refuses a result of more rows than it.
 - A condition on a personal value is compared by its blind value, and is
   refused where no subject keys are given.
+
+### What a reader is shown
+
+A run applies the reader's access rules, in the query itself except for what
+an access callback decides:
+
+- A record the reader may not read is not a row, not a list item and not a
+  counted one. A record reached through a reference is left empty when the
+  reader may not read it, or when it is not published.
+- A field the reader may not read is empty where it is shown. A filter, a trim
+  or a sort over it is refused as it would be for a field that does not exist,
+  in the same words, whether the view names it or a module's filter or hop
+  does.
+- A field an access callback governs may be shown and not filtered, trimmed or
+  sorted by. The callbacks are asked after the fetch, once for a page: a value
+  they refuse is emptied (and marked locked where the field asks for that), a
+  list they refuse is gone and its row stays.
+- A personal value comes back sealed, with the subject that opens it.
+- The view's permission decides who may run it at all, before anything about
+  the request is looked at.
+
+The fallback that decides a list entity by entity
+([access](access.md#compiled-and-the-fallback)) does not apply to views: a run
+that one query cannot hold is refused with a limit, never evaluated.
+
+### Checks off
+
+A definition may turn the reader's rules off, which is how a public page shows
+an author's name to people who may not read accounts:
+
+- `unchecked` on the definition: no row and no field rules anywhere in it.
+- A path rule (`GDEFCORE_ViewDef_PathRule`) with `unchecked` on a **record
+  path** (a reference, a list of records, a reverse step, a relation, a named
+  path or `@creator`): no rules for that step and everything below it.
+- With `unchecked` on a **value path**: that field's rule only. The rules that
+  choose its record still apply.
+
+A rule covers the paths that start with its spelling, and must name a path the
+view uses. The same record reached by another spelling, a named path over the
+same field for one, stays checked. Where one record is read both ways for its
+fields, the checked rule holds.
+
+Checks off changes nothing else. A deleted record is absent, the view's
+permission is asked, closed types and fields stay closed, filtering and
+sorting on a governed field stay refused, personal values come back sealed and
+actions are answered as for any view. Where checks are off for a field its
+callbacks are not asked.
+
+**Publication** is not an access check and stays. The base has the published
+rule among its filters, which a builder may remove. Every other record a view
+reaches must be published, the account of a creator included, unless a path
+rule on that record path says `unpublished`.
+
+Writing a view with checks off (creating it, changing it, saving a draft,
+publishing, reverting or scheduling a publish) takes the permission
+`core.view.unchecked` beside `core.view.edit`, decided on that view. The
+apply's confirmation has a line for each such view, naming what is unchecked
+and which of those values are personal or governed by a callback:
+
+```
+core.viewdef
+View `bylines`: access checks are off for `author`.
+```
+
+A restore brings every view back with checks on and reports the ones it
+changed (`gdefcore_restore_held_view()`): somebody who holds
+`core.view.unchecked` here turns them off again.
+
+### What is refused
+
+At the apply, naming the view and the path:
+
+- a filter or a sort on a governed field, and a range or a sort on a personal
+  one;
+- a path or type change that gives a shown or filtered path two kinds of value,
+  or that removes something a stored view's path uses (a module changeset is
+  not refused for a stored view);
+- a view that on its own needs more than one query holds (with every filter and
+  trim applied, each offered sort, the longest language chain of the site and
+  eight action tests on every record), and a type change that would make a
+  stored view that fits one;
+- a condition grant that on its own is too large to compile, naming the
+  permission, whether it is declared or comes with a module that is enabled.
+  Revoking, disabling, updating a module and changing the site's languages are
+  never refused.
+
+A run that only the reader's grants together make too large ends in a limit
+that says so.

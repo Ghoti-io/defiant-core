@@ -199,6 +199,9 @@ cannot decide (an operand that fails ends the evaluation and the condition does
 not hold, `not` included; `plan.h` carries that as a second predicate, "the
 evaluation reaches a failure").
 
+A view ([views](views.md#what-a-reader-is-shown)) compiles the same rules
+into its one query and has no fallback: what follows is about lists.
+
 The list is decided entity by entity instead, with the same rows in the same
 order and the same total, when:
 
