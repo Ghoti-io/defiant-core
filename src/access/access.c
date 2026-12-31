@@ -44,6 +44,7 @@
 #include "access_view.h"
 #include "../entity/layers.h"
 #include "../condition/condition_internal.h"
+#include "../condition/condition_view.h"
 #include "../entity/entity_internal.h"
 #include "../language/language_internal.h"
 
@@ -5006,6 +5007,520 @@ static const GDEFSTOR_QueryNode * access_node(Eval * ev, GDEFCORE_Plan * plan,
   out = gdefcore_plan_or(plan, terms, nterms);
   gcu_allocator_free(alloc_default(), terms);
   return out;
+}
+
+/* ---- the access rules of a view (access_view.h) -------------------------- */
+
+typedef struct ViewRows {
+  struct ViewRows * next;
+  const char * type;
+  size_t type_len;
+  const char * action;
+  size_t action_len;
+  const GDEFSTOR_QueryNode * held;    /* a grant holds, within the ceiling */
+  const GDEFSTOR_QueryNode * ceiling; /* the ceiling holds */
+} ViewRows;
+
+typedef struct ViewState {
+  struct ViewState * next;
+  const char * type;
+  size_t type_len;
+  const char * path;
+  size_t path_len;
+  GDEFCORE_View_Field field;
+} ViewState;
+
+struct GDEFCORE_View_Access {
+  GDEFCORE_Plan * plan; /* owns the two lists */
+  Eval ev;
+  Grant grants[kGrantMax];
+  Grant decls[kGrantMax];
+  size_t ngrants;
+  size_t ndecls;
+  int principal; /* a rule used reads the principal */
+  ViewRows * rows;
+  ViewState * fields;
+};
+
+/* What a compile that gave nothing says. */
+static GDEFCORE_Result view_why(const GDEFCORE_View_Access * va) {
+  return gdefcore_plan_oom(va->plan) ? GDEFCORE_ERR_OOM : GDEFCORE_ERR_LIMIT;
+}
+
+static const char * view_dup(GDEFCORE_View_Access * va, const char * text,
+    size_t len) {
+  char * out = (char *)gdefcore_plan_memory(va->plan, len + 1);
+  if (out != NULL) {
+    memcpy(out, text, len);
+    out[len] = '\0';
+  }
+  return out;
+}
+
+GDEFCORE_Result gdefcore_view_access_create(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const GDEFCORE_Changeset * projection,
+    GDEFCORE_Plan * plan, GDEFCORE_View_Access ** out) {
+  GDEFCORE_View_Access * va;
+  int read_principal = 0;
+  GDEFCORE_Result rc;
+  if (catalog == NULL || plan == NULL || out == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  *out = NULL;
+  rc = ensure(catalog);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  va = (GDEFCORE_View_Access *)gcu_allocator_calloc(alloc_default(), 1,
+      sizeof *va);
+  if (va == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  va->plan = plan;
+  eval_init(&va->ev, catalog, request);
+  rc = load_effective(catalog, request, va->grants, kGrantMax, &va->ngrants,
+      &read_principal);
+  if (rc == GDEFCORE_OK) {
+    rc = load_decls(catalog, request, va->decls, kGrantMax, &va->ndecls);
+  }
+  if (rc == GDEFCORE_OK) {
+    /* A ceiling that cannot be read allows nothing, and says so. */
+    if (setup_ceiling(&va->ev) == GDEFCORE_ERR_OOM) {
+      rc = GDEFCORE_ERR_OOM;
+    }
+  }
+  if (rc == GDEFCORE_OK) {
+    /* Loaded now: a suspension is then asked of the projected modules. */
+    rc = gov_load(catalog, projection, &va->ev.gov);
+  }
+  if (rc != GDEFCORE_OK) {
+    eval_done(&va->ev);
+    gcu_allocator_free(alloc_default(), va);
+    return rc;
+  }
+  gdefcore_plan_project(plan, projection);
+  gdefcore_plan_widen(plan);
+  *out = va;
+  return GDEFCORE_OK;
+}
+
+void gdefcore_view_access_free(GDEFCORE_View_Access * access) {
+  if (access != NULL) {
+    eval_done(&access->ev);
+    gcu_allocator_free(alloc_default(), access);
+  }
+}
+
+/* Whether a grant reads who is asking. */
+static void view_reads_principal(GDEFCORE_View_Access * va,
+    const Grant * grant) {
+  if (grant->condition == GDEFCORE_ACCESS_OWN ||
+      grant->condition == kCondCallback) {
+    va->principal = 1;
+  } else if (grant->condition == kCondExpr) {
+    const ExprSlot * slot = expr_slot(&va->ev, grant);
+    if (slot != NULL && gdefcore_condition_view_principal(slot->cond)) {
+      va->principal = 1;
+    }
+  }
+}
+
+/* Some grant of @p grants for the permission (@p action, @p type, @p field)
+ * holds: the callbacks apart, which no predicate says. Constant false for
+ * none. The plan is over @p type. */
+static const GDEFSTOR_QueryNode * view_any(GDEFCORE_View_Access * va,
+    const Grant * grants, size_t ngrants, const char * type, size_t type_len,
+    const char * action, size_t action_len, const char * field,
+    size_t field_len) {
+  const GDEFSTOR_QueryNode * terms[kGrantMax];
+  size_t n = 0;
+  size_t i;
+  for (i = 0; i < ngrants; i++) {
+    const Grant * g = &grants[i];
+    if (g->source == kSrcCallback ||
+        !same(g->type_name, g->type_len, type, type_len) ||
+        !same(g->action, g->action_len, action, action_len) ||
+        g->field_len != field_len ||
+        (field_len != 0 && !same(g->field, g->field_len, field, field_len))) {
+      continue;
+    }
+    view_reads_principal(va, g);
+    terms[n] = grant_base(&va->ev, va->plan, g);
+    if (terms[n] == NULL) {
+      return NULL;
+    }
+    n += 1;
+  }
+  return gdefcore_plan_or(va->plan, terms, n);
+}
+
+/* The held and ceiling predicates of one permission, over @p type. */
+static GDEFCORE_Result view_permission(GDEFCORE_View_Access * va,
+    const char * type, size_t type_len, const char * action, size_t action_len,
+    const char * field, size_t field_len,
+    const GDEFSTOR_QueryNode ** out_held,
+    const GDEFSTOR_QueryNode ** out_ceiling) {
+  char before[160];
+  size_t before_len = 0;
+  const char * target = gdefcore_plan_target(va->plan, &before_len);
+  const GDEFSTOR_QueryNode * pair[2];
+  GDEFCORE_Result rc;
+  if (before_len >= sizeof before) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  memcpy(before, target, before_len);
+  rc = gdefcore_plan_retarget(va->plan, type, type_len);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  /* A grant reads the record's source, whatever language is asked for. */
+  gdefcore_plan_read_source(va->plan, 1);
+  pair[0] = view_any(va, va->grants, va->ngrants, type, type_len, action,
+      action_len, field, field_len);
+  pair[1] = va->ev.has_ceiling
+                ? view_any(va, va->ev.ceiling, va->ev.nceiling, type, type_len,
+                      action, action_len, field, field_len)
+                : gdefcore_plan_constant(va->plan, 1);
+  *out_ceiling = pair[1];
+  *out_held = pair[0] == NULL || pair[1] == NULL
+                  ? NULL
+                  : gdefcore_plan_and(va->plan, pair, 2);
+  gdefcore_plan_read_source(va->plan, 0);
+  (void)gdefcore_plan_retarget(va->plan, before, before_len);
+  if (gdefcore_plan_failed(va->plan)) {
+    va->ev.failed = 1;
+  }
+  return *out_held == NULL ? view_why(va) : GDEFCORE_OK;
+}
+
+/* The predicates of an entity-wide action, built once per (type, action). */
+static GDEFCORE_Result view_entity(GDEFCORE_View_Access * va,
+    const char * type, size_t type_len, const char * action, size_t action_len,
+    const ViewRows ** out) {
+  ViewRows * r;
+  GDEFCORE_Result rc;
+  for (r = va->rows; r != NULL; r = r->next) {
+    if (same(r->type, r->type_len, type, type_len) &&
+        same(r->action, r->action_len, action, action_len)) {
+      *out = r;
+      return GDEFCORE_OK;
+    }
+  }
+  r = (ViewRows *)gdefcore_plan_memory(va->plan, sizeof *r);
+  if (r == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  r->type = view_dup(va, type, type_len);
+  r->type_len = type_len;
+  r->action = view_dup(va, action, action_len);
+  r->action_len = action_len;
+  if (r->type == NULL || r->action == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  rc = view_permission(va, type, type_len, action, action_len, "", 0, &r->held,
+      &r->ceiling);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  r->next = va->rows;
+  va->rows = r;
+  *out = r;
+  return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_view_access_rows(GDEFCORE_View_Access * access,
+    const char * type, size_t type_len, const GDEFSTOR_QueryNode ** out) {
+  const ViewRows * r = NULL;
+  GDEFCORE_Result rc;
+  if (access == NULL || type == NULL || type_len == 0 || out == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  *out = NULL;
+  rc = view_entity(access, type, type_len, "read", 4, &r);
+  if (rc == GDEFCORE_OK) {
+    *out = r->held;
+  }
+  return rc;
+}
+
+/* Whether a callback's grant of @p action on @p field of @p type is among the
+ * reader's. */
+static int view_callback(const GDEFCORE_View_Access * va, const char * type,
+    size_t type_len, const char * action, size_t action_len,
+    const char * field, size_t field_len) {
+  size_t i;
+  for (i = 0; i < va->ngrants; i++) {
+    const Grant * g = &va->grants[i];
+    if (g->source == kSrcCallback &&
+        same(g->type_name, g->type_len, type, type_len) &&
+        same(g->action, g->action_len, action, action_len) &&
+        g->field_len == field_len &&
+        (field_len == 0 || same(g->field, g->field_len, field, field_len))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+GDEFCORE_Result gdefcore_view_access_action(GDEFCORE_View_Access * access,
+    const char * type, size_t type_len, const char * action, size_t action_len,
+    GDEFCORE_View_Action * out) {
+  const ViewRows * r = NULL;
+  GDEFCORE_Result rc;
+  if (access == NULL || type == NULL || type_len == 0 || action == NULL ||
+      action_len == 0 || out == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  memset(out, 0, sizeof *out);
+  rc = view_entity(access, type, type_len, action, action_len, &r);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  out->held = r->held;
+  out->ceiling = r->ceiling;
+  out->callback = view_callback(access, type, type_len, action, action_len, "",
+      0);
+  if (out->callback) {
+    access->principal = 1;
+  }
+  if (same(action, action_len, "read", 4)) {
+    /* To read is to read what readers see. */
+    const GDEFSTOR_QueryNode * pair[2];
+    pair[0] = gdefcore_plan_published(access->plan);
+    pair[1] = r->held;
+    out->held = gdefcore_plan_and(access->plan, pair, 2);
+    if (out->held == NULL) {
+      return view_why(access);
+    }
+  }
+  return GDEFCORE_OK;
+}
+
+/* The field callbacks' word on a field: whether one decides it, and whether a
+ * refusal is marked. */
+static int view_governed(const GDEFCORE_View_Access * va, const char * type,
+    size_t type_len, const char * path, size_t path_len, int * out_locks) {
+  int governed = 0;
+  size_t i;
+  *out_locks = 0;
+  for (i = 0; i < va->ev.gov.n; i++) {
+    const GDEFCORE_Module_Declared_Callback * c = va->ev.gov.items[i];
+    if (c->scope == GDEFCORE_CALLBACK_FIELD &&
+        same(c->type_name, c->type_name_len, type, type_len) &&
+        same(c->field, c->field_len, path, path_len)) {
+      governed = 1;
+      *out_locks |= (c->flags & GDEFCORE_CALLBACK_LOCKED) != 0;
+    }
+  }
+  return governed;
+}
+
+GDEFCORE_Result gdefcore_view_access_field(GDEFCORE_View_Access * access,
+    const char * type, size_t type_len, const char * path, size_t path_len,
+    GDEFCORE_View_Field * out) {
+  ViewState * s;
+  const GDEFSTOR_QueryNode * held;
+  const GDEFSTOR_QueryNode * ceiling;
+  const GDEFSTOR_QueryNode * yes;
+  const GDEFSTOR_QueryNode * no;
+  GDEFCORE_View_Field f;
+  int governed;
+  GDEFCORE_Result rc;
+  if (access == NULL || type == NULL || type_len == 0 || path == NULL ||
+      path_len == 0 || out == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  memset(out, 0, sizeof *out);
+  for (s = access->fields; s != NULL; s = s->next) {
+    if (same(s->type, s->type_len, type, type_len) &&
+        same(s->path, s->path_len, path, path_len)) {
+      *out = s->field;
+      return GDEFCORE_OK;
+    }
+  }
+  yes = gdefcore_plan_constant(access->plan, 1);
+  no = gdefcore_plan_constant(access->plan, 0);
+  if (yes == NULL || no == NULL) {
+    return view_why(access);
+  }
+  held = yes;
+  ceiling = yes;
+  memset(&f, 0, sizeof f);
+  /* As a read decides it: any declared permission of the field restricts it,
+   * and a `read` grant gives it. */
+  if (field_restricted(access->decls, access->ndecls, type, type_len, path,
+          path_len)) {
+    rc = view_permission(access, type, type_len, "read", 4, path, path_len,
+        &held, &ceiling);
+    if (rc != GDEFCORE_OK) {
+      return rc;
+    }
+  }
+  governed = view_governed(access, type, type_len, path, path_len, &f.locks);
+  if (governed) {
+    f.state = GDEFCORE_VIEW_FIELD_GOVERNED;
+    f.held = held;
+    f.ceiling = ceiling;
+    f.callback = view_callback(access, type, type_len, "read", 4, path,
+        path_len);
+    if (f.callback) {
+      access->principal = 1;
+    }
+    f.never = held == no && !(f.callback && ceiling != no);
+  } else {
+    f.locks = 0;
+    f.state = held == yes  ? GDEFCORE_VIEW_FIELD_ALL
+              : held == no ? GDEFCORE_VIEW_FIELD_NONE
+                           : GDEFCORE_VIEW_FIELD_WHEN;
+    f.when = held == yes ? NULL : held;
+    f.never = held == no;
+  }
+  s = (ViewState *)gdefcore_plan_memory(access->plan, sizeof *s);
+  if (s == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  s->type = view_dup(access, type, type_len);
+  s->type_len = type_len;
+  s->path = view_dup(access, path, path_len);
+  s->path_len = path_len;
+  s->field = f;
+  if (s->type == NULL || s->path == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  s->next = access->fields;
+  access->fields = s;
+  *out = f;
+  return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_view_access_unreadable(GDEFCORE_View_Access * access,
+    const char * type, size_t type_len, const char * path, size_t path_len,
+    int * out_never) {
+  size_t i;
+  if (path == NULL || path_len == 0 || out_never == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  *out_never = 0;
+  for (i = 1; i <= path_len && !*out_never; i++) {
+    GDEFCORE_View_Field f;
+    GDEFCORE_Result rc;
+    if (i < path_len && path[i] != '.') {
+      continue;
+    }
+    rc = gdefcore_view_access_field(access, type, type_len, path, i, &f);
+    if (rc != GDEFCORE_OK) {
+      return rc;
+    }
+    *out_never = f.never;
+  }
+  return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_view_access_condition(GDEFCORE_View_Access * access,
+    const char * type, size_t type_len, const char * text, size_t len,
+    const GDEFSTOR_QueryNode ** out) {
+  GDEFCORE_Condition * cond = NULL;
+  const GDEFCORE_Module_Declared_Callback * mods[kGovMax];
+  char before[160];
+  size_t before_len = 0;
+  const char * target;
+  GDEFCORE_Result rc;
+  if (access == NULL || type == NULL || type_len == 0 || text == NULL ||
+      out == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  *out = NULL;
+  rc = gdefcore_condition_parse(text, len, &cond, NULL);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  if (gov_modules(&access->ev.gov, cond, type, type_len, mods) > 0) {
+    *out = gdefcore_plan_constant(access->plan, 0);
+  } else {
+    target = gdefcore_plan_target(access->plan, &before_len);
+    if (before_len < sizeof before) {
+      memcpy(before, target, before_len);
+      rc = gdefcore_plan_retarget(access->plan, type, type_len);
+      if (rc == GDEFCORE_OK) {
+        gdefcore_plan_read_source(access->plan, 1);
+        *out = gdefcore_plan_condition(access->plan, cond);
+        gdefcore_plan_read_source(access->plan, 0);
+        (void)gdefcore_plan_retarget(access->plan, before, before_len);
+      }
+    }
+  }
+  gdefcore_condition_free(cond);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  return *out == NULL ? view_why(access) : GDEFCORE_OK;
+}
+
+void gdefcore_view_access_relation(GDEFCORE_View_Access * access,
+    const char * name, size_t name_len) {
+  if (access != NULL && name != NULL && name_len > 0) {
+    gdefcore_plan_note_relation(access->plan, name, name_len);
+  }
+}
+
+GDEFCORE_Result gdefcore_view_access_finish(GDEFCORE_View_Access * access) {
+  const char * name = NULL;
+  size_t len = 0;
+  size_t i;
+  GDEFCORE_Request * request;
+  if (access == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  if (gdefcore_plan_oom(access->plan)) {
+    return GDEFCORE_ERR_OOM;
+  }
+  request = access->ev.request;
+  if (gdefcore_plan_failed(access->plan)) {
+    access->ev.failed = 1;
+  }
+  if (request == NULL) {
+    return GDEFCORE_OK;
+  }
+  if (access->principal) {
+    gdefcore_request_mark_principal_dependent(request);
+  }
+  for (i = 0; gdefcore_plan_relation_at(access->plan, i, &name, &len); i++) {
+    GDEFCORE_Result rc = gdefcore_relation_note_dependency(access->ev.catalog,
+        request, name, len);
+    if (rc != GDEFCORE_OK) {
+      return rc;
+    }
+  }
+  if (access->ev.failed) {
+    return gdefcore_request_set_note(request, kFailedNote,
+        strlen(kFailedNote), "1", 1);
+  }
+  return GDEFCORE_OK;
+}
+
+int gdefcore_view_access_ask(GDEFCORE_View_Access * access, const char * type,
+    size_t type_len, const char * action, size_t action_len, const char * path,
+    size_t path_len, const char * id) {
+  int granted = 0;
+  size_t i;
+  if (access == NULL || type == NULL || action == NULL || id == NULL ||
+      (path == NULL && path_len != 0)) {
+    return 0;
+  }
+  access->ev.id = id;
+  for (i = 0; i < access->ngrants && !granted; i++) {
+    const Grant * g = &access->grants[i];
+    if (g->source != kSrcCallback ||
+        !same(g->type_name, g->type_len, type, type_len) ||
+        !same(g->action, g->action_len, action, action_len) ||
+        g->field_len != path_len ||
+        (path_len != 0 && !same(g->field, g->field_len, path, path_len))) {
+      continue;
+    }
+    granted = callback_holds(&access->ev, g);
+  }
+  access->ev.id = NULL;
+  return granted;
 }
 
 typedef struct ListSpec {

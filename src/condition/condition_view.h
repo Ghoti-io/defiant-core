@@ -139,6 +139,36 @@ const GDEFSTOR_QueryNode * gdefcore_plan_view_condition(GDEFCORE_Plan * plan,
     const GDEFCORE_Condition * condition, const CondViewPlan * view,
     int * refused);
 
+/* ---- one plan over many types -------------------------------------------- */
+
+/* Compile what comes next over @p type_name. Predicates already built stay:
+ * a `where`-form predicate is over whatever target carries it.
+ * ::GDEFCORE_ERR_INVALID for a name a plan cannot hold. */
+GDEFCORE_Result gdefcore_plan_retarget(GDEFCORE_Plan * plan,
+    const char * type_name, size_t type_name_len);
+
+/* The type the plan is over. */
+const char * gdefcore_plan_target(const GDEFCORE_Plan * plan, size_t * out_len);
+
+/* Read types, governed fields and relations as @p projection (may be NULL)
+ * would leave them. */
+void gdefcore_plan_project(GDEFCORE_Plan * plan,
+    const GDEFCORE_Changeset * projection);
+
+/* gdefcore_type_kind() of a type that is stored or that the plan's projection
+ * defines. */
+GDEFCORE_Result gdefcore_plan_type_kind(const GDEFCORE_Plan * plan,
+    const char * type_name, size_t type_name_len, int * out_kind);
+
+/* Allow the predicate nodes of a whole nested query, which holds those of
+ * many targets, in place of GDEFCORE_PLAN_MAX_NODES. The port's own cap is
+ * what bounds the query. */
+void gdefcore_plan_widen(GDEFCORE_Plan * plan);
+
+/* Count @p name among the relations the plan reads. */
+void gdefcore_plan_note_relation(GDEFCORE_Plan * plan, const char * name,
+    size_t name_len);
+
 /* Memory that lives as long as @p plan; NULL when there is none. */
 void * gdefcore_plan_memory(GDEFCORE_Plan * plan, size_t size);
 

@@ -301,15 +301,14 @@ static const GDEFSTOR_QueryNode * both(Lower * l,
 /* ---- the tree ------------------------------------------------------------ */
 
 /* The rows of a relation, as the link of @p n. */
-static void link_rows(Lower * l, GDEFCORE_Catalog * catalog, size_t at,
-    const VdNode * n) {
+static void link_rows(Lower * l, size_t at, const VdNode * n) {
   GDEFSTOR_NestedNode * node = &l->nodes[at];
   const GDEFSTOR_QueryNode ** parts;
   size_t count = 0;
   size_t i;
   int kind = 0;
-  GDEFCORE_Result rc = gdefcore_type_kind(catalog, GDEFCORE_RELATION_ROW_TYPE,
-      strlen(GDEFCORE_RELATION_ROW_TYPE), &kind);
+  GDEFCORE_Result rc = gdefcore_plan_type_kind(l->plan,
+      GDEFCORE_RELATION_ROW_TYPE, strlen(GDEFCORE_RELATION_ROW_TYPE), &kind);
   if (rc == GDEFCORE_ERR_INVALID) {
     return; /* No such type: no relation has ever had a row. */
   }
@@ -367,7 +366,7 @@ static void link_rows(Lower * l, GDEFCORE_Catalog * catalog, size_t at,
 }
 
 /* The nodes of the definition, parents before children. */
-static void lower_nodes(Lower * l, GDEFCORE_Catalog * catalog) {
+static void lower_nodes(Lower * l) {
   static const char * const account[] = {"core.account"};
   size_t i;
   for (i = 0; l->rc == GDEFCORE_OK && i < l->v->node_count; i++) {
@@ -415,7 +414,7 @@ static void lower_nodes(Lower * l, GDEFCORE_Catalog * catalog) {
       if (at != SIZE_MAX) {
         set_targets(l, at, n->types, n->type_count);
         l->nodes[at].listed = n->shown;
-        link_rows(l, catalog, at, n);
+        link_rows(l, at, n);
       }
       break;
     default:
@@ -574,7 +573,7 @@ GDEFCORE_Result gdefcore_viewdef_lower(GDEFCORE_Catalog * catalog,
         GDEFSTOR_NESTED_MAX_NODES * sizeof *l.nodes);
   }
   if (l.rc == GDEFCORE_OK) {
-    lower_nodes(&l, catalog);
+    lower_nodes(&l);
   }
   /* A named path's condition on the record it reaches. */
   if (l.rc == GDEFCORE_OK) {

@@ -132,6 +132,17 @@ int cond_parse_int(const char * p, size_t n, int64_t * out);
 /* What a field of the type is. 0, or 1 when the type cannot be read. */
 int cond_field_info(GDEFCORE_Catalog * catalog, const char * type,
     size_t type_len, const char * name, size_t name_len, CondField * out);
+
+/* cond_field_info() with types, and the modules that govern, as
+ * @p projection (may be NULL) would leave them. */
+int cond_field_info_in(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_Changeset * projection, const char * type, size_t type_len,
+    const char * name, size_t name_len, CondField * out);
+
+/* gdefcore_type_kind() of a stored type or one @p projection defines. */
+GDEFCORE_Result cond_type_kind(GDEFCORE_Catalog * catalog,
+    const GDEFCORE_Changeset * projection, const char * type, size_t type_len,
+    int * out_kind);
 /* An integer, decimal, float, date or date-time. */
 int cond_numeric_type(int type);
 /* A text or a reference: compared by bytes. */

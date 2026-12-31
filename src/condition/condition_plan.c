@@ -51,6 +51,7 @@
 #include <ghoti.io/defiant-core/relation.h>
 
 #include "condition_internal.h"
+#include "condition_view.h"
 
 #include <ghoti.io/cutil/allocator.h>
 
@@ -74,6 +75,8 @@ struct GDEFCORE_Plan {
   const GDEFCORE_Allocator * alloc;
   char type[160];
   size_t type_len;
+  const GDEFCORE_Changeset * projection;
+  size_t max_nodes;
   int read_source; /* field operands built now read each record's source */
   char principal[GDEFCORE_PUBLIC_ID_LEN + 1];
   size_t principal_len;
@@ -164,8 +167,42 @@ GDEFCORE_Result gdefcore_plan_create(GDEFCORE_Catalog * catalog,
     p->has_principal = 1;
   }
   p->now = now;
+  p->max_nodes = GDEFCORE_PLAN_MAX_NODES;
   *out_plan = p;
   return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_plan_retarget(GDEFCORE_Plan * plan,
+    const char * type_name, size_t type_name_len) {
+  if (plan == NULL || type_name == NULL || type_name_len == 0 ||
+      type_name_len >= sizeof plan->type) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  memmove(plan->type, type_name, type_name_len);
+  plan->type[type_name_len] = '\0';
+  plan->type_len = type_name_len;
+  return GDEFCORE_OK;
+}
+
+const char * gdefcore_plan_target(const GDEFCORE_Plan * plan,
+    size_t * out_len) {
+  *out_len = plan->type_len;
+  return plan->type;
+}
+
+void gdefcore_plan_project(GDEFCORE_Plan * plan,
+    const GDEFCORE_Changeset * projection) {
+  plan->projection = projection;
+}
+
+GDEFCORE_Result gdefcore_plan_type_kind(const GDEFCORE_Plan * plan,
+    const char * type_name, size_t type_name_len, int * out_kind) {
+  return cond_type_kind(plan->catalog, plan->projection, type_name,
+      type_name_len, out_kind);
+}
+
+void gdefcore_plan_widen(GDEFCORE_Plan * plan) {
+  plan->max_nodes = 2u * GDEFSTOR_QUERY_MAX_NODES;
 }
 
 void gdefcore_plan_free(GDEFCORE_Plan * plan) {
@@ -202,7 +239,7 @@ int gdefcore_plan_failed(const GDEFCORE_Plan * plan) {
 
 static GDEFSTOR_QueryNode * new_node(GDEFCORE_Plan * p, int op) {
   GDEFSTOR_QueryNode * n;
-  if (p->nodes >= GDEFCORE_PLAN_MAX_NODES) {
+  if (p->nodes >= p->max_nodes) {
     p->unsupported = 1;
     return NULL;
   }
@@ -465,8 +502,8 @@ static int field_operand(GDEFCORE_Plan * p, const char * name, size_t name_len,
     CondField * info, GDEFSTOR_QueryOperand * out) {
   char * key;
   memset(out, 0, sizeof *out);
-  if (cond_field_info(p->catalog, p->type, p->type_len, name, name_len, info) !=
-          0 ||
+  if (cond_field_info_in(p->catalog, p->projection, p->type, p->type_len,
+          name, name_len, info) != 0 ||
       !info->found || info->personal || info->governed) {
     return 1;
   }
@@ -1067,7 +1104,8 @@ static int relation_declared(GDEFCORE_Plan * p, const char * name,
   const uint8_t * tenant = gdefcore_catalog_tenant(p->catalog, &tenant_len);
   int ok = 0;
   if (host == NULL ||
-      gdefcore_module_relations(host, tenant, tenant_len, NULL, &items, &n) !=
+      gdefcore_module_relations(host, tenant, tenant_len, p->projection,
+          &items, &n) !=
           GDEFCORE_OK) {
     return 0;
   }
@@ -1084,7 +1122,8 @@ static int relation_declared(GDEFCORE_Plan * p, const char * name,
   return ok;
 }
 
-static void note_relation(GDEFCORE_Plan * p, const char * name, size_t name_len) {
+void gdefcore_plan_note_relation(GDEFCORE_Plan * p, const char * name,
+    size_t name_len) {
   size_t i;
   char * keep;
   for (i = 0; i < p->nrels; i++) {
@@ -1222,8 +1261,8 @@ static VX compile_related(GDEFCORE_Plan * p, const GDEFCORE_Condition * c,
       return plain(NULL);
     }
   }
-  note_relation(p, c->pool + name->str, name->str_len);
-  if (gdefcore_type_kind(p->catalog, GDEFCORE_RELATION_ROW_TYPE,
+  gdefcore_plan_note_relation(p, c->pool + name->str, name->str_len);
+  if (gdefcore_plan_type_kind(p, GDEFCORE_RELATION_ROW_TYPE,
           strlen(GDEFCORE_RELATION_ROW_TYPE), &row_kind) != GDEFCORE_OK) {
     /* No relation has ever had a row: there is none to find. */
     return plain(gdefcore_plan_constant(p, 0));
