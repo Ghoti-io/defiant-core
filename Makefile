@@ -1554,7 +1554,7 @@ check-upload: $(APP_DIR)/testUpload$(EXE_EXTENSION) ## Staged files: policy befo
 check-view: $(APP_DIR)/testView$(EXE_EXTENSION) ## Views as data: a stored list with a condition tree, arguments, columns and formatters, run through the access filter; real-source plants
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-view.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
 
-check-viewdef: $(APP_DIR)/testViewdef$(EXE_EXTENSION) $(APP_DIR)/testCondition$(EXE_EXTENSION) $(APP_DIR)/testViewdef_access$(EXE_EXTENSION) ## View definitions: what is closed stays closed and every write is checked; real-source plants
+check-viewdef: $(APP_DIR)/testViewdef$(EXE_EXTENSION) $(APP_DIR)/testCondition$(EXE_EXTENSION) $(APP_DIR)/testViewdef_access$(EXE_EXTENSION) $(APP_DIR)/testRestore$(EXE_EXTENSION) ## View definitions: what is closed stays closed and every write is checked; real-source plants
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-viewdef.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
 
 check-structure: $(APP_DIR)/testStructure$(EXE_EXTENSION) ## A page template's structure: the document's rules, deterministic output, one changeset, custom templates; real-source plants

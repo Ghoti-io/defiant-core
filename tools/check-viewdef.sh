@@ -35,6 +35,18 @@
 #   governed-reverse-accepted     a callback chooses which records are listed
 #   relation-not-noted            a link's relation is no dependency
 #
+# Checks off, what a write is refused, and a restore:
+#
+#   value-rule-lifts-rows         a rule on a value lifts the row rules
+#   checked-shares-unchecked      a checked use reads an unchecked node
+#   callback-asked-unchecked      a guard is made where checks are off
+#   publish-not-asked             a publish needs no permission for checks off
+#   revert-not-asked              nor a revert
+#   confirmation-line-dropped     nothing says what was turned off
+#   size-check-skipped            a view over one query is saved
+#   size-without-actions          the measure has no action tests
+#   restore-not-held              a restored view runs with checks off
+#
 # Usage: check-viewdef.sh <make> <build-dir> [make args]
 
 set -u
@@ -45,7 +57,10 @@ plant_setup "$@"
 plant_control testViewdef 'ViewDefs.*'
 plant_control testViewdef 'StoredViews.*'
 plant_control testCondition 'Cond.PathsAndArgumentsAreOnlyAViews'
+plant_control testViewdef 'UncheckedViews.*'
+plant_control testViewdef 'LargeViews.*'
 plant_control testViewdef_access '*'
+plant_control testRestore 'Restore.ARestoredViewWithChecksOff*'
 
 R=src/view/viewdef_resolve.c
 
@@ -97,11 +112,11 @@ plant node-without-where "$Q" testViewdef_access "$SWEEP" \
           l->nodes[at].kind == GDEFSTOR_NESTED_LINK ? NULL : where;'
 
 plant reverse-without-condition "$Q" testViewdef_access "$SWEEP" \
-  '      reads(l, at, n->field, &l->out->node_guards[at]);' \
+  '      reads(l, at, n->field, n->lift, &l->out->node_guards[at]);' \
   '      ;'
 
 plant match-without-condition "$Q" testViewdef_access "$SWEEP" \
-  '        reads(l, at, "principal", &l->out->node_guards[at]);' \
+  '        reads(l, at, "principal", n->lift, &l->out->node_guards[at]);' \
   '        ;'
 
 plant false-condition-omitted "$Q" testViewdef_access \
@@ -131,9 +146,9 @@ plant callback-ceiling-dropped "$F" testViewdef_access \
   'guard->callback[t]'
 
 plant follow-not-published "$Q" testViewdef_access "$SWEEP" \
-  'if (at != 0 && (l->access != NULL || l->q->measure)) {' \
-  'if (at != 0 && l->nodes[at].kind != GDEFSTOR_NESTED_FOLLOW &&
-          (l->access != NULL || l->q->measure)) {'
+  'if (at != 0 && !l->unpublished[at] &&' \
+  'if (at != 0 && !l->unpublished[at] &&
+          l->nodes[at].kind != GDEFSTOR_NESTED_FOLLOW &&'
 
 plant grant-read-in-language "$A" testViewdef_access "$SWEEP" \
   '  gdefcore_plan_read_source(va->plan, 1);
@@ -150,9 +165,9 @@ plant unapplied-filter-unchecked "$R" testViewdef_access "$HIDDEN" \
 
 plant personal-refused-first "$R" testViewdef_access "$HIDDEN" \
   '    has = 1;
-    if (!unreadable(r, c->types[i], path)) {' \
+    if (!unreadable(r, c->types[i], checked)) {' \
   '    has = !field_at(t, path)->personal;
-    if (!unreadable(r, c->types[i], path)) {'
+    if (!unreadable(r, c->types[i], checked)) {'
 
 plant governed-list-kept "$F" testViewdef_access \
   'Stores/CallbackRuns.CallbacksDecideCellsListsAndActions/0,' \
@@ -170,5 +185,55 @@ plant relation-not-noted "$Q" testViewdef_access \
   'Stores/AccessRuns.TheRequestIsToldWhatTheRunRead/0,' \
   '    gdefcore_view_access_relation(l->access, n->field, strlen(n->field));' \
   '    ;'
+
+plant value-rule-lifts-rows "$R" testViewdef_access \
+  'Stores/AccessRuns.ARuleOnAValueLiftsThatFieldAndNotItsRecordsRules/0,' \
+  '  root.unchecked = o->unchecked;' \
+  '  root.unchecked = o->unchecked || o->rule_count != 0;'
+
+plant checked-shares-unchecked "$R" testViewdef_access \
+  'Stores/AccessRuns.ARuleOnAPathShowsAndFiltersThatPathOnly/0,' \
+  '        n->unchecked != want->unchecked ||
+        n->unpublished != want->unpublished || n->lift != want->lift ||
+' \
+  ''
+
+plant callback-asked-unchecked "$Q" testViewdef_access \
+  'Stores/CallbackRuns.ACallbackIsNotAskedWhereChecksAreOff/0,' \
+  '      if (i >= lift) {' \
+  '      if (i >= lift && guards == NULL) {'
+
+E=src/entity/entity.c
+plant publish-not-asked "$E" testViewdef \
+  'UncheckedViews.PublishRevertAndScheduleAreAskedAsASaveIs' \
+  '    if (rc == GDEFCORE_OK && look.has_draft) {' \
+  '    if (rc == GDEFCORE_OK && look.has_draft &&
+        op->kind != GDEFCORE_OP_PUBLISH) {'
+
+plant revert-not-asked "$E" testViewdef \
+  'UncheckedViews.PublishRevertAndScheduleAreAskedAsASaveIs' \
+  '    rc = gdefcore_ent_read_doc(cat, op->id.p, op->target_seq, 0, &doc);
+    read = 1;' \
+  '    ;'
+
+plant confirmation-line-dropped "$E" testViewdef \
+  'UncheckedViews.TheConfirmationNamesWhatIsUnchecked' \
+  '      rc = gdefcore_viewdef_confirm(cs, confirm_line, &g);' \
+  '      rc = GDEFCORE_OK;'
+
+plant size-check-skipped "$E" testViewdef \
+  'LargeViews.AViewOverOneQueryAloneIsNotSaved' \
+  '    rc = gdefcore_viewdef_size_check(changeset, sizes, write);' \
+  '    rc = GDEFCORE_OK;'
+
+plant size-without-actions src/view/viewdef_apply.c testViewdef \
+  'LargeViews.WhatIsSavedRunsWithEightActions' \
+  '    q.action_count = VD_MAX_ACTIONS;' \
+  '    q.action_count = 0;'
+
+plant restore-not-held src/subject/subject.c testRestore \
+  'Restore.ARestoredViewWithChecksOffIsHeldWithThemOn' \
+  '      rc = gdefcore_viewdef_hold_unchecked(catalog, on_held_view, report);' \
+  '      rc = GDEFCORE_OK;'
 
 plant_finish
