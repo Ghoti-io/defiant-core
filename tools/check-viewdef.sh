@@ -28,6 +28,8 @@
 #   callback-ceiling-dropped      so does a callback's grant
 #   action-ceiling-dropped        so does an action
 #   follow-not-published          an unpublished record is read through
+#   unpublished-needs-checks-off  the rule does nothing while checks are on
+#   unpublished-drops-the-rows    the rule drops the reader's grants with it
 #   grant-read-in-language        a grant's condition reads a translation
 #   unapplied-filter-unchecked    AD-11 skips a filter nobody applied
 #   personal-refused-first        AD-11 comes after the personal refusal
@@ -146,14 +148,19 @@ plant callback-ceiling-dropped "$F" testViewdef_access \
   'guard->callback[t]'
 
 plant follow-not-published "$Q" testViewdef_access "$SWEEP" \
-  'if (at != 0 && !(l->unpublished[at] && l->unchecked[at]) &&' \
-  'if (at != 0 && !(l->unpublished[at] && l->unchecked[at]) &&
+  'if (at != 0 && !l->unpublished[at] &&' \
+  'if (at != 0 && !l->unpublished[at] &&
           l->nodes[at].kind != GDEFSTOR_NESTED_FOLLOW &&'
 
-plant unpublished-over-the-reader "$Q" testViewdef_access \
-  'Stores/AccessRuns.AnUnpublishedRuleDoesNotPassTheReadersOwnRules/0,' \
-  'if (at != 0 && !(l->unpublished[at] && l->unchecked[at]) &&' \
-  'if (at != 0 && !l->unpublished[at] &&'
+plant unpublished-needs-checks-off "$Q" testViewdef_access \
+  'Stores/AccessRuns.AWholeViewUncheckedKeepsPublication/0,' \
+  'if (at != 0 && !l->unpublished[at] &&' \
+  'if (at != 0 && !(l->unpublished[at] && l->unchecked[at]) &&'
+
+plant unpublished-drops-the-rows "$Q" testViewdef_access \
+  'Stores/AccessRuns.AnUnpublishedRuleKeepsTheReadersGrants/0,' \
+  'if (l->access != NULL && !l->unchecked[at]) {' \
+  'if (l->access != NULL && !l->unchecked[at] && !l->unpublished[at]) {'
 
 plant stored-id-given "$Q" testViewdef_access \
   'Stores/AccessRuns.APersonalOrUntargetedReferenceIsNotGivenToACheckedReader/0,' \

@@ -1562,25 +1562,62 @@ TEST_P(AccessRuns, AWholeViewUncheckedKeepsPublication) {
   v.filters.clear();
   got = Run(v, As(""));
   EXPECT_EQ(6u, records(got));
+  /* With checks on, the rule shows an unpublished tag to who may read it. */
+  V checked;
+  checked.fields = {"title", "tags.label"};
+  EXPECT_EQ(std::string::npos,
+      ::testing::PrintToString(Run(checked, As(author_)).rows).find("teal"));
+  checked.Unpublished("tags");
+  EXPECT_NE(std::string::npos,
+      ::testing::PrintToString(Run(checked, As(author_)).rows).find("teal"));
+  EXPECT_EQ(std::string::npos,
+      ::testing::PrintToString(Run(checked, As(third_)).rows).find("teal"));
 }
 
-/* With checks on, `unpublished` takes away only what the view asks: a reader
- * is still given no record that a read of it would refuse. */
-TEST_P(AccessRuns, AnUnpublishedRuleDoesNotPassTheReadersOwnRules) {
+/* With checks on, `unpublished` takes away publication only: a record is shown
+ * under it to a reader whose grants cover that record, and to no other. */
+TEST_P(AccessRuns, AnUnpublishedRuleKeepsTheReadersGrants) {
+  /* p0 points at p4, which is unpublished already, and at p5. */
+  const char * to[] = {posts_[4].data(), posts_[5].data()};
+  const size_t lens[] = {posts_[4].size(), posts_[5].size()};
+  GDEFCORE_Value value = {sizeof(GDEFCORE_Value), "related", 7, to, lens, 2};
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_save(cs, posts_[0].data(),
+                             posts_[0].size(), "en", 2, &value, 1));
+  Apply(cs, NULL);
+  Unpublish(posts_[5]);
   V v;
-  v.fields = {"title", "tags.label"};
-  v.Unpublished("tags");
-  for (const std::string & who : {std::string(), author_, third_}) {
-    EXPECT_FALSE(May(As(who), "read", "site.tag", tags_[3]));
-    EXPECT_EQ(std::string::npos,
-        ::testing::PrintToString(Run(v, As(who)).rows).find("teal"))
-        << who;
+  v.fields = {"title", "related.title"};
+  const auto rows = [&](const std::string & who) {
+    return ::testing::PrintToString(Run(v, As(who)).rows);
+  };
+  for (const std::string & who : {std::string(), author_, other_}) {
+    EXPECT_EQ(std::string::npos, rows(who).find("p4")) << who;
   }
-  /* Checks off over the same path is what shows it. */
-  v.Unchecked("tags");
-  v.rules = {{"tags", 1, 1}};
+  v.Unpublished("related");
+  /* `any`: every saved post. */
+  EXPECT_NE(std::string::npos, rows(other_).find("p4")) << rows(other_);
+  EXPECT_NE(std::string::npos, rows(other_).find("p5")) << rows(other_);
+  /* `own`: p4 is the reader's, p5 another's. */
+  EXPECT_NE(std::string::npos, rows(author_).find("p4")) << rows(author_);
+  EXPECT_EQ(std::string::npos, rows(author_).find("p5")) << rows(author_);
+  /* An expression: it holds on p4 and fails on p5. */
+  EXPECT_NE(std::string::npos, rows("").find("p4")) << rows("");
+  EXPECT_EQ(std::string::npos, rows("").find("p5")) << rows("");
+
+  /* No read grant on the type at all. */
+  V tags;
+  tags.fields = {"title", "tags.label"};
+  tags.Unpublished("tags");
   EXPECT_NE(std::string::npos,
-      ::testing::PrintToString(Run(v, As(author_)).rows).find("teal"));
+      ::testing::PrintToString(Run(tags, As(author_)).rows).find("teal"));
+  for (const char * role : {"anonymous", "member"}) {
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_access_revoke(catalog_, role, strlen(role), "Tags", 4));
+  }
+  EXPECT_EQ(std::string::npos,
+      ::testing::PrintToString(Run(tags, As(author_)).rows).find("teal"));
 }
 
 /* A reference that may name either of two types takes the rules of each. */
@@ -2046,6 +2083,35 @@ TEST_P(CallbackRuns, AViewIsMeasuredAsARunIsBuilt) {
   gdefcore_viewdef_query_free(measured);
   gdefcore_viewdef_query_free(run);
   gdefcore_viewdef_resolved_destroy(resolved);
+}
+
+TEST_P(CallbackRuns, ACallbackStillDecidesUnderAnUnpublishedRule) {
+  const char * to[] = {posts_[4].data(), posts_[5].data()};
+  const size_t lens[] = {posts_[4].size(), posts_[5].size()};
+  GDEFCORE_Value value = {sizeof(GDEFCORE_Value), "related", 7, to, lens, 2};
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_save(cs, posts_[0].data(),
+                             posts_[0].size(), "en", 2, &value, 1));
+  Apply(cs, NULL);
+  Billing();
+  paid_.clear();
+  paid_.insert(posts_[4]);
+  V v;
+  v.fields = {"title", "related.rating", "related.title"};
+  v.Unpublished("related");
+  const Ran got = Run(v, As(other_));
+  size_t seen = 0;
+  for (const std::string & row : got.rows) {
+    const bool p4 = row.find("p4") != std::string::npos;
+    if (row.find("related.") == std::string::npos ||
+        (!p4 && row.find("p5") == std::string::npos)) {
+      continue;
+    }
+    EXPECT_EQ(p4, row.find("1=3") != std::string::npos) << row;
+    seen += 1;
+  }
+  EXPECT_EQ(2u, seen) << ::testing::PrintToString(got.rows) << got.why;
 }
 
 TEST_P(CallbackRuns, ACallbackIsNotAskedWhereChecksAreOff) {

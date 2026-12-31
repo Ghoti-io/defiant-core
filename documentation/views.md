@@ -234,10 +234,16 @@ callbacks are not asked.
 **Publication** stays. The base has the published rule among its filters, which
 a builder may remove. Every other record a view reaches must be published, the
 account of a creator included, unless a path rule on that record path says
-`unpublished`. The rule drops only what the view itself asks. Where the
-reader's rules hold, they still do: a `read` of a record that is not published
-is refused (`gdefcore_access_can()`), so `unpublished` shows one only where the
-records of that path also have their checks off.
+`unpublished`.
+
+Under that rule an unpublished record is shown to a reader whose `read` grants
+cover it, as `gdefcore_access_sees_saved()` answers, and to nobody else: an
+`own` grant covers the reader's own records, a condition has to hold on the
+record, and a reader with no grant on the type sees none. Field rules and
+callbacks apply as for a published record. The rule takes no
+`core.view.unchecked`, as removing the base filter takes none. The record's
+actions are still answered as `gdefcore_access_can()` answers, so its `read` is
+refused while it is unpublished.
 
 Writing a view with checks off (creating it, changing it, saving a draft,
 publishing, reverting or scheduling a publish) takes the permission

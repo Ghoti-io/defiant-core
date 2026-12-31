@@ -853,9 +853,9 @@ static void lower_columns(Lower * l) {
 }
 
 /* The `where` of every target: the reader's rows, and, for every record node
- * but the base, publication. A path rule's `unpublished` drops only what the
- * view itself asks: where the reader's row rules hold, so does what
- * gdefcore_access_can() of `read` asks, publication included. */
+ * but the base, publication. A path rule's `unpublished` drops publication and
+ * nothing else: the reader's rows still hold, as gdefcore_access_sees_saved()
+ * asks. */
 static void lower_targets(Lower * l) {
   size_t at;
   size_t t;
@@ -874,7 +874,7 @@ static void lower_targets(Lower * l) {
           return;
         }
       }
-      if (at != 0 && !(l->unpublished[at] && l->unchecked[at]) &&
+      if (at != 0 && !l->unpublished[at] &&
           (l->access != NULL || l->q->measure)) {
         where = both(l, where, gdefcore_plan_published(l->plan));
         if (where == NULL) {
