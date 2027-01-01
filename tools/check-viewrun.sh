@@ -44,6 +44,12 @@
 #   export-goes-the-cached-way    a file is kept in the cache
 #   export-leaves-the-request-cacheable  or what is made around it is
 #   two-json-columns-one-label    one key twice in an object
+#   nav-carries-a-fixed-argument  a link holds a principal or fixed argument
+#   base-path-left-out-of-the-key one path's page is served under another
+#   given-values-left-out-of-the-key     or with another run's links
+#   form-forgets-the-language     the form drops what a query language needs
+#   delete-by-anybody             a view is deleted without the permission
+#   apply-forgets-view-edit       nor does the apply ask for it
 #
 # Usage: check-viewrun.sh <make> <build-dir> [make args]
 
@@ -238,5 +244,46 @@ plant two-json-columns-one-label src/view/viewdef_resolve.c testViewexport \
   "$E.TheFormatIsStoredAndTwoJsonColumnsNeedTwoLabels/0," \
   '    unique_headings(r);' \
   '    (void)unique_headings;'
+
+# The controls of a page, and deleting a view.
+D=src/render/viewdraw.c
+plant_control testViewrun '*'
+
+plant nav-carries-a-fixed-argument "$D" testViewrun \
+  "$T.ControlsCarryOnlyWhatTheVisitorMayGive/0," \
+  'return visitors(q->view, i) && (q->given >> i & 1u) != 0 &&' \
+  'return (q->given >> i & 1u) != 0 &&'
+
+plant base-path-left-out-of-the-key "$D" testViewrun \
+  "$T.TheBasePathAndWhichValuesWereGivenKeyAKeptPage/0," \
+  '  put_text(&h, query->base_path, query->base_path_len);' \
+  ''
+
+plant given-values-left-out-of-the-key "$D" testViewrun \
+  "$T.TheBasePathAndWhichValuesWereGivenKeyAKeptPage/0," \
+  '    put_number(&h, query->given);' \
+  ''
+
+plant form-forgets-the-language "$D" testViewrun \
+  "$T.ControlsKeepTheVisitorsLanguage/0," \
+  'named(b, hidden, query, unescaped(query, name_len), value,
+        unescaped(value, value_len));' \
+  '(void)name_len;
+    (void)value_len;
+    (void)value;
+    (void)hidden;
+    (void)unescaped;'
+
+plant delete-by-anybody src/view/viewdef.c testViewrun \
+  "$T.ADeletedViewIsNotServedAndOnlyAnEditorDeletesIt/0," \
+  '  /* Who asks is decided before whether there is such a view. */
+  if (changeset->request != NULL &&' \
+  '  /* Who asks is decided before whether there is such a view. */
+  if (changeset->request == NULL &&'
+
+plant apply-forgets-view-edit src/view/view.c testViewrun \
+  "$T.ADeletedViewIsNotServedAndOnlyAnEditorDeletesIt/0," \
+  '    if (!gdefcore_view_may_edit(gdefcore_changeset_catalog(changeset), request)) {' \
+  '    if (0) {'
 
 plant_finish

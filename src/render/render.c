@@ -148,7 +148,7 @@ static const char kViewListBody[] =
  * to the functions as arguments: a function does not see `view`.
  */
 #define VIEW_WALK                                                          \
-  "<% use view;\n"                                                         \
+  "<% use view; use url;\n"                                                \
   "function locked() { %><span class=\"locked\">[locked]</span><% }\n"     \
   "function nothing() { %><p class=\"empty\">No results.</p><% }\n"        \
   "function value(c) {\n"                                                  \
@@ -177,20 +177,69 @@ static const char kViewListBody[] =
   "  else { walk(here, steps, i + 1); }\n"                                 \
   "}\n"                                                                    \
   "%>"
-static const char kViewTableBody[] = VIEW_WALK
+/*
+ * The controls, drawn only where the run has a base path (`view.nav`): the
+ * form of the exposed arguments and the sort choice above the result, the
+ * pager below it. Links go through url(), which keeps the visitor's language;
+ * the form's action and hidden inputs are written for it already.
+ */
+#define VIEW_CONTROLS                                                      \
+  "<% if (view.nav != null) {\n"                                           \
+  "  form = view.nav.form;\n"                                              \
+  "  if (form.fields.size > 0) {\n"                                        \
+  "    %><form class=\"view-args\" method=\"get\" "                         \
+  "action=\"<%= form.action %>\"><%\n"                                     \
+  "    for (h : form.hidden) {\n"                                          \
+  "      %><input type=\"hidden\" name=\"<%= h.name %>\" "                   \
+  "value=\"<%= h.value %>\"><%\n"                                          \
+  "    }\n"                                                                \
+  "    for (f : form.fields) {\n"                                          \
+  "      %><label><%= f.name %> <input type=\"text\" "                      \
+  "name=\"<%= f.name %>\" value=\"<%= f.value %>\"></label><%\n"           \
+  "    }\n"                                                                \
+  "    %><button type=\"submit\">Show</button></form><%\n"                  \
+  "  }\n"                                                                  \
+  "  if (view.nav.sorts.size > 1) {\n"                                     \
+  "    %><ul class=\"sorts\"><%\n"                                          \
+  "    for (s : view.nav.sorts) {\n"                                       \
+  "      %><li><a href=\"<%= url(s.href) %>\"<%\n"                          \
+  "      if (s.current) { %> aria-current=\"true\"<% }\n"                   \
+  "      %>><%\n"                                                          \
+  "      if (s.label == \"\") { print(s.name); } else { print(s.label); }\n" \
+  "      %></a></li><%\n"                                                  \
+  "    }\n"                                                                \
+  "    %></ul><%\n"                                                        \
+  "  }\n"                                                                  \
+  "} %>"
+#define VIEW_PAGER                                                         \
+  "<% if (view.nav != null) {\n"                                           \
+  "  prev = view.nav.prev;\n"                                              \
+  "  next = view.nav.next;\n"                                              \
+  "  if (prev != null || next != null) {\n"                                \
+  "    %><nav class=\"pager\"><%\n"                                         \
+  "    if (prev != null) {\n"                                              \
+  "      %><a rel=\"prev\" href=\"<%= url(prev) %>\">Previous</a><%\n"       \
+  "    }\n"                                                                \
+  "    if (next != null) {\n"                                              \
+  "      %><a rel=\"next\" href=\"<%= url(next) %>\">Next</a><%\n"           \
+  "    }\n"                                                                \
+  "    %></nav><%\n"                                                       \
+  "  }\n"                                                                  \
+  "} %>"
+static const char kViewTableBody[] = VIEW_WALK VIEW_CONTROLS
     "<table class=\"view\"><thead><tr>"
     "<% for (column : view.columns) { %><th><%= column.label %></th><% } %>"
     "</tr></thead><% if (view.rows.size > 0) { %><tbody>"
     "<% for (row : view.rows) { %><tr>"
     "<% for (column : view.columns) { %><td>"
     "<% walk(row, column.steps, 0); %></td><% } %></tr><% } %></tbody><% } %>"
-    "</table><% if (view.rows.size == 0) { nothing(); } %>";
-static const char kViewItemsBody[] = VIEW_WALK
+    "</table><% if (view.rows.size == 0) { nothing(); } %>" VIEW_PAGER;
+static const char kViewItemsBody[] = VIEW_WALK VIEW_CONTROLS
     "<% if (view.rows.size == 0) { nothing(); } else { %><ul class=\"view\">"
     "<% for (row : view.rows) { %><li><dl>"
     "<% for (column : view.columns) { %><dt><%= column.label %></dt><dd>"
     "<% walk(row, column.steps, 0); %></dd><% } %></dl></li><% } %></ul>"
-    "<% } %>";
+    "<% } %>" VIEW_PAGER;
 static const char kMessagesBody[] =
     "<% use items; %><% for (item : items) { %><div class=\"message "
     "<%= item.kind %>\"><%= item.text %></div><% } %>";
@@ -264,7 +313,11 @@ static const char * const kViewListVars[] = {
 static const char * const kViewResultVars[] = {
     "view structure The rows of a view as the viewer may see them: a map with "
     "name, total, page, page_size, sort, sorts (name and label), args, columns "
-    "(key, label, type and the steps that reach its cell from a row) and rows. "
+    "(key, label, type and the steps that reach its cell from a row), rows and "
+    "nav. nav is null, or, for a page with links: prev and next (an address or "
+    "null), sorts (name, label, href and current) and form (action, and hidden "
+    "and fields, each a list of name and value). An address is written through "
+    "url(); form.action and form.hidden are already in the visitor's language. "
     "A record is a map with #id, #type, #can and its steps; a cell is value, "
     "lang and locked; a list is items, total and locked. Every text is escaped "
     "by the engine."};

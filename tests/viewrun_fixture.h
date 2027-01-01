@@ -58,6 +58,7 @@ struct Ask {
   GDEFCORE_FragmentCache * cache = NULL;
   GDEFCORE_Request * request = NULL; /* else one is made for who */
   std::vector<const char *> actions;
+  std::string base; /* the path a page's links are under */
 };
 
 class ViewRun : public vdfx::ViewDefFixture,
@@ -211,6 +212,8 @@ class ViewRun : public vdfx::ViewDefFixture,
     out->o.cache = a.cache;
     out->o.actions = a.actions.data();
     out->o.action_count = a.actions.size();
+    out->o.base_path = a.base.data();
+    out->o.base_path_len = a.base.size();
   }
 
   Out Take(GDEFCORE_Result rc, GDEFCORE_ViewRun_Result * r) {

@@ -55,7 +55,7 @@
  * or `count` formatter.
  *
  * The tables the editor offers and the save checks are one: gdefcore_view_operators()
- * and gdefcore_view_formatters() give the operators and formatters a field of
+ * (viewdef.h) and gdefcore_view_formatters() give the operators and formatters a field of
  * each kind may use.
  */
 
@@ -291,14 +291,6 @@ GDEFCORE_API GDEFCORE_Result gdefcore_view_result_text(
 
 /** @brief Free a result. NULL is ignored. */
 GDEFCORE_API void gdefcore_view_result_free(GDEFCORE_View_Result * result);
-
-/**
- * @brief The operators a condition may use on a field of storage type
- * @p field_type (a ::GDEFSTOR_FieldType), one name each, NUL-terminated, in a
- * static array. The same rule the condition validator applies.
- */
-GDEFCORE_API const char * const * gdefcore_view_operators(int field_type,
-    size_t * out_count);
 
 /**
  * @brief The formatters a column of storage type @p field_type may use, static.

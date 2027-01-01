@@ -369,6 +369,30 @@ GDEFCORE_API GDEFCORE_Result gdefcore_viewdef_stage(
     GDEFCORE_Changeset * changeset, const GDEFCORE_ViewDef * def);
 
 /**
+ * @brief Stage deleting the stored view called @p name (a clear of its entity:
+ * gdefcore_entity_clear()). Applying it takes the type's name typed as the
+ * confirmation, as a save does. Its name is then free. What placed the view
+ * is not refused for this and shows nothing; running it is not found.
+ *
+ * It takes the permission a save takes: a changeset made for a request whose
+ * principal may not edit views is refused before anything is said about
+ * @p name.
+ *
+ * ::GDEFCORE_ERR_INVALID, with the reason in gdefcore_changeset_refusal(),
+ * when there is no view of that name or the changeset already writes it.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_viewdef_delete(
+    GDEFCORE_Changeset * changeset, const char * name, size_t name_len);
+
+/**
+ * @brief The operators a condition may use on a field of storage type
+ * @p field_type (a ::GDEFSTOR_FieldType), one name each, NUL-terminated, in a
+ * static array. The same rule the condition validator applies.
+ */
+GDEFCORE_API const char * const * gdefcore_view_operators(int field_type,
+    size_t * out_count);
+
+/**
  * @brief The stored view called @p name. ::GDEFCORE_ERR_INVALID when there is
  * none, or what is stored is not a definition. Free with
  * gdefcore_viewdef_def_free().

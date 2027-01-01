@@ -47,14 +47,6 @@ static const char kLang[] = "en";
 
 /* ---- the tables ----------------------------------------------------------- */
 
-static const char * const kOpsText[] = {"=", "!=", "in", "contains",
-    "starts-with", NULL};
-static const char * const kOpsReference[] = {"=", "!=", "in", NULL};
-static const char * const kOpsBool[] = {"=", "!=", "in", NULL};
-static const char * const kOpsOrdered[] = {"=", "!=", "<", "<=", ">", ">=", "in",
-    NULL};
-static const char * const kOpsNone[] = {NULL};
-
 static const char * const kFmtText[] = {"raw", "upper", "lower", "truncate-N", NULL};
 static const char * const kFmtBool[] = {"raw", "yesno", NULL};
 static const char * const kFmtDate[] = {"raw", "date", NULL};
@@ -69,34 +61,6 @@ static size_t table_count(const char * const * t) {
     n += 1;
   }
   return n;
-}
-
-const char * const * gdefcore_view_operators(int field_type, size_t * out_count) {
-  const char * const * t = kOpsNone;
-  switch (field_type) {
-  case GDEFSTOR_FIELD_TEXT:
-    t = kOpsText;
-    break;
-  case GDEFSTOR_FIELD_REFERENCE:
-    t = kOpsReference;
-    break;
-  case GDEFSTOR_FIELD_BOOLEAN:
-    t = kOpsBool;
-    break;
-  case GDEFSTOR_FIELD_INTEGER:
-  case GDEFSTOR_FIELD_DECIMAL:
-  case GDEFSTOR_FIELD_FLOAT:
-  case GDEFSTOR_FIELD_DATE:
-  case GDEFSTOR_FIELD_DATETIME:
-    t = kOpsOrdered;
-    break;
-  default:
-    break;
-  }
-  if (out_count != NULL) {
-    *out_count = table_count(t);
-  }
-  return t;
 }
 
 const char * const * gdefcore_view_formatters(int field_type, int many,

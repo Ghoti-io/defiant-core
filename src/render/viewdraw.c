@@ -36,6 +36,7 @@
 #include "viewdraw.h"
 
 #include <ghoti.io/defiant-core/access.h>
+#include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/view.h>
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/defiant-storage/model.h>
@@ -486,6 +487,246 @@ static GLTANG_ValueRef columns_value(Draw * b) {
   return out;
 }
 
+/* ---- the controls -------------------------------------------------------- */
+
+/* Whether a visitor may give argument @p i. */
+static int visitors(const GDEFCORE_ViewDef_Resolved * v, size_t i) {
+  return v->args[i].source == GDEFCORE_VIEW_SOURCE_URL ||
+         v->args[i].source == GDEFCORE_VIEW_SOURCE_EXPOSED;
+}
+
+/* The arguments a link carries: what the visitor gave of what a visitor may
+ * give. Never the principal, a fixed value or a default. */
+static int carried(const VdQuery * q, size_t i) {
+  return visitors(q->view, i) && (q->given >> i & 1u) != 0 &&
+         q->arg_values[i] != NULL;
+}
+
+/* The run's sort, or NULL where it is the one a link without one gets. */
+static const char * carried_sort(const VdQuery * q) {
+  return q->view->sort_count > 0 && q->sort_name != NULL &&
+                 strcmp(q->sort_name, q->view->sorts[0].name) != 0
+             ? q->sort_name
+             : NULL;
+}
+
+/* @p s percent-encoded at @p to, all but the unreserved bytes; where it ends.
+ */
+static char * encoded(char * to, const char * s, size_t n) {
+  static const char hex[] = "0123456789ABCDEF";
+  size_t i;
+  for (i = 0; i < n; i++) {
+    const unsigned char c = (unsigned char)s[i];
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' ||
+        c == '~') {
+      *to++ = (char)c;
+    } else {
+      *to++ = '%';
+      *to++ = hex[c >> 4];
+      *to++ = hex[c & 15];
+    }
+  }
+  return to;
+}
+
+static char * pair_of(char * to, char * from, const char * name,
+    const char * value, size_t len) {
+  *to = to == from ? '?' : '&';
+  to = encoded(to + 1, name, strlen(name));
+  *to++ = '=';
+  return encoded(to, value, len);
+}
+
+/* The view's address with what the visitor gave, the sort @p sort (NULL: the
+ * first) and page @p page (1: none). It is not localized: a template writes it
+ * through url(). */
+static GLTANG_ValueRef href_of(Draw * b, const char * sort, uint64_t page) {
+  const GDEFCORE_Allocator * alloc = b->catalog->alloc;
+  const VdQuery * q = b->q;
+  GLTANG_ValueRef out = {0, 0};
+  char number[24];
+  int digits =
+      snprintf(number, sizeof number, "%llu", (unsigned long long)page);
+  size_t cap = q->base_path_len + sizeof "&sort=&page=" + sizeof number +
+               (sort != NULL ? 3 * strlen(sort) : 0);
+  char * buf;
+  char * from;
+  char * to;
+  size_t i;
+  if (b->rc != GDEFCORE_OK) {
+    return out;
+  }
+  for (i = 0; i < q->view->arg_count; i++) {
+    if (carried(q, i)) {
+      cap += 2 + 3 * (strlen(q->view->args[i].name) + q->arg_lens[i]);
+    }
+  }
+  buf = (char *)gcu_allocator_malloc(alloc, cap);
+  if (buf == NULL) {
+    b->rc = GDEFCORE_ERR_OOM;
+    return out;
+  }
+  memcpy(buf, q->base_path, q->base_path_len);
+  from = to = buf + q->base_path_len;
+  for (i = 0; i < q->view->arg_count; i++) {
+    if (carried(q, i)) {
+      to = pair_of(to, from, q->view->args[i].name, q->arg_values[i],
+          q->arg_lens[i]);
+    }
+  }
+  if (sort != NULL) {
+    to = pair_of(to, from, "sort", sort, strlen(sort));
+  }
+  if (page > 1 && digits > 0) {
+    to = pair_of(to, from, "page", number, (size_t)digits);
+  }
+  out = text_of(b, buf, (size_t)(to - buf));
+  gcu_allocator_free(alloc, buf);
+  return out;
+}
+
+static void named(Draw * b, GLTANG_ValueRef array, const char * name,
+    size_t name_len, const char * value, size_t value_len) {
+  GLTANG_ValueRef map = map_of(b);
+  set(b, map, "name", text_of(b, name, name_len));
+  set(b, map, "value", text_of(b, value, value_len));
+  push(b, array, map);
+}
+
+static int hex_of(char c) {
+  if (c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  if (c >= 'a' && c <= 'f') {
+    return c - 'a' + 10;
+  }
+  return c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+/* Take the escapes of a query's name or value, in place; its new length. */
+static size_t unescaped(char * s, size_t n) {
+  size_t at = 0;
+  size_t i;
+  for (i = 0; i < n; i++) {
+    const int hi = s[i] == '%' && i + 2 < n ? hex_of(s[i + 1]) : -1;
+    const int lo = hi < 0 ? -1 : hex_of(s[i + 2]);
+    if (lo >= 0) {
+      s[at++] = (char)(hi * 16 + lo);
+      i += 2;
+    } else {
+      s[at++] = s[i] == '+' ? ' ' : s[i];
+    }
+  }
+  return at;
+}
+
+/* The form's action: the base path in the request's language. Submitting a GET
+ * form replaces the action's query, so what a language method put there goes
+ * into @p hidden. */
+static GLTANG_ValueRef action_of(Draw * b, GLTANG_ValueRef hidden) {
+  const VdQuery * q = b->q;
+  char * link = NULL;
+  size_t len = 0;
+  char * query;
+  char * end;
+  GLTANG_ValueRef out;
+  GDEFCORE_Result rc = GDEFCORE_ERR_INVALID;
+  if (b->rc != GDEFCORE_OK) {
+    return null_of(b);
+  }
+  /* A sample has no request. */
+  if (q->request != NULL) {
+    rc = gdefcore_language_link(b->catalog, q->request, NULL, q->base_path,
+        q->base_path_len, NULL, 0, &link, &len);
+  }
+  if (rc == GDEFCORE_ERR_INVALID) {
+    return text_of(b, q->base_path, q->base_path_len);
+  }
+  if (rc != GDEFCORE_OK) {
+    b->rc = rc;
+    return null_of(b);
+  }
+  end = link + len;
+  query = (char *)memchr(link, '?', len);
+  out = text_of(b, link, query != NULL ? (size_t)(query - link) : len);
+  while (query != NULL && ++query < end) {
+    char * next = (char *)memchr(query, '&', (size_t)(end - query));
+    char * stop = next != NULL ? next : end;
+    char * equals = (char *)memchr(query, '=', (size_t)(stop - query));
+    char * value = equals != NULL ? equals + 1 : stop;
+    const size_t name_len = (size_t)((equals != NULL ? equals : stop) - query);
+    const size_t value_len = (size_t)(stop - value);
+    named(b, hidden, query, unescaped(query, name_len), value,
+        unescaped(value, value_len));
+    query = next;
+  }
+  gdefcore_text_free(b->catalog, link);
+  return out;
+}
+
+/* `view.nav`: where the pager, the sort choice and the argument form lead;
+ * null for a run with no base path. */
+static GLTANG_ValueRef nav_value(Draw * b) {
+  const VdQuery * q = b->q;
+  const GDEFCORE_ViewDef_Resolved * v = q->view;
+  GLTANG_ValueRef nav;
+  GLTANG_ValueRef form;
+  GLTANG_ValueRef sorts;
+  GLTANG_ValueRef hidden;
+  GLTANG_ValueRef fields;
+  const uint64_t page = q->page > 0 ? q->page : 1;
+  uint64_t last = 0;
+  size_t i;
+  if (q->base_path_len == 0) {
+    return null_of(b);
+  }
+  nav = map_of(b);
+  if (b->rows->has_total && b->rows->total > 0 && v->page_size > 0) {
+    last = (b->rows->total - 1) / v->page_size + 1;
+  }
+  /* From past the end, back goes to the last page that has rows. */
+  set(b, nav, "prev",
+      page > 1 ? href_of(b, carried_sort(q),
+                     page - 1 < last ? page - 1 : last > 0 ? last : 1)
+               : null_of(b));
+  set(b, nav, "next",
+      page < last ? href_of(b, carried_sort(q), page + 1) : null_of(b));
+  sorts = array_of(b);
+  for (i = 0; b->rc == GDEFCORE_OK && i < v->sort_count; i++) {
+    GLTANG_ValueRef sort = map_of(b);
+    set(b, sort, "name", name_of(b, v->sorts[i].name));
+    set(b, sort, "label", name_of(b, v->sorts[i].label));
+    /* Another order starts at its first page. */
+    set(b, sort, "href", href_of(b, i == 0 ? NULL : v->sorts[i].name, 1));
+    set(b, sort, "current",
+        bool_of(b, q->sort_name != NULL &&
+                       strcmp(q->sort_name, v->sorts[i].name) == 0));
+    push(b, sorts, sort);
+  }
+  set(b, nav, "sorts", sorts);
+  form = map_of(b);
+  hidden = array_of(b);
+  fields = array_of(b);
+  set(b, form, "action", action_of(b, hidden));
+  for (i = 0; b->rc == GDEFCORE_OK && i < v->arg_count; i++) {
+    if (v->args[i].source == GDEFCORE_VIEW_SOURCE_EXPOSED) {
+      named(b, fields, v->args[i].name, strlen(v->args[i].name),
+          q->arg_values[i], q->arg_lens[i]);
+    } else if (carried(q, i)) {
+      named(b, hidden, v->args[i].name, strlen(v->args[i].name),
+          q->arg_values[i], q->arg_lens[i]);
+    }
+  }
+  if (carried_sort(q) != NULL) {
+    named(b, hidden, "sort", 4, carried_sort(q), strlen(carried_sort(q)));
+  }
+  set(b, form, "hidden", hidden);
+  set(b, form, "fields", fields);
+  set(b, nav, "form", form);
+  return nav;
+}
+
 static void view_value(Draw * b) {
   const GDEFCORE_ViewDef_Resolved * v = b->q->view;
   GLTANG_ValueRef view = map_of(b);
@@ -508,14 +749,14 @@ static void view_value(Draw * b) {
   set(b, view, "sorts", sorts);
   /* What a visitor may give; never the principal or a fixed value. */
   for (i = 0; b->rc == GDEFCORE_OK && i < v->arg_count; i++) {
-    if (v->args[i].source == GDEFCORE_VIEW_SOURCE_URL ||
-        v->args[i].source == GDEFCORE_VIEW_SOURCE_EXPOSED) {
+    if (visitors(v, i)) {
       set(b, args, v->args[i].name,
           text_of(b, b->q->arg_values[i], b->q->arg_lens[i]));
     }
   }
   set(b, view, "args", args);
   set(b, view, "columns", columns_value(b));
+  set(b, view, "nav", nav_value(b));
   for (i = 0; b->rc == GDEFCORE_OK && i < b->rows->count; i++) {
     if (b->rows->rows[i].node == 0) {
       push(b, rows,
@@ -689,6 +930,12 @@ GDEFCORE_Result gdefcore_viewdraw_key(GDEFCORE_Catalog * catalog,
   }
   put_name(&h, query->sort_name);
   put_number(&h, query->page);
+  put_text(&h, query->base_path, query->base_path_len);
+  /* A page with links says which values were given: one given and the same one
+   * by default are drawn with different links. */
+  if (query->base_path_len != 0) {
+    put_number(&h, query->given);
+  }
   put_number(&h, query->cap);
   put_number(&h, query->default_cap);
   put_number(&h, query->row_budget);
@@ -773,11 +1020,12 @@ GDEFCORE_Result gdefcore_viewdraw_sample(GDEFCORE_Catalog * catalog,
   static const char * const actions[] = {"update"};
   static const size_t record_nodes[] = {0, 1, 2};
   static const size_t refused[] = {1};
-  static const char * arg_values[] = {"sample"};
-  static size_t arg_lens[] = {6};
+  static const char * arg_values[] = {"sample", "word"};
+  static size_t arg_lens[] = {6, 4};
+  static const char base_path[] = "/v/sample";
   VdShown fields[kFields];
   VdSort sorts[2];
-  VdArg arg;
+  VdArg args[2];
   GDEFCORE_ViewDef_Resolved view;
   VdQuery query;
   VdRows rows;
@@ -804,17 +1052,19 @@ GDEFCORE_Result gdefcore_viewdraw_sample(GDEFCORE_Catalog * catalog,
   sorts[0].label = "By title";
   sorts[1].name = "newest";
   sorts[1].label = "Newest first";
-  memset(&arg, 0, sizeof arg);
-  arg.name = "q";
-  arg.source = GDEFCORE_VIEW_SOURCE_URL;
+  memset(args, 0, sizeof args);
+  args[0].name = "q";
+  args[0].source = GDEFCORE_VIEW_SOURCE_URL;
+  args[1].name = "word";
+  args[1].source = GDEFCORE_VIEW_SOURCE_EXPOSED;
   memset(&view, 0, sizeof view);
   view.name = "sample";
   view.fields = fields;
   view.field_count = kFields;
   view.sorts = sorts;
   view.sort_count = 2;
-  view.args = &arg;
-  view.arg_count = 1;
+  view.args = args;
+  view.arg_count = 2;
   view.page_size = 2;
   memset(cells, 0, sizeof cells);
   sample_text(&cells[0][0], "Sample title", NULL);
@@ -868,5 +1118,8 @@ GDEFCORE_Result gdefcore_viewdraw_sample(GDEFCORE_Catalog * catalog,
   query.sort_name = "title";
   query.arg_values = arg_values;
   query.arg_lens = arg_lens;
+  query.given = 3;
+  query.base_path = base_path;
+  query.base_path_len = sizeof base_path - 1;
   return describe(catalog, &query, &rows, out);
 }

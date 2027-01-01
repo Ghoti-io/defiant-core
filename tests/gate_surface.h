@@ -554,6 +554,7 @@ static const Surface kSurface[] = {
     {"gdefcore_viewdef_explain_of", "P"},
     {"gdefcore_viewdef_declare", "W"},
     {"gdefcore_viewdef_stage", "W"},
+    {"gdefcore_viewdef_delete", "W"},
     {"gdefcore_viewdef_get", "RA"},
     {"gdefcore_viewdef_def_free", "P"},
     {"gdefcore_viewdef_names", "RA"},

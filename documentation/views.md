@@ -142,6 +142,12 @@ replacing a view of that name; `gdefcore_viewdef_get()`,
 `gdefcore_viewdef_names()` and `gdefcore_viewdef_resolve()` read them back.
 Reverse steps are saved in full and conditions canonically.
 
+`gdefcore_viewdef_delete()` stages deleting one. It takes the permission a save
+takes, decided before anything is said about the name, and the apply checks it
+again. The entity is cleared, so its revisions stay and an undo brings the view
+back. The name is free at once. Whatever placed the view is not refused for
+this: it shows nothing, and a run by that name is not found.
+
 A definition also says how its result is shown:
 
 - `template_name`: the template the view is drawn with, by name; empty is
@@ -232,7 +238,7 @@ request sent.
 
 A run takes the reader and the request's language from the request, and an
 options struct: argument values, the sort, the page, a list cap, a row budget,
-actions, a fragment cache. It goes in this order: the view's permission, the
+actions, the base path of the page's links, a fragment cache. It goes in this order: the view's permission, the
 definition resolved and the query lowered, the budgets, **one data statement**,
 the access callbacks over the rows, the host's budgets again, and the draw by
 the definition's template. The output is an HTML fragment, with the base rows
@@ -249,6 +255,17 @@ A refused run says which of three it was, and nothing is cut to fit:
 
 Every not-found is the same answer, so it says nothing about what exists, and
 the permission is decided before anything that can answer `ERR_LIMIT`.
+
+#### Pager, sort and argument controls
+
+With `base_path` set, the page's template is given `view.nav`
+([templates](templates.md#the-result-of-a-view)), from which the stored
+templates draw a pager, a sort choice and a form for the `exposed` arguments.
+The path is site-relative, with no query, no fragment and no language; the
+addresses under it are written in the request's language. They carry what the
+visitor gave and nothing else of the run, so they name no principal or fixed
+value. The path is part of the render key, and with it which arguments were
+given. Without a base path a page has no controls.
 
 #### Files: CSV and JSON
 

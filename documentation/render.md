@@ -163,10 +163,15 @@ fixed budget would draw a large page empty.
 
 Measured with the stored templates on posts that show an author, three tags and
 two co-authors with their tags (10 rows of the value a post, about 115 nodes
-and 2.9 KB), `view-table` needs 208,854 for 200 posts and 2,090,453 for 2,000,
-and `view-list` 215,530 and 2,151,488: under ten a node. The computed budget
+and 2.9 KB), `view-table` needs 208,835 for 200 posts and 2,086,875 for 2,000,
+and `view-list` 214,759 and 2,146,799: under ten a node. The computed budget
 for 2,000 posts is about 21 million, which leaves a site's own template room to
 do several times the work of the stored ones for each value.
+
+The pager, sort choice and argument form of the stored templates cost the same
+whatever the rows. With the most there can be, 8 sorts and 16 arguments of 256
+bytes each on a middle page, they add about 8,500, and `view.nav` adds its own
+nodes and bytes to the budget.
 
 A template that runs out keeps what it wrote, as any render does; the draw says
 it was cut short and marks the request so that no fragment of it is cached. A

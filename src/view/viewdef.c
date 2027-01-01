@@ -44,6 +44,48 @@ enum { kWhy = 1024, kRefusal = kWhy + 256 };
 static const char kType[] = GDEFCORE_VIEWDEF_TYPE;
 static const char kLang[] = "en";
 
+/* ---- the operators ------------------------------------------------------ */
+
+static const char * const kOpsText[] = {"=", "!=", "in", "contains",
+    "starts-with", NULL};
+static const char * const kOpsReference[] = {"=", "!=", "in", NULL};
+static const char * const kOpsBool[] = {"=", "!=", "in", NULL};
+static const char * const kOpsOrdered[] = {"=", "!=", "<", "<=", ">", ">=", "in",
+    NULL};
+static const char * const kOpsNone[] = {NULL};
+
+const char * const * gdefcore_view_operators(int field_type, size_t * out_count) {
+  const char * const * t = kOpsNone;
+  switch (field_type) {
+  case GDEFSTOR_FIELD_TEXT:
+    t = kOpsText;
+    break;
+  case GDEFSTOR_FIELD_REFERENCE:
+    t = kOpsReference;
+    break;
+  case GDEFSTOR_FIELD_BOOLEAN:
+    t = kOpsBool;
+    break;
+  case GDEFSTOR_FIELD_INTEGER:
+  case GDEFSTOR_FIELD_DECIMAL:
+  case GDEFSTOR_FIELD_FLOAT:
+  case GDEFSTOR_FIELD_DATE:
+  case GDEFSTOR_FIELD_DATETIME:
+    t = kOpsOrdered;
+    break;
+  default:
+    break;
+  }
+  if (out_count != NULL) {
+    size_t n = 0;
+    while (t[n] != NULL) {
+      n += 1;
+    }
+    *out_count = n;
+  }
+  return t;
+}
+
 /* ---- the type ----------------------------------------------------------- */
 
 static void text_field(GDEFCORE_Field * f, const char * name, int required) {
@@ -898,6 +940,44 @@ GDEFCORE_Result gdefcore_viewdef_stage(GDEFCORE_Changeset * changeset,
   }
   gdefcore_tree_free(p.tree);
   gdefcore_viewdef_resolved_destroy(resolved);
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_viewdef_delete(GDEFCORE_Changeset * changeset,
+    const char * name, size_t name_len) {
+  static const char kNotAllowed[] = "That edit is not allowed.";
+  static const char kWritten[] = "this changeset already writes it.";
+  GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(changeset);
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  GDEFCORE_Result rc;
+  int found = 0;
+  if (catalog == NULL || name == NULL || name_len == 0) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  /* Who asks is decided before whether there is such a view. */
+  if (changeset->request != NULL &&
+      !gdefcore_view_may_edit(catalog, changeset->request)) {
+    (void)gdefcore_changeset_set_refusal(changeset, kNotAllowed,
+        sizeof kNotAllowed - 1);
+    return GDEFCORE_ERR_INVALID;
+  }
+  rc = staged_id(catalog, changeset, name, name_len, id, &found);
+  if (rc == GDEFCORE_OK && found) {
+    return refuse(changeset, "View ", name, name_len, kWritten);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = find(catalog, GDEFCORE_VIEW_CURRENT, name, name_len, id);
+    if (rc == GDEFCORE_ERR_INVALID) {
+      return refuse(changeset, "View ", name, name_len,
+          "there is no view of that name.");
+    }
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_entity_clear(changeset, id, GDEFCORE_PUBLIC_ID_LEN);
+    if (rc == GDEFCORE_ERR_INVALID) {
+      return refuse(changeset, "View ", name, name_len, kWritten);
+    }
+  }
   return rc;
 }
 

@@ -909,6 +909,7 @@
 #define gdefcore_view_result_text GHOTIIO_DEFCORE(gdefcore_view_result_text)
 #define gdefcore_view_result_free GHOTIIO_DEFCORE(gdefcore_view_result_free)
 #define gdefcore_view_operators GHOTIIO_DEFCORE(gdefcore_view_operators)
+#define gdefcore_viewdef_delete GHOTIIO_DEFCORE(gdefcore_viewdef_delete)
 #define gdefcore_view_formatters GHOTIIO_DEFCORE(gdefcore_view_formatters)
 #define GDEFCORE_View_Source GHOTIIO_DEFCORE(GDEFCORE_View_Source)
 #define GDEFCORE_View_Format GHOTIIO_DEFCORE(GDEFCORE_View_Format)

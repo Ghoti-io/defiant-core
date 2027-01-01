@@ -2016,6 +2016,38 @@ TEST_F(StoredViews, TwoViewsDoNotShareAName) {
   EXPECT_EQ(Explain(second), ExplainStored("c"));
 }
 
+/* A deletion and a save of one name in one changeset make a new view; what a
+ * changeset already writes it does not delete too. */
+TEST_F(StoredViews, ADeletionIsStagedWithTheRestOfAChangeset) {
+  ASSERT_EQ("", Store(Named_("a")));
+  const std::string old = IdOf("a");
+  const V same = Named_("a"); /* which the definition points into */
+  Built again(same);
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_delete(cs, "a", 1)) << Refusal(cs);
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_viewdef_delete(cs, "a", 1));
+  EXPECT_EQ("View `a`: this changeset already writes it.", Refusal(cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &again.def))
+      << Refusal(cs);
+  ASSERT_EQ("", Apply(cs));
+  EXPECT_EQ(std::vector<std::string>{"a"}, Names());
+  EXPECT_NE(old, IdOf("a"));
+
+  const V other = Named_("b");
+  Built fresh(other);
+  cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &fresh.def));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_viewdef_delete(cs, "b", 1));
+  EXPECT_EQ("View `b`: this changeset already writes it.", Refusal(cs));
+  ASSERT_EQ("", Apply(cs));
+  EXPECT_EQ((std::vector<std::string>{"a", "b"}), Names());
+
+  cs = Changeset();
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_viewdef_delete(cs, NULL, 0));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_viewdef_delete(NULL, "a", 1));
+  gdefcore_changeset_destroy(cs);
+}
+
 TEST_F(StoredViews, ATypeChangeThatWouldBreakAViewIsRefused) {
   V v;
   v.name = "reviews";

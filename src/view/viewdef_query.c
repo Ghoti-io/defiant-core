@@ -841,6 +841,16 @@ static void keep_args(Lower * l) {
   for (i = 0; l->rc == GDEFCORE_OK && i < count; i++) {
     size_t len = l->bound.value[i] == NULL ? 0 : l->bound.len[i];
     char * copy;
+    size_t k;
+    int given = 0;
+    /* The last value of a name is the one taken. */
+    for (k = 0; k < l->q->value_count; k++) {
+      if (same_span(l->v->args[i].name, l->q->values[k].name,
+              l->q->values[k].name_len)) {
+        given = l->q->values[k].value_len != 0;
+      }
+    }
+    l->out->given |= (uint32_t)given << i;
     l->out->arg_values[i] = NULL;
     l->out->arg_lens[i] = 0;
     if (l->bound.value[i] == NULL) {

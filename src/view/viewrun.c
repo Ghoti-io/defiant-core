@@ -28,6 +28,7 @@
  */
 
 #include <ghoti.io/defiant-core/entity.h>
+#include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/settings.h>
 #include <ghoti.io/defiant-core/subject.h>
 #include <ghoti.io/defiant-core/viewrun.h>
@@ -274,6 +275,13 @@ static int options_ok(const GDEFCORE_ViewRun_Options * o) {
       o->value_count > GDEFCORE_VIEWDEF_MAX_ARGS * 4) {
     return 0;
   }
+  /* A page's links add their own query to it. */
+  if (o->base_path_len != 0 &&
+      (!gdefcore_language_path_relative(o->base_path, o->base_path_len) ||
+          memchr(o->base_path, '?', o->base_path_len) != NULL ||
+          memchr(o->base_path, '#', o->base_path_len) != NULL)) {
+    return 0;
+  }
   for (i = 0; i < o->value_count; i++) {
     const GDEFCORE_ViewRun_Value * v = &o->values[i];
     if (v->size != sizeof *v || (v->name == NULL && v->name_len != 0) ||
@@ -352,6 +360,8 @@ static GDEFCORE_Result run(GDEFCORE_Catalog * catalog,
     return rc;
   }
 
+  query->base_path = options->base_path;
+  query->base_path_len = options->base_path_len;
   query->query.row_budget = budget;
   query->row_budget = budget;
   rc = host_budgets(catalog, request, def, 0, 0, out);

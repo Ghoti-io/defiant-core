@@ -178,6 +178,13 @@ typedef struct VdQuery {
   const char * sort_name;
   const char ** arg_values;
   size_t * arg_lens;
+  /* Bit i: the caller gave argument i a value that is not empty, whatever its
+   * source. Only a url or exposed one takes it. */
+  uint32_t given;
+  /* The path a drawn page's links are under (viewrun.h), the caller's; a
+   * length of 0 draws no controls. Set by the runner after the prepare. */
+  const char * base_path;
+  size_t base_path_len;
   /* What a prepared run's render key reads (gdefcore_viewdraw_key()); unset
    * in a query that was only lowered. The config epoch, the rewrite mark and
    * each type's write counter were read before the query could run, so that a

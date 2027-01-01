@@ -531,6 +531,343 @@ TEST_P(ViewRun, TheStructsAreAcceptedAtTheirOwnSize) {
   size_structs::Run("tests/test_viewrun.cpp", probes);
 }
 
+/* ---- the controls -------------------------------------------------------- */
+
+/* The value of every `name="..."` in @p html, entities read back. */
+std::vector<std::string> Attributes(const std::string & html,
+    const std::string & name) {
+  std::vector<std::string> out;
+  const std::string open = " " + name + "=\"";
+  for (size_t at = html.find(open); at != std::string::npos;
+      at = html.find(open, at + 1)) {
+    const size_t from = at + open.size();
+    const std::string raw = html.substr(from, html.find('"', from) - from);
+    std::string text;
+    for (size_t i = 0; i < raw.size(); i++) {
+      const size_t end = raw.find(';', i);
+      if (raw[i] != '&' || end == std::string::npos) {
+        text += raw[i];
+        continue;
+      }
+      const std::string e = raw.substr(i + 1, end - i - 1);
+      if (e.size() > 2 && e[0] == '#' && e[1] == 'x') {
+        text += (char)std::stoul(e.substr(2), NULL, 16);
+      } else if (e.size() > 1 && e[0] == '#') {
+        text += (char)std::stoul(e.substr(1));
+      } else {
+        text += e == "amp" ? "&" : e == "lt" ? "<" : e == "gt" ? ">"
+                : e == "quot" ? "\"" : e == "apos" ? "'" : "&" + e + ";";
+      }
+      i = end;
+    }
+    out.push_back(text);
+  }
+  return out;
+}
+
+typedef std::vector<std::string> Strings;
+
+/* One post a page, two orders, a `url` argument and an `exposed` one, both
+ * filtering when given. */
+vdfx::V Controlled(vdfx::V v) {
+  v.page = 1;
+  v.sorts = {{"title", "By title", {{"title", 0}}},
+      {"back", "", {{"title", 1}}}};
+  v.args = {{"min", GDEFCORE_VIEW_SOURCE_URL, ""},
+      {"q", GDEFCORE_VIEW_SOURCE_EXPOSED, ""}};
+  v.Filter("(>= field.rank $min)", 1);
+  v.Filter("(!= field.title $q)", 1);
+  return v;
+}
+
+TEST_P(ViewRun, ThePageHasAPagerASortChoiceAndAFormForItsArguments) {
+  Ask a = As(reader_);
+  /* CONTROL: without a base path there are none. */
+  const Out bare = RunDef(Controlled(Posts()), a);
+  IsDrawn(bare);
+  for (const char * none : {"<form", "<nav", "<a ", "class=\"sorts\""}) {
+    EXPECT_FALSE(Has(bare, none)) << none << bare.body;
+  }
+  a.base = "/v/posts";
+  const Out first = RunDef(Controlled(Posts()), a);
+  IsDrawn(first);
+  EXPECT_EQ((Strings{"/v/posts", "/v/posts?sort=back", "/v/posts?page=2"}),
+      Attributes(first.body, "href"))
+      << first.body;
+  EXPECT_EQ(Strings{"next"}, Attributes(first.body, "rel"));
+  EXPECT_EQ(Strings{"/v/posts"}, Attributes(first.body, "action"));
+  EXPECT_EQ(Strings{"q"}, Attributes(first.body, "name"));
+  EXPECT_EQ(Strings{""}, Attributes(first.body, "value"));
+  EXPECT_EQ(Strings{"true"}, Attributes(first.body, "aria-current"));
+  /* The label, and the name of a sort without one. */
+  EXPECT_TRUE(Has(first, ">By title</a>") && Has(first, ">back</a>"))
+      << first.body;
+  /* What was given goes with every link, and what the form does not show goes
+   * with the form. */
+  a.args = {{"min", "1"}, {"q", "none"}};
+  a.sort = "back";
+  a.page = 2;
+  const Out second = RunDef(Controlled(Posts()), a);
+  IsDrawn(second);
+  EXPECT_EQ((Strings{"/v/posts?min=1&q=none",
+                "/v/posts?min=1&q=none&sort=back",
+                "/v/posts?min=1&q=none&sort=back"}),
+      Attributes(second.body, "href"))
+      << second.body;
+  EXPECT_EQ(Strings{"prev"}, Attributes(second.body, "rel"));
+  EXPECT_EQ((Strings{"min", "sort", "q"}), Attributes(second.body, "name"));
+  EXPECT_EQ((Strings{"1", "back", "none"}),
+      Attributes(second.body, "value"));
+  /* From past the end, back is the last page that has rows. */
+  a.args.clear();
+  a.sort.clear();
+  a.page = 99;
+  const Out past = RunDef(Controlled(Posts()), a);
+  IsDrawn(past);
+  EXPECT_TRUE(Has(past, "No results.")) << past.body;
+  EXPECT_EQ(2u, past.total);
+  EXPECT_EQ((Strings{"/v/posts", "/v/posts?sort=back", "/v/posts?page=2"}),
+      Attributes(past.body, "href"));
+  EXPECT_EQ(Strings{"prev"}, Attributes(past.body, "rel"));
+  /* With nothing matching, it is the first. */
+  a.args = {{"min", "900"}};
+  a.page = 3;
+  const Out nothing = RunDef(Controlled(Posts()), a);
+  EXPECT_EQ("/v/posts?min=900", Attributes(nothing.body, "href").back());
+  /* One order, no arguments and one page: nothing to choose. */
+  Ask b = As(reader_);
+  b.base = "/v/posts";
+  const Out plain = RunDef(Posts(), b);
+  IsDrawn(plain);
+  for (const char * none : {"<form", "<nav", "<a ", "class=\"sorts\""}) {
+    EXPECT_FALSE(Has(plain, none)) << none << plain.body;
+  }
+  /* The stored list has the same controls. */
+  vdfx::V list = Controlled(Posts());
+  list.template_name = "view-list";
+  const Out listed = RunDef(list, b);
+  IsDrawn(listed);
+  EXPECT_EQ(Attributes(first.body, "href"), Attributes(listed.body, "href"));
+  EXPECT_EQ(Strings{"/v/posts"}, Attributes(listed.body, "action"));
+}
+
+TEST_P(ViewRun, ControlsCarryOnlyWhatTheVisitorMayGive) {
+  vdfx::V v = Controlled(Posts());
+  v.args.push_back({"me", GDEFCORE_VIEW_SOURCE_PRINCIPAL, ""});
+  v.args.push_back({"kept", GDEFCORE_VIEW_SOURCE_FIXED, "fixed-word-4d1a"});
+  v.args.push_back({"usual", GDEFCORE_VIEW_SOURCE_URL, "usual-word-77c2"});
+  v.Filter("(or (= creator $me) (!= field.title \"x\"))");
+  v.Filter("(!= field.title $kept)");
+  v.Filter("(!= field.title $usual)");
+  Ask a = As(reader_);
+  a.base = "/v/posts";
+  /* A visitor can type any name into a URL. */
+  a.args = {{"me", "typed"}, {"kept", "typed"}, {"stray", "typed"}};
+  const Out o = RunDef(v, a);
+  IsDrawn(o);
+  EXPECT_EQ((Strings{"/v/posts", "/v/posts?sort=back", "/v/posts?page=2"}),
+      Attributes(o.body, "href"))
+      << o.body;
+  EXPECT_EQ(Strings{"q"}, Attributes(o.body, "name"));
+  for (const std::string & none :
+      {reader_, std::string("fixed-word"), std::string("usual-word"),
+          std::string("typed")}) {
+    EXPECT_FALSE(Has(o, none.c_str())) << none << o.body;
+  }
+}
+
+TEST_P(ViewRun, HostileValuesAreInertInTheControls) {
+  vdfx::V v = Controlled(Posts());
+  v.args = {{"u", GDEFCORE_VIEW_SOURCE_URL, ""},
+      {"q", GDEFCORE_VIEW_SOURCE_EXPOSED, ""}};
+  v.filters.clear();
+  v.Filter("(!= field.title $u)", 1);
+  v.Filter("(!= field.title $q)", 1);
+  v.sorts[1].label = "<b>back</b>";
+  const std::string bad = "\"><script>alert(1)</script>&page=9#x '";
+  const std::string coded =
+      "%22%3E%3Cscript%3Ealert%281%29%3C%2Fscript%3E%26page%3D9%23x%20%27";
+  Ask a = As(reader_);
+  a.base = "/v/posts";
+  a.args = {{"u", bad}, {"q", bad}};
+  const Out o = RunDef(v, a);
+  IsDrawn(o);
+  EXPECT_FALSE(Has(o, "<script")) << o.body;
+  EXPECT_FALSE(Has(o, "<b>")) << o.body;
+  const std::string given = "?u=" + coded + "&q=" + coded;
+  EXPECT_EQ((Strings{"/v/posts" + given, "/v/posts" + given + "&sort=back",
+                "/v/posts" + given + "&page=2"}),
+      Attributes(o.body, "href"))
+      << o.body;
+  /* The inputs hold the text itself, escaped once. */
+  EXPECT_EQ((Strings{bad, bad}), Attributes(o.body, "value"));
+  /* A path that is no page of this site's is a wrong call. */
+  for (const char * base : {"v/posts", "//elsewhere", "/v/p?x=1", "/v/p#x",
+           "/v/a b", "javascript:alert(1)"}) {
+    Ask wrong = As(reader_);
+    wrong.base = base;
+    const Out refused = RunDef(v, wrong);
+    EXPECT_EQ(GDEFCORE_ERR_INVALID, refused.rc) << base;
+    EXPECT_EQ(GDEFCORE_VIEWRUN_REFUSED_NONE, refused.refusal) << base;
+    EXPECT_EQ("", refused.body) << base;
+  }
+}
+
+TEST_P(ViewRun, ControlsKeepTheVisitorsLanguage) {
+  const auto in = [&](const char * path, const char * query) {
+    GDEFCORE_Request * request = Req(reader_);
+    GDEFCORE_Language_Input input;
+    memset(&input, 0, sizeof input);
+    input.size = sizeof input;
+    input.host = input.site_host = "site.example";
+    input.host_len = input.site_host_len = 12;
+    input.path = path;
+    input.path_len = strlen(path);
+    input.query = query;
+    input.query_len = strlen(query);
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_language_negotiate(catalog_, request, &input, NULL));
+    Ask a = As(reader_);
+    a.base = "/v/posts";
+    a.request = request;
+    return RunDef(Controlled(Posts()), a);
+  };
+  const Out prefixed = in("/fr/v/posts", "");
+  IsDrawn(prefixed);
+  EXPECT_EQ((Strings{"/fr/v/posts", "/fr/v/posts?sort=back",
+                "/fr/v/posts?page=2"}),
+      Attributes(prefixed.body, "href"))
+      << prefixed.body;
+  EXPECT_EQ(Strings{"/fr/v/posts"}, Attributes(prefixed.body, "action"));
+  EXPECT_EQ(Strings{"q"}, Attributes(prefixed.body, "name"));
+  /* Where the language is in the query, the form says it with an input: a GET
+   * form drops its action's query. */
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_settings_stage(cs, GDEFCORE_SETTING_LANGUAGE_METHODS,
+          strlen(GDEFCORE_SETTING_LANGUAGE_METHODS), "core.query", 10, NULL));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.setting", 12));
+  gdefcore_changeset_destroy(cs);
+  const Out queried = in("/v/posts", "language=fr");
+  IsDrawn(queried);
+  EXPECT_EQ((Strings{"/v/posts?language=fr",
+                "/v/posts?sort=back&language=fr",
+                "/v/posts?page=2&language=fr"}),
+      Attributes(queried.body, "href"))
+      << queried.body;
+  EXPECT_EQ(Strings{"/v/posts"}, Attributes(queried.body, "action"));
+  EXPECT_EQ((Strings{"language", "q"}), Attributes(queried.body, "name"));
+  EXPECT_EQ((Strings{"fr", ""}), Attributes(queried.body, "value"));
+}
+
+TEST_P(ViewRun, TheBasePathAndWhichValuesWereGivenKeyAKeptPage) {
+  GDEFCORE_FragmentCache * cache = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_fragment_cache_create(NULL, 0, &cache));
+  vdfx::V v = Controlled(Posts());
+  v.args[0].value = "1";
+  Ask a = As(reader_);
+  a.cache = cache;
+  a.base = "/v/one";
+  const Out one = RunDef(v, a);
+  a.base = "/v/two";
+  const Out two = RunDef(v, a);
+  EXPECT_NE(one.key, two.key);
+  EXPECT_EQ("/v/two", Attributes(two.body, "action").at(0));
+  a.base.clear();
+  const Out none = RunDef(v, a);
+  EXPECT_NE(one.key, none.key);
+  EXPECT_FALSE(Has(none, "<form")) << none.body;
+  /* A value given and the same one by default run alike and link apart. */
+  a.base = "/v/one";
+  a.args = {{"min", "1"}};
+  const Out given = RunDef(v, a);
+  EXPECT_NE(one.key, given.key);
+  EXPECT_EQ("/v/one?min=1", Attributes(given.body, "href").at(0))
+      << given.body;
+  /* CONTROL: the same run again is the kept page. */
+  const Out again = RunDef(v, a);
+  EXPECT_EQ(given.key, again.key);
+  EXPECT_EQ(given.body, again.body);
+  gdefcore_fragment_cache_destroy(cache);
+}
+
+/* ---- a deleted view ------------------------------------------------------ */
+
+TEST_P(ViewRun, ADeletedViewIsNotServedAndOnlyAnEditorDeletesIt) {
+  Store(Posts());
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_view_declare_edit(catalog_));
+  Role("editor");
+  Grant("editor", GDEFCORE_VIEW_EDIT_LABEL);
+  const std::string editor = Principal("editor");
+  GDEFCORE_Request * cached = Req(reader_);
+  GDEFCORE_FragmentCache * cache = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_fragment_cache_create(NULL, 0, &cache));
+  Ask a = As(reader_);
+  a.cache = cache;
+  a.request = cached;
+  IsDrawn(Run("posts", a));
+
+  const auto begin = [&](const std::string & who) {
+    GDEFCORE_Changeset * cs = NULL;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    gdefcore_changeset_set_request(cs, Req(who));
+    return cs;
+  };
+  const auto why = [](const GDEFCORE_Changeset * cs) {
+    size_t n = 0;
+    const char * text = gdefcore_changeset_refusal(cs, &n);
+    return std::string(text == NULL ? "" : text, n);
+  };
+  /* Refused before anything is said about the name. */
+  for (const char * name : {"posts", "nowhere"}) {
+    GDEFCORE_Changeset * cs = begin(reader_);
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_viewdef_delete(cs, name, strlen(name)));
+    EXPECT_EQ("That edit is not allowed.", why(cs)) << name;
+    EXPECT_EQ(0u, gdefcore_changeset_touched_count(cs)) << name;
+    gdefcore_changeset_destroy(cs);
+  }
+  /* And the apply asks again of a clear staged around that. */
+  char ** ids = NULL;
+  size_t count = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_ids(catalog_, "core.viewdef", 12, &ids, &count));
+  ASSERT_EQ(1u, count);
+  GDEFCORE_Changeset * cs = begin(reader_);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_clear(cs, ids[0], strlen(ids[0])));
+  EXPECT_NE(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.viewdef", 12));
+  EXPECT_EQ("That edit is not allowed.", why(cs));
+  gdefcore_changeset_destroy(cs);
+  gdefcore_ids_free(catalog_, ids, count);
+  IsDrawn(Run("posts", As(reader_)));
+
+  cs = begin(editor);
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_viewdef_delete(cs, "nowhere", 7));
+  EXPECT_EQ("View `nowhere`: there is no view of that name.", why(cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_delete(cs, "posts", 5)) << why(cs);
+  /* Staged, not done. */
+  IsDrawn(Run("posts", As(reader_)));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.viewdef", 12))
+      << why(cs);
+  gdefcore_changeset_destroy(cs);
+
+  IsNotFound(Run("posts", As(reader_)));
+  IsNotFound(Run("posts", a));
+  GDEFCORE_ViewDef * def = NULL;
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_viewdef_get(catalog_, "posts", 5, &def));
+  char ** names = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_names(catalog_, &names, &count));
+  EXPECT_EQ(0u, count);
+  gdefcore_viewdef_names_free(catalog_, names, count);
+  /* Its name is free. */
+  Store(Posts());
+  IsDrawn(Run("posts", As(reader_)));
+  gdefcore_fragment_cache_destroy(cache);
+}
+
 INSTANTIATE_TEST_SUITE_P(Backends, ViewRun, ::testing::Values(0, 1));
 
 /* ---- personal values ------------------------------------------------------ */

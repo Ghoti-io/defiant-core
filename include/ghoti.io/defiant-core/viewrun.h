@@ -77,6 +77,14 @@
  * where given, the caller's GDEFCORE_ViewRun_Options::list_cap, which
  * replaces both, upward too.
  *
+ * **Controls.** With GDEFCORE_ViewRun_Options::base_path set, a page's
+ * template is given `view.nav`: addresses under that path for the previous and
+ * next pages and for each offered sort, and the parts of a form for the
+ * `exposed` arguments. The addresses carry only what the visitor gave of the
+ * `url` and `exposed` arguments, the sort and the page; never the principal or
+ * a fixed value. The stored templates draw a pager, a sort choice and that
+ * form from it. Without a base path it is null and they draw none.
+ *
  * **Personal values** are opened, for a page that is drawn and for a file, with the subjects
  * bound to the catalog (gdefcore_catalog_bind_subjects()), each subject
  * recorded on the request. An erased one reads ::GDEFCORE_SUBJECT_ERASED; with
@@ -154,8 +162,12 @@ typedef struct GDEFCORE_ViewRun_Options {
    * ::GDEFCORE_VIEWDEF_MAX_ACTIONS together. */
   const char * const * actions;
   size_t action_count;    ///< How many in @ref actions.
-  const char * base_path; ///< The path a page's links are under, or NULL.
-  size_t base_path_len;   ///< Length of @ref base_path.
+  /** The site path a page's links are under, such as `/v/posts`, without a
+   * language: they are written in the request's. Site-relative, with no query
+   * and no fragment, else the call is wrong. NULL or empty: no controls. It is
+   * part of the render key. */
+  const char * base_path;
+  size_t base_path_len; ///< Length of @ref base_path.
   GDEFCORE_FragmentCache * cache; ///< Where drawn pages are kept, or NULL.
   int as_page; ///< Non-zero: a page whatever the definition's format.
 } GDEFCORE_ViewRun_Options;

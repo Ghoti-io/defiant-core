@@ -68,7 +68,10 @@ A template of kind `core.viewresult` draws what a view definition returned
 
 ```
 view    = { name, total, page, page_size, sort, sorts: [{name, label}],
-            args: {name: text}, columns: [column], rows: [record] }
+            args: {name: text}, columns: [column], rows: [record], nav }
+nav     = null, or { prev, next, sorts: [{name, label, href, current}],
+            form: {action, hidden: [pair], fields: [pair]} }
+pair    = { name, value }
 column  = { key, label, type, steps: [{key, list}] }
 record  = { "#id", "#type", "#can": {action: bool}, <step>: cell | record | list }
 cell    = { value, lang, locked }
@@ -104,6 +107,20 @@ list    = { items: [record], total, locked }
   on a single record, a plain item or a group every action is false.
 - `args` holds the arguments a visitor may give (`url` and `exposed`), each
   with the value the run used or `""`.
+- `nav` is null unless the run was given the path its page's links are under
+  (`GDEFCORE_ViewRun_Options::base_path`); a widget gives none. `prev` and
+  `next` are the addresses of the pages beside this one, or null; from past the
+  last page, `prev` leads to the last one with rows. `sorts` has an address for
+  each offered sort, at its first page, with `current` true on the run's.
+  Write each address through `url()`, which keeps the visitor's language.
+- `nav.form` is what a `GET` form of the `exposed` arguments needs: `action`,
+  the base path in the visitor's language, used as it is; `hidden`, the inputs
+  that keep the rest (what a language method puts in the query, the given
+  `url` arguments and a sort other than the first); and `fields`, one for each
+  `exposed` argument with the value the run used or `""`.
+- An address or a hidden input carries only what the visitor gave of the
+  `url` and `exposed` arguments, the sort and the page: never a principal or
+  fixed argument, nor a default that was not given.
 
 Every string and key, at every depth, is tagged `HTML_ATTRIBUTE`, so a template
 prints it bare and it is inert, in text and in either quote style of an
@@ -129,9 +146,12 @@ drawn with, and `view-list`. Both walk `column.steps`, so they draw any
 definition: a list is a nested list, followed by `+N` where the cap cut it; a
 value that has a language is in a `<span lang="...">`; a locked value or list is
 `[locked]`. With no rows the table has its head and no body, the list is not
-drawn, and both print `<p class="empty">No results.</p>`. Neither draws a pager
-or sort controls. A site changes one by editing it, and may name a template of
-its own in a definition.
+drawn, and both print `<p class="empty">No results.</p>`. Where `view.nav` is
+not null, both draw the argument form (`<form class="view-args">`, only for a
+view with `exposed` arguments) and the sort choice (`<ul class="sorts">`, only
+for one with two sorts or more) above the result, and the pager
+(`<nav class="pager">`, only where there is another page) below it. A site
+changes one by editing it, and may name a template of its own in a definition.
 
 ### Writing a column's format
 

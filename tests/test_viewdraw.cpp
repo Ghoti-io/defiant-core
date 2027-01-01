@@ -1132,6 +1132,8 @@ TEST_P(ViewDraw, TheDefaultsDrawALargeBlogWhole) {
     block++;
   }
   ASSERT_EQ(10u, block);
+  d.query->base_path = "/v/posts";
+  d.query->base_path_len = 8;
   for (const char * name : {"view-table", "view-list"}) {
     const_cast<GDEFCORE_ViewDef_Resolved *>(d.query->view)->template_name =
         const_cast<char *>(name);
@@ -1322,6 +1324,34 @@ TEST_P(ViewDraw, APreviewHasASampleResult) {
   }
 }
 
+/* What a template may branch on in `view.nav` is in the sample too. */
+TEST_P(ViewDraw, ASampleHasControls) {
+  const char body[] =
+      "<% use view; %><% n = view.nav; %>"
+      "<% if (n.prev == null) { print(\"no-prev\"); } %>|<%= n.next %>|"
+      "<% for (s : n.sorts) { print(s.name); print(\"=\"); print(s.href); "
+      "print(\";\"); } %>|<%= n.form.action %>|"
+      "<% for (h : n.form.hidden) { print(h.name); print(\",\"); } %>|"
+      "<% for (f : n.form.fields) { print(f.name); } %>";
+  char * out = NULL;
+  size_t len = 0;
+  Template("walker", kWalker);
+  Role("editor");
+  ASSERT_EQ(GDEFCORE_OK, GrantWhen("editor", "Edit templates",
+                             "(= field.kind \"core.viewresult\")"));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_render_sample(catalog_, Req(Principal("editor")),
+          "core.viewresult", 15, body, strlen(body), "live", 4, 2000000, &out,
+          &len, NULL));
+  const std::string text(out, len);
+  gdefcore_text_free(catalog_, out);
+  EXPECT_EQ(0u, text.find("no-prev|")) << text;
+  for (const char * part :
+      {"title=", "newest=", "page", "|q,|word", "sample"}) {
+    EXPECT_NE(std::string::npos, text.find(part)) << part << " in " << text;
+  }
+}
+
 /* ---- the render key and its dependencies ---------------------------------- */
 
 /* Every kind of write of an entity counts its type, and no other type. */
@@ -1502,6 +1532,21 @@ TEST_P(ViewDraw, EachInputOfARunChangesTheKey) {
   EXPECT_NE(base, Key(v, {{"q", "p0"}})) << "argument";
   EXPECT_NE(base, Key(v, {}, 3)) << "cap";
   EXPECT_NE(base, Key(v, {}, 100, "en", 2)) << "page";
+  {
+    Drawn d;
+    Fetch(v, {}, &d);
+    ASSERT_EQ(GDEFCORE_OK, d.prepared) << d.why;
+    d.query->base_path = "/v/one";
+    d.query->base_path_len = 6;
+    const std::string one_at = KeyOf(d);
+    EXPECT_NE(base, one_at) << "base path";
+    d.query->base_path = "/v/two";
+    EXPECT_NE(one_at, KeyOf(d)) << "another base path";
+    d.query->base_path = "/v/one";
+    d.query->given = 1;
+    EXPECT_NE(one_at, KeyOf(d)) << "which values were given";
+    Drop(&d);
+  }
   sort_ = "back";
   EXPECT_NE(base, Key(v)) << "sort";
   sort_.clear();
