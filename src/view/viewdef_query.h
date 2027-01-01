@@ -40,6 +40,7 @@
 #include <ghoti.io/defiant-storage/nested_query.h>
 
 #include "../access/access_view.h"
+#include "../entity/entity_internal.h"
 #include "viewdef_internal.h"
 
 #ifdef __cplusplus
@@ -169,10 +170,11 @@ typedef struct VdQuery {
   const char ** arg_values;
   size_t * arg_lens;
   /* What a prepared run's render key reads (gdefcore_viewdraw_key()); unset
-   * in a query that was only lowered. The config epoch and each type's write
-   * counter were read before the query could run, so that a write after
-   * them gives a key no later request computes. */
+   * in a query that was only lowered. The config epoch, the rewrite mark and
+   * each type's write counter were read before the query could run, so that a
+   * change after them gives a key no later request computes. */
   uint64_t epoch;
+  char rewrite_mark[GDEFCORE_ENT_REWRITE_LEN + 1]; /* "": never written */
   const char ** type_names; /* every target type of every query node, once */
   uint64_t * type_writes;
   size_t type_count;

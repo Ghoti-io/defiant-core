@@ -136,6 +136,13 @@ GDEFCORE_Result gdefcore_render_described(GDEFCORE_Catalog * catalog,
 void gdefcore_render_jit_threshold(int64_t threshold);
 void gdefcore_render_jit_take(GLTANG_JitStats * out);
 
+/**
+ * @brief Refuses memory to the runtime, for the tests: after @p after more
+ * allocations of a run's context on the calling thread, every one fails.
+ * Negative, the default, refuses none.
+ */
+void gdefcore_render_fail_allocations(int64_t after);
+
 /** Calls refused because the caller was not the holder, or a run was open. */
 uint64_t gdefcore_render_ctx_violations(const GDEFCORE_RenderCtx * ctx);
 

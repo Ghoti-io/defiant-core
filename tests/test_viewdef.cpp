@@ -2389,6 +2389,46 @@ TEST_F(TemplateViews, AViewAndItsTemplateAreRemovedTogether) {
   EXPECT_TRUE(Names().empty());
 }
 
+/* A module operation is never refused for a view: it takes no template away.
+ * A template the same changeset removes is the caller's removal, as ever. */
+TEST_F(TemplateViews, AModuleOperationExcusesNoRemovalBesideIt) {
+  On(Blog());
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_module_disable(host_, cs, "blog", 4));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_clear(cs, mine_.data(),
+                             mine_.size()));
+  EXPECT_EQ(Missing("drawn", "mine"), Apply(cs, "blog\ncore.template"));
+  EXPECT_EQ(GDEFCORE_OK, Disable("blog")) << "control";
+}
+
+TEST_F(TemplateViews, AViewAndItsTemplateAreWrittenTogether) {
+  for (const char * kind : {"core.pane", "core.viewresult"}) {
+    SCOPED_TRACE(kind);
+    const bool right = std::string(kind) == "core.viewresult";
+    char id[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_create(catalog_, "core.template", 13, id, NULL));
+    GDEFCORE_Changeset * cs = Changeset();
+    vdfx::StageTemplate(cs, id, right ? "made" : "unmade", "x", kind);
+    const V v = Drawn(right ? "with" : "without", right ? "made" : "unmade");
+    Built built(v);
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &built.def));
+    EXPECT_EQ(right ? std::string() : WrongKind("without", "unmade"),
+        Apply(cs, kTemplateAndView));
+  }
+}
+
+/* Two templates of one name: the first made is the one a view draws with,
+ * and the one it is judged on. */
+TEST_F(TemplateViews, OfTwoTemplatesOfANameTheFirstIsJudged) {
+  vdfx::NewTemplate(catalog_, "twin", "core.viewresult");
+  vdfx::NewTemplate(catalog_, "twin", "core.pane");
+  EXPECT_EQ("", Store(Drawn("one", "twin")));
+  vdfx::NewTemplate(catalog_, "pair", "core.pane");
+  vdfx::NewTemplate(catalog_, "pair", "core.viewresult");
+  EXPECT_EQ(WrongKind("two", "pair"), Store(Drawn("two", "pair")));
+}
+
 /* What the changeset leaves is what is judged: the name passes to another
  * template, and a view moves off the one removed. */
 TEST_F(TemplateViews, OneChangesetMayReplaceWhatIsDrawnWith) {
@@ -2424,17 +2464,6 @@ TEST_F(TemplateViews, TakingAViewOfflineIsNeverRefused) {
   EXPECT_EQ(Missing("drawn", "mine"), Op(id, 1, kViewDef));
   /* Broken already, it blocks nothing. */
   EXPECT_EQ("", Clear(vdfx::NewTemplate(catalog_, "unused")));
-}
-
-/* A restore writes as it found things (its changesets hold the views), and a
- * module's changeset is never refused for a stored view. */
-TEST_F(TemplateViews, ARestoreAndAModuleChangesetAreNeverRefused) {
-  On(Blog());
-  GDEFCORE_Changeset * cs = Changeset();
-  ASSERT_EQ(GDEFCORE_OK, gdefcore_module_disable(host_, cs, "blog", 4));
-  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_clear(cs, mine_.data(),
-                             mine_.size()));
-  EXPECT_EQ("", Apply(cs, "blog\ncore.template"));
 }
 
 TEST_F(TemplateViews, ThePreviewListsTheViewsAChangeWouldBreak) {

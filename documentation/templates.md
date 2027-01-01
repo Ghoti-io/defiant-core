@@ -128,8 +128,10 @@ The starter kit stores `view-table`, which a definition naming no template is
 drawn with, and `view-list`. Both walk `column.steps`, so they draw any
 definition: a list is a nested list, followed by `+N` where the cap cut it; a
 value that has a language is in a `<span lang="...">`; a locked value or list is
-`[locked]`. With no rows the table has its head and no body. A site changes one
-by editing it, and may name a template of its own in a definition.
+`[locked]`. With no rows the table has its head and no body, the list is not
+drawn, and both print `<p class="empty">No results.</p>`. Neither draws a pager
+or sort controls. A site changes one by editing it, and may name a template of
+its own in a definition.
 
 ### Writing a column's format
 
@@ -232,8 +234,10 @@ When it runs and the contribution is not `principal_free`, the request is
 marked principal-dependent (`gdefcore_request_mark_principal_dependent()`),
 and `gdefcore_access_render_key()` then puts the principal in the key. A
 `principal_free` contribution leaves the key alone. This is observed while
-rendering and never declared (AD-30). Because the render key is computed
-after the page, a caller that wants it must compute it from the same request.
+rendering and never declared (AD-30). So the key a rendered page is kept under
+is taken after the render, from the same request; `gdefcore_fragment_put()`
+refuses a signed-in request that depends on its principal under a key that
+names none.
 
 ## Validation
 
@@ -389,7 +393,9 @@ template it may not edit as it answers for a missing one (AD-11).
 
 `gdefcore_render_sample()` renders a body as a template of a kind, against
 sample data, without storing it. Each base variable is bound to `Sample
-<name>`, `region(x)` gives a marked stand-in, and a module's contributed
+<name>` (a view result's `view` to a made-up result: two rows of three, with an
+empty cell, a locked cell, a cut list, a locked list, an absent record and a
+translated value), `region(x)` gives a marked stand-in, and a module's contributed
 variable runs its real provider with the request. The kind's contract is the
 library, as for a stored template. It is for a principal who may edit the kind
 and gives `GDEFCORE_ERR_INVALID` to any other.

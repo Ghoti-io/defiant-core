@@ -31,6 +31,7 @@
 
 #include "render_internal.h"
 #include "viewdraw.h"
+#include "../entity/entity_internal.h"
 #include "../language/language_internal.h"
 
 #include <ghoti.io/defiant-core/access.h>
@@ -140,7 +141,8 @@ static const char kViewListBody[] =
     "</tbody></table>";
 /*
  * The two templates of a view's result (viewdraw.c). They read nothing but
- * `columns` and `rows`, so they draw any definition. A column's steps are
+ * `columns` and `rows`, so they draw any definition. A result with no rows
+ * says so: a table keeps its head, a list is not drawn. A column's steps are
  * walked from a row: a list is a nested list, with `+N` where it was cut, and
  * the last step is the cell. A value that has a language carries it. Values go
  * to the functions as arguments: a function does not see `view`.
@@ -148,6 +150,7 @@ static const char kViewListBody[] =
 #define VIEW_WALK                                                          \
   "<% use view;\n"                                                         \
   "function locked() { %><span class=\"locked\">[locked]</span><% }\n"     \
+  "function nothing() { %><p class=\"empty\">No results.</p><% }\n"        \
   "function value(c) {\n"                                                  \
   "  if (c.locked) { locked(); }\n"                                        \
   "  else if (c.lang != null) {\n"                                         \
@@ -181,11 +184,13 @@ static const char kViewTableBody[] = VIEW_WALK
     "<% for (row : view.rows) { %><tr>"
     "<% for (column : view.columns) { %><td>"
     "<% walk(row, column.steps, 0); %></td><% } %></tr><% } %></tbody><% } %>"
-    "</table>";
+    "</table><% if (view.rows.size == 0) { nothing(); } %>";
 static const char kViewItemsBody[] = VIEW_WALK
-    "<ul class=\"view\"><% for (row : view.rows) { %><li><dl>"
+    "<% if (view.rows.size == 0) { nothing(); } else { %><ul class=\"view\">"
+    "<% for (row : view.rows) { %><li><dl>"
     "<% for (column : view.columns) { %><dt><%= column.label %></dt><dd>"
-    "<% walk(row, column.steps, 0); %></dd><% } %></dl></li><% } %></ul>";
+    "<% walk(row, column.steps, 0); %></dd><% } %></dl></li><% } %></ul>"
+    "<% } %>";
 static const char kMessagesBody[] =
     "<% use items; %><% for (item : items) { %><div class=\"message "
     "<%= item.kind %>\"><%= item.text %></div><% } %>";
@@ -4307,9 +4312,18 @@ static GDEFCORE_Result displays_ready(GDEFCORE_Catalog * catalog, int * ready) {
   return GDEFCORE_OK;
 }
 
+/* The reading of posts, to a visitor and the administrator: only of the
+ * `site.post` the kit made (define_kit_types() notes it). A type of that name
+ * the site declared is the site's to grant, and a second install grants
+ * nothing an administrator has revoked. */
 static GDEFCORE_Result grant_posts(GDEFCORE_Catalog * catalog) {
   GDEFCORE_Permission permission;
   const char * confirm = GDEFCORE_ACCESS_CONFIRM_ANONYMOUS;
+  int made = 0;
+  GDEFCORE_Result rc = gdefcore_ent_kit_noted(catalog, &made);
+  if (rc != GDEFCORE_OK || !made) {
+    return rc;
+  }
   memset(&permission, 0, sizeof permission);
   permission.size = sizeof permission;
   permission.label = "Read posts";
@@ -4331,8 +4345,12 @@ static GDEFCORE_Result grant_posts(GDEFCORE_Catalog * catalog) {
   /* A signed-in principal holds none of the anonymous role's grants, so the
    * administrator has one of its own: what names a post to whoever may read it
    * names it to them. */
-  return gdefcore_access_grant(catalog, "admin", 5, "Read posts", 10, "core.role",
-      9);
+  rc = gdefcore_access_grant(catalog, "admin", 5, "Read posts", 10,
+      "core.role", 9);
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_ent_kit_note(catalog, 0);
+  }
+  return rc;
 }
 
 GDEFCORE_Result gdefcore_render_kit(GDEFCORE_Catalog * catalog, uint8_t ** out_bytes,
@@ -4518,6 +4536,10 @@ static GDEFCORE_Result define_kit_types(GDEFCORE_Catalog * catalog,
     rc = gdefcore_changeset_apply(cs, confirm, confirm_len);
   }
   gdefcore_changeset_destroy(cs);
+  /* site.post is the last of the kit's types. */
+  if (rc == GDEFCORE_OK && !present[RENDER_KIT_TYPES - 1]) {
+    rc = gdefcore_ent_kit_note(catalog, 1);
+  }
   return rc;
 }
 

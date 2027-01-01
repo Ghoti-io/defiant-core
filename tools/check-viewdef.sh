@@ -83,8 +83,19 @@
 #   principal-mark-dropped        a definition that reads who asks keys nobody
 #   truncated-cacheable           a page cut short is cached
 #   template-removal-unchecked    a view is left without its template
-#   restore-mark-left-out         a restored tenant repeats its keys
+#   rewrite-mark-left-out         a restored tenant repeats its keys
 #   kit-keeps-its-epoch           the kit installs only where it was built
+#
+# And what else may not be served stale, or to another reader:
+#
+#   relation-rows-not-counted     a relation row's write moves no view's key
+#   mark-not-in-view-key          a view's key ignores the mark it ran under
+#   erasure-writes-no-mark        an erased subject's rows still answer a cache
+#   reindex-writes-no-mark        so does a re-index
+#   forgotten-principal-kept      a page is kept under a key naming nobody
+#   module-op-excuses-removal     a module operation hides a template removal
+#   kit-grants-a-site-type        the kit grants a type the site declared
+#   refused-memory-unnoticed      a page drawn with a value it could not make
 #
 # The template's name is in the key twice over, the definition's explain text
 # naming it too, so no one edit of where it is hashed can be seen.
@@ -105,6 +116,8 @@ plant_control testViewdef_access '*'
 plant_control testRestore 'Restore.*View*'
 plant_control testRestore 'Restore.ATenantTakenOnMemory*'
 plant_control testViewdraw '*'
+plant_control testSubject 'Subject.AChangeNoCounter*'
+plant_control testRender 'Render.Kit*'
 
 # The one function that makes a string, and the one that sets a key.
 one_maker() {
@@ -495,14 +508,71 @@ plant template-removal-unchecked src/view/viewdef.c testViewdef \
   '    rc = gdefcore_viewdef_templates_lost(changeset, refuse_lost, changeset);' \
   '    rc = GDEFCORE_OK;'
 
-plant restore-mark-left-out "$A" testRestore \
+plant rewrite-mark-left-out "$A" testRestore \
   'Restore.ATenantTakenOnMemoryComesBackThroughCoreOnEveryBackend' \
-  "    if (restored[0] != '\\0') {" \
+  "    if (rewritten[0] != '\\0') {" \
   '    if (0) {'
 
 plant kit-keeps-its-epoch src/render/render.c testViewdraw \
   "$DRAW.AKitInstallsAtAnyConfigEpoch/0," \
   '  rc = gdefcore_changeset_rebase(cs);' \
   '  rc = GDEFCORE_OK;'
+
+plant relation-rows-not-counted "$Q" testViewdraw \
+  "$DRAW.RelationRowsAreADependency/0," \
+  '  if (reads_relations(out)) {' \
+  '  if (0 && reads_relations(out)) {'
+
+plant mark-not-in-view-key "$D" testViewdraw \
+  "$DRAW.ARewriteMarkChangesTheKey/0," \
+  '  put_name(&h, query->rewrite_mark);' \
+  '  ;'
+
+S=src/subject/subject.c
+plant erasure-writes-no-mark "$S" testSubject \
+  'Subject.AChangeNoCounterSeesWritesARewriteMark' \
+  '      rc = gdefcore_ent_rewrite_mark_put(write);
+    }
+  }
+  if (rc == GDEFCORE_OK) {' \
+  '      ;
+    }
+  }
+  if (rc == GDEFCORE_OK) {'
+
+plant reindex-writes-no-mark "$S" testSubject \
+  'Subject.AChangeNoCounterSeesWritesARewriteMark' \
+  '    /* Rows a filter reads were put and no entity was written. */
+    if (rc == GDEFCORE_OK) {' \
+  '    if (0) {'
+
+plant forgotten-principal-kept src/render/fragment.c testViewdraw \
+  "$DRAW.AKeyTakenBeforeTheDrawKeepsNoReadersPage/0," \
+  '  if (key_forgot_the_principal(request, key, key_len)) {' \
+  '  if (0 && key_forgot_the_principal(request, key, key_len)) {'
+
+plant module-op-excuses-removal src/view/viewdef_apply.c testViewdef \
+  'TemplateViews.AModuleOperationExcusesNoRemovalBesideIt' \
+  '  if (changeset->views_held) {
+    return GDEFCORE_OK;
+  }
+  for (i = 0; i < touched; i++) {' \
+  '  if (changeset->views_held ||
+      gdefcore_changeset_module_count(changeset) > 0) {
+    return GDEFCORE_OK;
+  }
+  for (i = 0; i < touched; i++) {'
+
+plant kit-grants-a-site-type src/render/render.c testRender \
+  'Render.KitGrantsNothingOnASitePostItDidNotMake' \
+  '  if (rc != GDEFCORE_OK || !made) {' \
+  '  if (rc != GDEFCORE_OK) {'
+
+plant refused-memory-unnoticed src/render/render_ctx.c testViewdraw \
+  "$DRAW.MemoryRefusedInADrawIsNeverAPage/0," \
+  '  if (block == NULL) {
+    ctx->refused = 1;' \
+  '  if (block == NULL) {
+    ctx->refused = 0;'
 
 plant_finish

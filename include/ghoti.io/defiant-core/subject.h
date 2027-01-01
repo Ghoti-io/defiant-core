@@ -559,9 +559,10 @@ typedef struct GDEFCORE_Restore_Held_View {
  * Then, in this order: (1) the key set is merged into the key store (its
  * ledger rows replayed as erasures, and no key brought back for a subject the
  * live ledger or the set's names); (2) the data set is imported into
- * @p tenant_store (gdefstor_snapshot_import(); its refusal is the report's
- * reason), after which a fresh random restore mark is written, which render
- * keys carry (the set's counters repeat values that meant other content),
+ * @p tenant_store (gdefstor_snapshot_import_with_record(); its refusal is the
+ * report's reason), in the same write as a fresh random rewrite mark, which
+ * render keys carry (the set's counters repeat values that meant other
+ * content),
  * and every grant it gives a state (anonymous, authenticated) is
  * held back (gdefcore_access_hold_for_confirmation()): rated, reported in words,
  * and not applied, because granting it is what the admin edit asks a typed

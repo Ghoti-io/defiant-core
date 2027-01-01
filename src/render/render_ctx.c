@@ -58,6 +58,12 @@ struct GDEFCORE_RenderCtx {
   pthread_t holder_thread;
   int running;
   uint64_t violations;
+  /* What the context allocates through, so that a run knows that it was
+   * refused memory. The runtime answers such a call with an error value that
+   * prints as nothing and enters no error list. */
+  GCU_Allocator memory;
+  GRCORE_PageProvider pages;
+  int refused;
 };
 
 /*
@@ -84,6 +90,76 @@ void gdefcore_render_jit_take(GLTANG_JitStats * out) {
     memcpy(out, g_jit_sum, sizeof *out);
   }
   memset(g_jit_sum, 0, sizeof g_jit_sum);
+}
+
+/* The allocations left before this thread's runs are refused every one, for
+ * the tests (render_internal.h): negative refuses none. */
+static _Thread_local int64_t g_allocations_left = -1;
+
+void gdefcore_render_fail_allocations(int64_t after) {
+  g_allocations_left = after;
+}
+
+/* Whether the injected failure takes this allocation. */
+static int injected(void) {
+  if (g_allocations_left < 0) {
+    return 0;
+  }
+  if (g_allocations_left == 0) {
+    return 1;
+  }
+  g_allocations_left -= 1;
+  return 0;
+}
+
+static void * noted(GDEFCORE_RenderCtx * ctx, void * block) {
+  if (block == NULL) {
+    ctx->refused = 1;
+  }
+  return block;
+}
+
+static void * run_malloc(void * arg, size_t size) {
+  const GCU_Allocator * d = gcu_allocator_default();
+  return noted((GDEFCORE_RenderCtx *)arg,
+      injected() ? NULL : d->malloc_fn(d->ctx, size));
+}
+
+static void * run_calloc(void * arg, size_t nitems, size_t size) {
+  const GCU_Allocator * d = gcu_allocator_default();
+  return noted((GDEFCORE_RenderCtx *)arg,
+      injected() ? NULL : d->calloc_fn(d->ctx, nitems, size));
+}
+
+static void * run_realloc(void * arg, void * ptr, size_t size) {
+  const GCU_Allocator * d = gcu_allocator_default();
+  return noted((GDEFCORE_RenderCtx *)arg,
+      injected() ? NULL : d->realloc_fn(d->ctx, ptr, size));
+}
+
+static void run_free(void * arg, void * ptr) {
+  const GCU_Allocator * d = gcu_allocator_default();
+  (void)arg;
+  d->free_fn(d->ctx, ptr);
+}
+
+static void * run_map(void * arg, size_t size) {
+  const GRCORE_PageProvider * d = grcore_page_provider_default();
+  return noted((GDEFCORE_RenderCtx *)arg,
+      injected() ? NULL : d->map(d->ctx, size));
+}
+
+static void run_unmap(void * arg, void * ptr, size_t size) {
+  const GRCORE_PageProvider * d = grcore_page_provider_default();
+  (void)arg;
+  d->unmap(d->ctx, ptr, size);
+}
+
+static bool run_protect(
+    void * arg, void * ptr, size_t size, GRCORE_PageAccess access) {
+  const GRCORE_PageProvider * d = grcore_page_provider_default();
+  (void)arg;
+  return d->protect(d->ctx, ptr, size, access);
 }
 
 static void jit_add(const GLTANG_Execution * execution) {
@@ -134,7 +210,25 @@ GDEFCORE_Result gdefcore_render_ctx_open(uint64_t fuel,
   }
   ctx->holder = gcu_fiber_current();
   ctx->holder_thread = pthread_self();
-  if (grcore_group_create(NULL, NULL, &ctx->group) != GRCORE_OK ||
+  ctx->memory.ctx = ctx;
+  ctx->memory.malloc_fn = run_malloc;
+  ctx->memory.calloc_fn = run_calloc;
+  ctx->memory.realloc_fn = run_realloc;
+  ctx->memory.free_fn = run_free;
+  {
+    const GRCORE_PageProvider * d = grcore_page_provider_default();
+    ctx->pages.size = sizeof ctx->pages;
+    ctx->pages.ctx = ctx;
+    ctx->pages.page_size = d->page_size;
+    ctx->pages.map = run_map;
+    ctx->pages.unmap = run_unmap;
+    ctx->pages.protect =
+        GRCORE_PAGE_PROVIDER_HAS(d, protect) && d->protect != NULL
+        ? run_protect
+        : NULL;
+  }
+  if (grcore_group_create(&ctx->memory, &ctx->pages, &ctx->group) !=
+          GRCORE_OK ||
       grcore_options_create(NULL, &ctx->options) != GRCORE_OK ||
       grheap_options_create(NULL, &ctx->heap_options) != GRHEAP_OK) {
     gdefcore_render_ctx_close(ctx);
@@ -246,6 +340,12 @@ GDEFCORE_Result gdefcore_render_ctx_run_types(GDEFCORE_RenderCtx * ctx,
       goto done;
     }
   }
+  /* A value that could not be made prints as nothing, and one refused by
+   * the allocator is in no error list, full or not. */
+  if (ctx->refused) {
+    rc = GDEFCORE_ERR_OOM;
+    goto done;
+  }
   /* A full list drops what comes after it, a scope limit included. */
   if (out_truncated != NULL &&
       gltang_execution_errors_dropped(execution) > 0) {
@@ -256,6 +356,9 @@ GDEFCORE_Result gdefcore_render_ctx_run_types(GDEFCORE_RenderCtx * ctx,
     rc = GDEFCORE_ERR_OOM;
   }
 done:
+  if (ctx->refused && rc != GDEFCORE_OK) {
+    rc = GDEFCORE_ERR_OOM;
+  }
   if (execution != NULL) {
     jit_add(execution);
   }

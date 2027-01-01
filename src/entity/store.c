@@ -4392,19 +4392,15 @@ GDEFCORE_Result gdefcore_ent_type_writes(GDEFCORE_Catalog * cat,
   return rc;
 }
 
-/* ---- the restore mark ---------------------------------------------------- */
+/* ---- the rewrite mark ---------------------------------------------------- */
 
-static const char kRestoreNs[] = "core.restore-mark";
-static const char kRestoreKey[] = "mark";
+static const char kRewriteNs[] = "core.rewrite-mark";
+static const char kRewriteKey[] = "mark";
 
-GDEFCORE_Result gdefcore_ent_restore_mark_write(GDEFSTOR_Store * store,
-    const uint8_t * tenant, size_t tenant_len) {
+static GDEFCORE_Result rewrite_mark_new(char mark[GDEFCORE_ENT_REWRITE_LEN]) {
   static const char hexd[] = "0123456789abcdef";
-  uint8_t random[GDEFCORE_ENT_RESTORE_LEN / 2];
-  char mark[GDEFCORE_ENT_RESTORE_LEN];
-  GDEFSTOR_Write * write = NULL;
+  uint8_t random[GDEFCORE_ENT_REWRITE_LEN / 2];
   size_t i;
-  GDEFCORE_Result rc;
   if (gsec_random_bytes(random, sizeof random, NULL) != GSEC_OK) {
     return GDEFCORE_ERR_INTERNAL;
   }
@@ -4412,34 +4408,47 @@ GDEFCORE_Result gdefcore_ent_restore_mark_write(GDEFSTOR_Store * store,
     mark[2 * i] = hexd[random[i] >> 4];
     mark[2 * i + 1] = hexd[random[i] & 0x0fu];
   }
-  rc = gdefcore_ent_map(gdefstor_write_begin(store, (const char *)tenant,
-      tenant_len, NULL, &write));
-  if (rc != GDEFCORE_OK) {
-    return rc;
-  }
-  rc = gdefcore_ent_map(gdefstor_record_put(write, kRestoreNs,
-      sizeof kRestoreNs - 1, kRestoreKey, sizeof kRestoreKey - 1,
-      GDEFCORE_SCHEMA_CORE_STAMP, sizeof GDEFCORE_SCHEMA_CORE_STAMP - 1,
-      (const uint8_t *)mark, sizeof mark));
-  if (rc != GDEFCORE_OK) {
-    gdefstor_write_abort(write);
-    return rc;
-  }
-  return gdefcore_ent_map(gdefstor_write_commit(write));
+  return GDEFCORE_OK;
 }
 
-GDEFCORE_Result gdefcore_ent_restore_mark(GDEFCORE_Catalog * cat,
-    char out[GDEFCORE_ENT_RESTORE_LEN + 1]) {
+GDEFCORE_Result gdefcore_ent_rewrite_mark_record(
+    GDEFSTOR_SnapshotRecord * record, char mark[GDEFCORE_ENT_REWRITE_LEN]) {
+  memset(record, 0, sizeof *record);
+  record->size = sizeof *record;
+  record->ns = kRewriteNs;
+  record->ns_len = sizeof kRewriteNs - 1;
+  record->key = kRewriteKey;
+  record->key_len = sizeof kRewriteKey - 1;
+  record->schema = GDEFCORE_SCHEMA_CORE_STAMP;
+  record->schema_len = sizeof GDEFCORE_SCHEMA_CORE_STAMP - 1;
+  record->bytes = (const uint8_t *)mark;
+  record->len = GDEFCORE_ENT_REWRITE_LEN;
+  return rewrite_mark_new(mark);
+}
+
+GDEFCORE_Result gdefcore_ent_rewrite_mark_put(GDEFSTOR_Write * write) {
+  char mark[GDEFCORE_ENT_REWRITE_LEN];
+  GDEFSTOR_SnapshotRecord r;
+  GDEFCORE_Result rc = gdefcore_ent_rewrite_mark_record(&r, mark);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  return gdefcore_ent_map(gdefstor_record_put(write, r.ns, r.ns_len, r.key,
+      r.key_len, r.schema, r.schema_len, r.bytes, r.len));
+}
+
+GDEFCORE_Result gdefcore_ent_rewrite_mark(GDEFCORE_Catalog * cat,
+    char out[GDEFCORE_ENT_REWRITE_LEN + 1]) {
   uint8_t * bytes = NULL;
   size_t len = 0;
   int found = 0;
   GDEFCORE_Result rc = gdefcore_ent_map(gdefstor_record_get(cat->store,
-      (const char *)cat->tenant, cat->tenant_len, kRestoreNs,
-      sizeof kRestoreNs - 1, kRestoreKey, sizeof kRestoreKey - 1, &found,
+      (const char *)cat->tenant, cat->tenant_len, kRewriteNs,
+      sizeof kRewriteNs - 1, kRewriteKey, sizeof kRewriteKey - 1, &found,
       &bytes, &len, NULL, NULL));
   out[0] = '\0';
   if (rc == GDEFCORE_OK && found) {
-    if (len != GDEFCORE_ENT_RESTORE_LEN) {
+    if (len != GDEFCORE_ENT_REWRITE_LEN) {
       rc = GDEFCORE_ERR_CORRUPT;
     } else {
       memcpy(out, bytes, len);
@@ -4447,6 +4456,44 @@ GDEFCORE_Result gdefcore_ent_restore_mark(GDEFCORE_Catalog * cat,
     }
   }
   gdefstor_bytes_free(NULL, bytes);
+  return rc;
+}
+
+/* ---- what the kit made --------------------------------------------------- */
+
+static const char kKitNs[] = "core.kit";
+static const char kKitKey[] = "grant:site.post";
+
+GDEFCORE_Result gdefcore_ent_kit_note(GDEFCORE_Catalog * cat, int on) {
+  GDEFSTOR_Write * write = NULL;
+  int deleted = 0;
+  GDEFCORE_Result rc = gdefcore_ent_map(gdefstor_write_begin(cat->store,
+      (const char *)cat->tenant, cat->tenant_len, NULL, &write));
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = gdefcore_ent_map(on
+          ? gdefstor_record_put(write, kKitNs, sizeof kKitNs - 1, kKitKey,
+                sizeof kKitKey - 1, GDEFCORE_SCHEMA_CORE_STAMP,
+                sizeof GDEFCORE_SCHEMA_CORE_STAMP - 1, (const uint8_t *)"1", 1)
+          : gdefstor_record_delete(write, kKitNs, sizeof kKitNs - 1, kKitKey,
+                sizeof kKitKey - 1, &deleted));
+  if (rc != GDEFCORE_OK) {
+    gdefstor_write_abort(write);
+    return rc;
+  }
+  return gdefcore_ent_map(gdefstor_write_commit(write));
+}
+
+GDEFCORE_Result gdefcore_ent_kit_noted(GDEFCORE_Catalog * cat, int * out) {
+  uint8_t * bytes = NULL;
+  size_t len = 0;
+  int found = 0;
+  GDEFCORE_Result rc = gdefcore_ent_map(gdefstor_record_get(cat->store,
+      (const char *)cat->tenant, cat->tenant_len, kKitNs, sizeof kKitNs - 1,
+      kKitKey, sizeof kKitKey - 1, &found, &bytes, &len, NULL, NULL));
+  gdefstor_bytes_free(NULL, bytes);
+  *out = rc == GDEFCORE_OK && found;
   return rc;
 }
 

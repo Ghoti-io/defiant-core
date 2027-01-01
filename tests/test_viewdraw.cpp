@@ -38,6 +38,8 @@ extern "C" {
 
 #include <ghoti.io/defiant-core/render.h>
 #include <ghoti.io/defiant-core/template.h>
+#include <ghoti.io/defiant-core/module.h>
+#include <ghoti.io/defiant-core/relation.h>
 #include <ghoti.io/lang-tang/execution.h>
 
 #include <ghoti.io/defiant-core/view.h>
@@ -115,6 +117,14 @@ extern "C" GDEFCORE_Result OnlyListed(GDEFCORE_Callback_Call *,
   }
   snprintf(a->token, sizeof a->token, "t1");
   a->token_len = 2;
+  return GDEFCORE_OK;
+}
+
+extern "C" GDEFCORE_Result Who(GDEFCORE_Request *, void *,
+    GDEFCORE_Contribution_Value * out) {
+  out->kind = GDEFCORE_CONTRIBUTION_TEXT;
+  out->text = "someone";
+  out->text_len = 7;
   return GDEFCORE_OK;
 }
 
@@ -239,7 +249,11 @@ class ViewDraw : public vdfx::ViewDefFixture,
         gdefcore_tree_save(cs, id, strlen(id), "en", 2, tree))
         << type;
     gdefcore_tree_free(tree);
-    EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    /* Accounts are configuration: writing one is confirmed by type name. */
+    const bool account = strcmp(type, "core.account") == 0;
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs,
+                               account ? type : NULL,
+                               account ? strlen(type) : 0));
     gdefcore_changeset_destroy(cs);
     return std::string(id);
   }
@@ -813,7 +827,7 @@ TEST_P(ViewDraw, HostileTextIsInert) {
  * text of the data, which must hold nothing that could end it. */
 std::string Text(std::string html) {
   static const std::regex tag(
-      "</?(table|thead|tbody|tr|th|td|ul|li|dl|dt|dd|span)"
+      "</?(table|thead|tbody|tr|th|td|ul|li|dl|dt|dd|span|p)"
       "( (class|lang)=\"[a-z-]*\")?>");
   return std::regex_replace(html, tag, " ");
 }
@@ -876,7 +890,17 @@ TEST_P(ViewDraw, TheDefaultsDrawTheBlog) {
   EXPECT_EQ(std::string::npos, empty.html.find("<tbody")) << empty.html;
   EXPECT_EQ(std::string::npos, empty.html.find("<td")) << empty.html;
   EXPECT_NE(std::string::npos, empty.html.find("<th>Title</th>"));
+  const std::string none = "<p class=\"empty\">No results.</p>";
+  EXPECT_NE(std::string::npos, empty.html.find("</table>" + none))
+      << empty.html;
   Drop(&empty);
+  v.template_name = "view-list";
+  Drawn bare;
+  Fetch(v, {}, &bare, 100, "en", 9);
+  Draw(&bare);
+  ASSERT_EQ(GDEFCORE_OK, bare.result);
+  EXPECT_EQ(none, bare.html);
+  Drop(&bare);
 }
 
 /* Every kind of step a column can take, four deep at the deepest, with the
@@ -1274,11 +1298,26 @@ TEST_P(ViewDraw, APreviewHasASampleResult) {
           strlen(kWalker), "live", 4, 2000000, &out, &len, NULL));
   const std::vector<std::string> lines = Lines(std::string(out, len));
   gdefcore_text_free(catalog_, out);
+  /* Each thing a template may branch on is in the sample. */
   for (const char * line :
-      {"row0 #id=sample-row #type=sample.type #can=true",
+      {"view sample total=3 page=1 page_size=2 sort=title",
+          "sort title By title", "sort newest Newest first",
+          "row0 #id=sample-row #type=sample.type #can=true",
           "row0.title=Sample title lang= locked=false",
+          "row0.tags total=3 locked=false",
           "row0.tags[0].label=Sample tag lang= locked=false",
-          "row0.summary= lang= locked=true"}) {
+          "row0.tags[1].label=Another tag lang= locked=false",
+          "row0.summary= lang= locked=true",
+          "row0.featured=true lang= locked=false",
+          "row0.rating=5 lang= locked=false",
+          "row0.author #id=sample-author #type=sample.person #can=false",
+          "row0.author.username=Sample author lang= locked=false",
+          "row1 #id=sample-row-2 #type=sample.type #can=false",
+          "row1.title=Titre exemple lang=fr locked=false",
+          "row1.tags total=0 locked=true",
+          "row1.summary= lang= locked=false",
+          "row1.featured= lang= locked=false",
+          "row1.author #id= #type= #can=false"}) {
     EXPECT_EQ(1u, Count(lines, line)) << line;
   }
 }
@@ -1589,6 +1628,356 @@ TEST_P(ViewDraw, WhatCannotBeKeyedIsNotCached) {
   key = KeyOf(d);
   EXPECT_EQ(GDEFCORE_ERR_LIMIT, gdefcore_fragment_put(cache, d.request,
                                     key.data(), key.size(), "x", 1));
+  Drop(&d);
+  gdefcore_fragment_cache_destroy(cache);
+}
+
+/* ---- what else a run reads, and what a key must not forget ---------------- */
+
+/* A hop over a relation and a condition of `related` read the relation's
+ * rows, and a row written as an entity moves no relation's own version: the
+ * rows' count is a dependency, and in the key. */
+TEST_P(ViewDraw, RelationRowsAreADependency) {
+  ModDef * m = NewMod("t");
+  m->Relation("t.coauthor", {{"post", GDEFCORE_RELATION_ENTITY, "blog.post"},
+                                {"user", GDEFCORE_RELATION_ENTITY,
+                                    "core.account"}});
+  m->Path("coauthors", "blog.post",
+      {ModDef::Across("t.coauthor", "post", "user")});
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK, Enable("t", {})) << last_error_;
+  const std::string who = Make("core.account",
+      {{"username", {"cy"}}, {"principal", {reader_}}});
+  const char * row[2] = {p0_.c_str(), who.c_str()};
+  const size_t lens[2] = {p0_.size(), who.size()};
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_relation_add(catalog_, "t", 1, "t.coauthor",
+                             10, row, lens, 2, NULL, 0, NULL));
+  vdfx::StoreViewTemplates(catalog_, {"walker"});
+  const V plain = Posts({"title"});
+  const V hop = Posts({"title", "{t.coauthors}.username"});
+  V asks = plain;
+  asks.Filter("(related \"t.coauthor\" ((path \"@id\") principal))");
+  const struct {
+    const char * what;
+    const V * v;
+    bool reads;
+  } runs[] = {{"neither", &plain, false}, {"a hop", &hop, true},
+      {"a condition", &asks, true}};
+  for (const auto & run : runs) {
+    SCOPED_TRACE(run.what);
+    Drawn d;
+    Fetch(*run.v, {}, &d);
+    ASSERT_EQ(GDEFCORE_OK, d.prepared) << d.why;
+    bool counted = false;
+    for (size_t i = 0; i < d.query->type_count; i++) {
+      counted |= std::string(d.query->type_names[i]) == "core.relation_row";
+    }
+    EXPECT_EQ(run.reads, counted);
+    Drop(&d);
+    const std::string before = Key(*run.v);
+    CountWrite("core.relation_row");
+    if (run.reads) {
+      EXPECT_NE(before, Key(*run.v));
+    } else {
+      EXPECT_EQ(before, Key(*run.v));
+    }
+  }
+}
+
+/* A change that moves no counter writes a rewrite mark: the key carries it as
+ * it was before the query, so what ran across one is filed apart. */
+TEST_P(ViewDraw, ARewriteMarkChangesTheKey) {
+  const V v = Posts({"title"});
+  vdfx::StoreViewTemplates(catalog_, {"walker"});
+  auto mark = [&]() {
+    GDEFSTOR_Write * write = NULL;
+    ASSERT_EQ(GDEFSTOR_OK,
+        gdefstor_write_begin(store_, kTenant, 1, NULL, &write));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_ent_rewrite_mark_put(write));
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_write_commit(write));
+  };
+  const std::string before = Key(v);
+  mark();
+  const std::string after = Key(v);
+  EXPECT_NE(before, after);
+  Drawn d;
+  between_ = mark;
+  Fetch(v, {}, &d);
+  ASSERT_EQ(GDEFCORE_OK, d.prepared) << d.why;
+  const std::string during = KeyOf(d);
+  Drop(&d);
+  EXPECT_NE(during, Key(v));
+}
+
+/* The principal and the time, read by a trim, by a hop's condition and by an
+ * argument, key the run as a filter's do. */
+TEST_P(ViewDraw, ATrimAHopAndAnArgumentKeyTheReaderAndTheTime) {
+  ModDef * m = NewMod("t");
+  m->Path("mine", "blog.post",
+      {ModDef::Reverse("blog.post", "related", "(!= creator principal)")});
+  m->Path("old", "blog.post",
+      {ModDef::Reverse("blog.post", "related", "(< created now)")});
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK, Enable("t", {})) << last_error_;
+  vdfx::StoreViewTemplates(catalog_, {"walker"});
+  const V plain = Posts({"title", "tags.label"});
+  V trim_who = plain;
+  trim_who.lists = {{"tags", 5, {}, "(!= creator principal)", 0}};
+  V trim_when = plain;
+  trim_when.lists = {{"tags", 5, {}, "(< created now)", 0}};
+  const V hop_who = Posts({"title", "{t.mine}.title"});
+  const V hop_when = Posts({"title", "{t.old}.title"});
+  V arg_who = plain;
+  arg_who.args = {{"me", GDEFCORE_VIEW_SOURCE_PRINCIPAL, ""}};
+  arg_who.Filter("(!= (path \"title\") $me)");
+  const struct {
+    const char * what;
+    const V * v;
+    bool who, when;
+  } runs[] = {{"nothing", &plain, false, false},
+      {"a trim's principal", &trim_who, true, false},
+      {"a trim's time", &trim_when, false, true},
+      {"a hop's principal", &hop_who, true, false},
+      {"a hop's time", &hop_when, false, true},
+      {"a principal argument", &arg_who, true, false}};
+  const std::string one = reader_;
+  const std::string two = Principal("reader");
+  for (const auto & run : runs) {
+    SCOPED_TRACE(run.what);
+    reader_ = one;
+    Drawn d;
+    Fetch(*run.v, {}, &d);
+    ASSERT_EQ(GDEFCORE_OK, d.prepared) << d.why;
+    const std::string first = KeyOf(d);
+    d.query->now += 1;
+    EXPECT_EQ(run.when, first != KeyOf(d)) << "the time";
+    d.query->now -= 1;
+    Drop(&d);
+    reader_ = two;
+    EXPECT_EQ(run.who, first != Key(*run.v)) << "the reader";
+  }
+  reader_ = one;
+}
+
+/* `view.args` holds what a visitor may give, with the value the run used, and
+ * nothing of the principal or a fixed value. */
+TEST_P(ViewDraw, ArgsHoldWhatAVisitorMayGiveAndNothingElse) {
+  Template("args",
+      "<% use view; print(view.args); %>");
+  V v = Posts({"title"});
+  v.args = {{"q", GDEFCORE_VIEW_SOURCE_URL, ""},
+      {"e", GDEFCORE_VIEW_SOURCE_EXPOSED, ""},
+      {"u", GDEFCORE_VIEW_SOURCE_URL, ""},
+      {"me", GDEFCORE_VIEW_SOURCE_PRINCIPAL, ""},
+      {"f", GDEFCORE_VIEW_SOURCE_FIXED, "fixed-value"}};
+  v.Filter("(!= (path \"title\") $q)", 1);
+  v.Filter("(!= (path \"title\") $e)", 1);
+  v.Filter("(!= (path \"title\") $u)", 1);
+  v.Filter("(!= (path \"title\") $me)");
+  v.Filter("(!= (path \"title\") $f)");
+  v.template_name = "args";
+  Drawn d = Run(v, {{"q", "one"}, {"e", "two"}});
+  ASSERT_EQ(GDEFCORE_OK, d.result) << d.why;
+  std::string args = d.html;
+  for (size_t at; (at = args.find("&quot;")) != std::string::npos;) {
+    args.replace(at, 6, "\"");
+  }
+  /* A map prints its keys quoted and its strings bare. */
+  EXPECT_EQ("{\"q\": one, \"e\": two, \"u\": }", args);
+  Drop(&d);
+}
+
+/* A refusal of a field inside a list item, a followed record and a list under
+ * one: marked where the field asks, and absent where it does not. */
+TEST_P(ViewDraw, NestedRefusalsAreMarkedOnlyWhereAsked) {
+  Template("walker", kWalker);
+  for (const int flags : {GDEFCORE_CALLBACK_LOCKED, 0}) {
+    SCOPED_TRACE(flags);
+    const std::string name = flags != 0 ? "marked" : "quiet";
+    ModDef * m = NewMod(name.c_str());
+    const struct {
+      const char * call, * type, * field, * perm;
+    } fields[] = {{"label", "blog.tag", "label", "Paid label"},
+        {"username", "blog.person", "username", "Paid name"},
+        {"tags", "blog.person", "tags", "Paid person tags"},
+        {"count", "blog.post", "count", "Paid count"}};
+    std::vector<std::string> confirm;
+    for (const auto & f : fields) {
+      m->Perm(f.perm, "read", GDEFCORE_ACCESS_ANY, f.type, f.field);
+      m->Callback(f.call, GDEFCORE_CALLBACK_FIELD, f.perm, f.type, f.field,
+          OnlyListed, &allowed_, GDEFCORE_CALLBACK_CACHE_TOKEN, flags);
+      confirm.push_back("Module " + name + " decides " + f.perm +
+                        " per entity with its callback " + f.call +
+                        " (field scope, high risk): its breadth cannot be "
+                        "judged.");
+    }
+    ASSERT_EQ(GDEFCORE_OK, Install(m));
+    ASSERT_EQ(GDEFCORE_OK, Enable(name, confirm)) << last_error_;
+    Drawn d = Run(Posts({"title", "count", "tags.label", "author.username",
+        "author.tags.label"}));
+    ASSERT_EQ(GDEFCORE_OK, d.result) << d.why;
+    const std::vector<std::string> lines = Lines(d.html);
+    const std::string locked = flags != 0 ? "true" : "false";
+    for (const std::string & line : {"row0.count= lang= locked=" + locked,
+             "row0.tags[0].label= lang= locked=" + locked,
+             "row0.tags[1].label= lang= locked=" + locked,
+             "row0.author.username= lang= locked=" + locked,
+             "row0.author.tags total=0 locked=" + locked}) {
+      EXPECT_EQ(1u, Count(lines, line)) << line << "\n" << d.html;
+    }
+    EXPECT_EQ(std::string::npos, d.html.find("ann")) << d.html;
+    EXPECT_EQ(std::string::npos, d.html.find("red")) << d.html;
+    EXPECT_EQ(std::string::npos, d.html.find("=5 ")) << d.html;
+    Drop(&d);
+    ASSERT_EQ(GDEFCORE_OK, Disable(name));
+  }
+}
+
+/* An error list that is full drops what comes after it, a scope limit with
+ * it: the page counts as cut short. */
+TEST_P(ViewDraw, AFullErrorListCountsAsCutShort) {
+  const std::string errors =
+      "<% for (i = 0; i < 1200; i = i + 1) { print(1 / 0); } %>";
+  Template("full", errors + "end");
+  Template("spin", errors + "<% while (true) { } %>end");
+  for (const char * name : {"full", "spin"}) {
+    SCOPED_TRACE(name);
+    V v = Posts({"title"});
+    v.template_name = name;
+    Drawn d = Run(v);
+    ASSERT_EQ(GDEFCORE_OK, d.result) << d.why;
+    EXPECT_EQ(1, d.truncated);
+    EXPECT_EQ(0, gdefcore_request_cacheable(d.request));
+    Drop(&d);
+  }
+}
+
+/* Memory the runtime is refused, at whichever allocation, is
+ * ::GDEFCORE_ERR_OOM and never a page with a hole in it: with a full error
+ * list too, which has no room to hear of it. */
+TEST_P(ViewDraw, MemoryRefusedInADrawIsNeverAPage) {
+  const std::string body =
+      "<% use view; use upper; t = view.rows[0].title.value; s = t; "
+      "for (i = 0; i < 12; i = i + 1) { s = s + s; } "
+      "print(upper(s)); %>";
+  Template("plain", body);
+  Template("noisy",
+      "<% for (i = 0; i < 1200; i = i + 1) { print(1 / 0); } %>" + body);
+  for (const char * name : {"plain", "noisy"}) {
+    SCOPED_TRACE(name);
+    V v = Posts({"title"});
+    v.template_name = name;
+    Drawn d = Run(v);
+    ASSERT_EQ(GDEFCORE_OK, d.result) << d.why;
+    const std::string whole = d.html;
+    int refused = 0;
+    bool through = false;
+    for (int64_t after = 0; after < 1000000 && !through;
+        after += 1 + after / 128) {
+      d.html.clear();
+      gdefcore_render_fail_allocations(after);
+      Draw(&d);
+      gdefcore_render_fail_allocations(-1);
+      if (d.result == GDEFCORE_OK) {
+        EXPECT_EQ(whole, d.html) << "after " << after;
+        through = d.html == whole;
+        break;
+      }
+      ASSERT_EQ(GDEFCORE_ERR_OOM, d.result) << "after " << after;
+      refused++;
+    }
+    EXPECT_TRUE(through);
+    EXPECT_GT(refused, 10);
+    Drop(&d);
+  }
+}
+
+/* `upper` and `lower` are charged for what they map: a budget that a loop
+ * passing the text along fits in does not fit the same loop mapping it. */
+TEST_P(ViewDraw, MappingTheCaseOfALongTextIsCharged) {
+  const std::string head =
+      "<% use upper; use lower; s = \"aaaaaaaaaaaaaaaa\"; "
+      "for (i = 0; i < 13; i = i + 1) { s = s + s; } "
+      "for (i = 0; i < 200; i = i + 1) { x = ";
+  Template("passes", head + "s; } %>done");
+  Template("uppers", head + "upper(s); } %>done");
+  Template("lowers", head + "lower(s); } %>done");
+  for (const char * name : {"passes", "uppers", "lowers"}) {
+    SCOPED_TRACE(name);
+    V v = Posts({"title"});
+    v.template_name = name;
+    Drawn d;
+    Fetch(v, {}, &d);
+    ASSERT_EQ(GDEFCORE_OK, d.prepared) << d.why;
+    Draw(&d, NULL, 200000);
+    ASSERT_EQ(GDEFCORE_OK, d.result);
+    EXPECT_EQ(std::string(name) != "passes" ? 1 : 0, d.truncated);
+    Drop(&d);
+  }
+}
+
+/* Two templates of one name: a draw takes the first made, which is the one
+ * the view was judged on. */
+TEST_P(ViewDraw, OfTwoTemplatesOfANameTheFirstDraws) {
+  Template("twin", "first");
+  Template("twin", "<% use title; %>", "core.pane");
+  Template("pair", "<% use title; %>", "core.pane");
+  Template("pair", "second");
+  V v = Posts({"title"});
+  v.template_name = "twin";
+  Drawn d = Run(v);
+  ASSERT_EQ(GDEFCORE_OK, d.result) << d.why;
+  EXPECT_EQ("first", d.html);
+  Drop(&d);
+  v.template_name = "pair";
+  d = Run(v);
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, d.result);
+  Drop(&d);
+}
+
+/* A module contributes a variable that may differ by reader, so a draw that
+ * reads it finds out only then that the page depends on who asks: the key
+ * taken before it names nobody, and nothing is kept under it. */
+TEST_P(ViewDraw, AKeyTakenBeforeTheDrawKeepsNoReadersPage) {
+  ModDef * m = NewMod("side");
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  GDEFCORE_Module_Contribution c;
+  memset(&c, 0, sizeof c);
+  c.size = sizeof c;
+  c.kind = "core.viewresult";
+  c.kind_len = 15;
+  c.name = "side.who";
+  c.name_len = 8;
+  c.type = "text";
+  c.type_len = 4;
+  c.description = "who reads";
+  c.description_len = 9;
+  c.provider = Who;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_module_contribute(host_, "side", 4, &c));
+  ASSERT_EQ(GDEFCORE_OK, Enable("side", {})) << last_error_;
+  Template("who", "<% use side.who as who; %><%= who %>");
+  GDEFCORE_FragmentCache * cache = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_fragment_cache_create(NULL, 0, &cache));
+  V v = Posts({"title"});
+  v.template_name = "who";
+  Drawn d;
+  Fetch(v, {}, &d);
+  ASSERT_EQ(GDEFCORE_OK, d.prepared) << d.why;
+  const std::string before = KeyOf(d);
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_fragment_put(cache, d.request,
+                             before.data(), before.size(), "x", 1))
+      << "control: nothing read who asks yet";
+  Draw(&d);
+  ASSERT_EQ(GDEFCORE_OK, d.result);
+  EXPECT_EQ("someone", d.html);
+  EXPECT_EQ(1, gdefcore_request_principal_dependent(d.request));
+  EXPECT_EQ(GDEFCORE_ERR_LIMIT, gdefcore_fragment_put(cache, d.request,
+                                    before.data(), before.size(),
+                                    d.html.data(), d.html.size()));
+  const std::string after = KeyOf(d);
+  EXPECT_NE(before, after);
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_fragment_put(cache, d.request, after.data(),
+                             after.size(), d.html.data(), d.html.size()));
   Drop(&d);
   gdefcore_fragment_cache_destroy(cache);
 }

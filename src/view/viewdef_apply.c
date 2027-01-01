@@ -729,10 +729,12 @@ GDEFCORE_Result gdefcore_viewdef_templates_lost(
   int views = 0;
   int kind = 0;
   GDEFCORE_Result rc;
-  /* A restore writes what was there, and a module's enable, disable or
-   * update is never refused for a stored view. */
-  if (changeset->views_held ||
-      gdefcore_changeset_module_count(changeset) > 0) {
+  /* A restore writes what was there. A module's enable, disable or update is
+   * never refused for a stored view: it writes no template and no view, so
+   * there is nothing here for it to take away. The templates and views a
+   * changeset does write are the caller's, module operations beside them or
+   * not. */
+  if (changeset->views_held) {
     return GDEFCORE_OK;
   }
   for (i = 0; i < touched; i++) {

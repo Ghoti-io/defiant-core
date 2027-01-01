@@ -31,6 +31,7 @@
 
 #include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/render.h>
+#include <ghoti.io/defiant-core/request.h>
 
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/cutil/mutex.h>
@@ -140,6 +141,30 @@ void gdefcore_fragment_cache_destroy(GDEFCORE_FragmentCache * cache) {
   gcu_allocator_free(cache->alloc, cache);
 }
 
+/* Whether @p key is a render key that names no principal although the
+ * request now depends on one: it was taken before the render read who asks,
+ * so another reader computes the same key. */
+static int key_forgot_the_principal(const GDEFCORE_Request * request,
+    const char * key, size_t key_len) {
+  static const char none[] = "\nprincipal:-\n";
+  const size_t n = sizeof none - 1;
+  size_t principal_len = 0;
+  size_t i;
+  if (!gdefcore_request_principal_dependent(request)) {
+    return 0;
+  }
+  (void)gdefcore_request_principal(request, &principal_len);
+  if (principal_len == 0) {
+    return 0; /* a visitor: every visitor is one reader */
+  }
+  for (i = 0; key_len >= n && i <= key_len - n; i++) {
+    if (memcmp(key + i, none, n) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 GDEFCORE_Result gdefcore_fragment_put(GDEFCORE_FragmentCache * cache,
     const GDEFCORE_Request * request, const char * key, size_t key_len,
     const char * bytes, size_t len) {
@@ -159,6 +184,9 @@ GDEFCORE_Result gdefcore_fragment_put(GDEFCORE_FragmentCache * cache,
   if (!gdefcore_request_cacheable(request)) {
     /* It consulted an access callback that declares no cacheability, or one
      * that failed (story A6): no key says when it stops being right. */
+    return GDEFCORE_ERR_LIMIT;
+  }
+  if (key_forgot_the_principal(request, key, key_len)) {
     return GDEFCORE_ERR_LIMIT;
   }
   memset(&f, 0, sizeof f);

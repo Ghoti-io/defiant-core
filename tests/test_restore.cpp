@@ -564,15 +564,15 @@ class Restore : public ::testing::Test {
     return out;
   }
 
-  /* Take the restore mark out of a restored tenant, which is the one record it
+  /* Take the rewrite mark out of a restored tenant, which is the one record it
    * has that the data set did not; returns it. */
   static std::string Unmark(GDEFSTOR_Store * store) {
-    const std::string mark = Record(store, "core.restore-mark", "mark");
+    const std::string mark = Record(store, "core.rewrite-mark", "mark");
     EXPECT_EQ(32u, mark.size());
     GDEFSTOR_Write * write = NULL;
     EXPECT_EQ(GDEFSTOR_OK,
         gdefstor_write_begin(store, kTenant, 1, NULL, &write));
-    EXPECT_EQ(GDEFSTOR_OK, gdefstor_record_delete(write, "core.restore-mark",
+    EXPECT_EQ(GDEFSTOR_OK, gdefstor_record_delete(write, "core.rewrite-mark",
                                17, "mark", 4, NULL));
     EXPECT_EQ(GDEFSTOR_OK, gdefstor_write_commit(write));
     return mark;
@@ -782,14 +782,14 @@ TEST_F(Restore, ATenantTakenOnMemoryComesBackThroughCoreOnEveryBackend) {
     const char * ed = gdefcore_restore_edition(report, &en);
     EXPECT_EQ(std::string(kEdition), std::string(ed, en));
     gdefcore_restore_free(report);
-    /* What the counters repeat, the restore mark tells apart in a render
+    /* What the counters repeat, the rewrite mark tells apart in a render
      * key; the store it was taken from has none. */
     {
       GDEFCORE_Catalog * dc = OpenCatalog(d.store);
       ASSERT_NE(nullptr, dc);
-      EXPECT_EQ(std::string::npos, KeyIn(catalog_).find("\nrestore:"));
+      EXPECT_EQ(std::string::npos, KeyIn(catalog_).find("\nrewrite:"));
       const std::string restored = KeyIn(dc);
-      EXPECT_NE(std::string::npos, restored.find("\nrestore:")) << restored;
+      EXPECT_NE(std::string::npos, restored.find("\nrewrite:")) << restored;
       EXPECT_EQ(restored, KeyIn(dc));
       const std::string mark = Unmark(d.store);
       EXPECT_EQ(0u, marks.count(mark)) << "each restore has its own";

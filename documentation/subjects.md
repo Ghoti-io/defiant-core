@@ -154,7 +154,10 @@ A matching id runs three steps, in this order:
    one step of its own. The ledger row is the public id and the time, and
    nothing else. From here every value of the subject reads `[erased]`.
 2. The subject's blind-index rows are deleted from the tenant's data store,
-   every type's, through the port (`gdefstor_blind_delete_subject`).
+   every type's, through the port (`gdefstor_blind_delete_subject`). The
+   first time, the same write takes a fresh
+   [rewrite mark](access.md#the-render-key), so that a result filtered on
+   those rows is not served from a cache again.
 3. Caches are purged: every fragment of the bound fragment cache
    (`gdefcore_subject_bind_cache`, render.md) that decrypted a value of the
    subject. A render records each subject it decrypted on its request
@@ -220,9 +223,9 @@ both versions), with the manifest and the records it carries agreeing
 1. it merges the key set into the key store (its ledger replayed as erasures;
    no key comes back for a subject the live ledger or the set's names);
 2. it imports the data set into an empty tenant (the storage import's refusal,
-   in words, is the report's reason), writes a fresh random restore mark that
-   render keys carry (the set's counters repeat values that have meant other
-   content), and holds back every grant the data gives
+   in words, is the report's reason), writing in the same write a fresh random
+   rewrite mark that render keys carry (the set's counters repeat values that
+   have meant other content), and holds back every grant the data gives
    the anonymous or authenticated state (`gdefcore_access_hold_for_confirmation`):
    granting one is what the admin edit asks a typed confirmation for, so a
    restore nobody watches never applies one. Each is rated as the matrix rates

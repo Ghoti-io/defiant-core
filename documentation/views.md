@@ -166,10 +166,16 @@ what the changeset leaves, and refuses, naming the view:
 
 A draft beside a published template or view changes nothing until it is
 published. Removing a view and its template in one changeset is allowed.
-Unpublishing a view, a changeset that enables, disables or updates a module,
-and a restore are not refused for this, and a view that has no template
-already blocks nothing. `gdefcore_template_preview()` lists the views a
-changeset would leave without their template, as `GDEFCORE_ISSUE_BREAKS`.
+Unpublishing a view and a restore are not refused for this, and a view that
+has no template already blocks nothing. A module's enable, disable or update
+is never refused for a stored view: it writes no template or view, so it takes
+none away, while a template or view written by the same changeset is judged
+like any other. What is not checked is what a template reads from a module. A
+disable that removes a function or variable a stored template uses is applied,
+and that template then draws with the missing name as null
+([templates](templates.md)) until it is edited or the module is enabled again.
+`gdefcore_template_preview()` lists the views a changeset would leave without
+their template, as `GDEFCORE_ISSUE_BREAKS`.
 
 #### Drawing the result
 
@@ -181,8 +187,10 @@ the value holds, which functions the template has and what the stored
 how much work a draw is given.
 
 A drawn view has a [render key](access.md#the-render-key) of its own: the
-request's, and a hash of what the run read before its query (the config epoch
-and the write count of every type a node reads), of the resolved definition
+request's, and a hash of what the run read before its query (the config epoch,
+the [rewrite mark](access.md#the-render-key) and the write count of every type
+a node reads, and of the relation rows when a hop or a condition reads a
+relation), of the resolved definition
 and the name of its template, of the query's languages, and of what the run
 was asked (argument values, sort, page, list cap, row budget, actions). What
 is written while a run is under way therefore files its output under a key no

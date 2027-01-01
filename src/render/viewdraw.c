@@ -660,6 +660,7 @@ GDEFCORE_Result gdefcore_viewdraw_key(GDEFCORE_Catalog * catalog,
     return GDEFCORE_ERR_INTERNAL;
   }
   put_number(&h, query->epoch);
+  put_name(&h, query->rewrite_mark);
   /* Here as well as in the request's dependencies, which drop what is past
    * the most they keep. */
   put_number(&h, query->type_count);
@@ -729,87 +730,137 @@ GDEFCORE_Result gdefcore_viewdraw_key(GDEFCORE_Catalog * catalog,
 
 /* ---- the sample ---------------------------------------------------------- */
 
+static void sample_text(VdCell * cell, const char * text,
+    const char * language) {
+  cell->value.type = GDEFSTOR_FIELD_TEXT;
+  cell->value.bytes = (const uint8_t *)text;
+  cell->value.len = strlen(text);
+  cell->language = language;
+  cell->language_len = language == NULL ? 0 : strlen(language);
+}
+
 GDEFCORE_Result gdefcore_viewdraw_sample(GDEFCORE_Catalog * catalog,
     GLTANG_ValueDescription ** out) {
   /* A result made by hand, so that a sample cannot differ in shape from a
-   * run's: a title, a list of tags and a locked summary. */
+   * run's, with what a template may branch on: two rows of three; a boolean,
+   * a number and empty values; a record reached by a step, there and not
+   * there; a list cut short and a list refused; a value in another language;
+   * a locked cell, two sorts and an argument. */
   static const VdPathStep title[] = {{"title", 0, 0, SIZE_MAX}};
   static const VdPathStep tags[] = {{"tags", 1, 1, 1}, {"label", 0, 0, SIZE_MAX}};
   static const VdPathStep summary[] = {{"summary", 0, 0, SIZE_MAX}};
-  static const VdPath paths[] = {{title, 1}, {tags, 2}, {summary, 1}};
+  static const VdPathStep featured[] = {{"featured", 0, 0, SIZE_MAX}};
+  static const VdPathStep rating[] = {{"rating", 0, 0, SIZE_MAX}};
+  static const VdPathStep author[] = {
+      {"author", 0, 0, 2}, {"username", 0, 0, SIZE_MAX}};
+  static const VdPath paths[] = {{title, 1}, {tags, 2}, {summary, 1},
+      {featured, 1}, {rating, 1}, {author, 2}};
+  static const char * const names[] = {
+      "title", "tags.label", "summary", "featured", "rating",
+      "author.username"};
+  static const char * const labels[] = {
+      "Title", "Tags", "Summary", "Featured", "Rating", "Author"};
+  static const int types[] = {GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_TEXT,
+      GDEFSTOR_FIELD_TEXT, GDEFSTOR_FIELD_BOOLEAN, GDEFSTOR_FIELD_INTEGER,
+      GDEFSTOR_FIELD_TEXT};
+  enum { kFields = 6, kRows = 4, kLocked = 1 };
   static const char * const actions[] = {"update"};
-  static const size_t record_nodes[] = {0, 1};
-  VdShown fields[3];
-  VdSort sort;
+  static const size_t record_nodes[] = {0, 1, 2};
+  static const size_t refused[] = {1};
+  static const char * arg_values[] = {"sample"};
+  static size_t arg_lens[] = {6};
+  VdShown fields[kFields];
+  VdSort sorts[2];
+  VdArg arg;
   GDEFCORE_ViewDef_Resolved view;
   VdQuery query;
   VdRows rows;
-  VdRow row[2];
-  VdCell cells[2][3];
-  VdRowRecord records[2] = {
-      {0, "sample-row", "sample.type", 0}, {1, "sample-tag", "sample.tag", 0}};
-  static const char kTitle[] = "Sample title";
-  static const char kTag[] = "Sample tag";
+  VdRow row[kRows];
+  VdCell cells[kRows][kFields];
+  VdRowRecord first[] = {{0, "sample-row", "sample.type", 0},
+      {2, "sample-author", "sample.person", 0}};
+  VdRowRecord tag[] = {{1, "sample-tag", "sample.tag", 0}};
+  VdRowRecord other[] = {{1, "sample-tag-2", "sample.tag", 0}};
+  VdRowRecord last[] = {
+      {0, "sample-row-2", "sample.type", 0}, {2, NULL, NULL, 0}};
+  size_t i;
   if (catalog == NULL || out == NULL) {
     return GDEFCORE_ERR_INVALID;
   }
   memset(fields, 0, sizeof fields);
-  fields[0].path = "title";
-  fields[0].label = "Title";
-  fields[0].leaf.type = GDEFSTOR_FIELD_TEXT;
-  fields[1].path = "tags.label";
-  fields[1].label = "Tags";
-  fields[1].leaf.type = GDEFSTOR_FIELD_TEXT;
-  fields[2].path = "summary";
-  fields[2].label = "Summary";
-  fields[2].leaf.type = GDEFSTOR_FIELD_TEXT;
-  memset(&sort, 0, sizeof sort);
-  sort.name = "title";
-  sort.label = "By title";
+  for (i = 0; i < kFields; i++) {
+    fields[i].path = names[i];
+    fields[i].label = labels[i];
+    fields[i].leaf.type = types[i];
+  }
+  memset(sorts, 0, sizeof sorts);
+  sorts[0].name = "title";
+  sorts[0].label = "By title";
+  sorts[1].name = "newest";
+  sorts[1].label = "Newest first";
+  memset(&arg, 0, sizeof arg);
+  arg.name = "q";
+  arg.source = GDEFCORE_VIEW_SOURCE_URL;
   memset(&view, 0, sizeof view);
   view.name = "sample";
   view.fields = fields;
-  view.field_count = 3;
-  view.sorts = &sort;
-  view.sort_count = 1;
-  view.page_size = 10;
+  view.field_count = kFields;
+  view.sorts = sorts;
+  view.sort_count = 2;
+  view.args = &arg;
+  view.arg_count = 1;
+  view.page_size = 2;
   memset(cells, 0, sizeof cells);
-  cells[0][0].value.type = GDEFSTOR_FIELD_TEXT;
-  cells[0][0].value.bytes = (const uint8_t *)kTitle;
-  cells[0][0].value.len = sizeof kTitle - 1;
-  cells[0][2].locked = 1;
-  cells[1][1].value.type = GDEFSTOR_FIELD_TEXT;
-  cells[1][1].value.bytes = (const uint8_t *)kTag;
-  cells[1][1].value.len = sizeof kTag - 1;
+  sample_text(&cells[0][0], "Sample title", NULL);
+  cells[0][2].locked = kLocked;
+  cells[0][3].value.type = GDEFSTOR_FIELD_BOOLEAN;
+  cells[0][3].value.integer = 1;
+  cells[0][4].value.type = GDEFSTOR_FIELD_INTEGER;
+  cells[0][4].value.integer = 5;
+  sample_text(&cells[0][5], "Sample author", NULL);
+  sample_text(&cells[1][1], "Sample tag", NULL);
+  sample_text(&cells[2][1], "Another tag", NULL);
+  sample_text(&cells[3][0], "Titre exemple", "fr");
   memset(row, 0, sizeof row);
-  row[0].position = 1;
-  row[0].cells = cells[0];
+  for (i = 0; i < kRows; i++) {
+    row[i].cells = cells[i];
+    row[i].position = i + 1 == kRows ? 2 : 1;
+  }
   row[0].has_actions = 1;
   row[0].actions = 1;
-  row[0].records = &records[0];
-  row[0].record_count = 1;
-  row[1].node = 1;
-  row[1].position = 1;
-  row[1].pair_count = 1;
-  row[1].list_node[0] = 1;
-  row[1].list_total = 1;
-  row[1].cells = cells[1];
-  row[1].records = &records[1];
-  row[1].record_count = 1;
+  row[0].records = first;
+  row[0].record_count = 2;
+  for (i = 1; i <= 2; i++) {
+    row[i].node = 1;
+    row[i].pair_count = 1;
+    row[i].list_node[0] = 1;
+    row[i].item[0] = i;
+    row[i].list_total = 3;
+    row[i].record_count = 1;
+  }
+  row[1].records = tag;
+  row[2].records = other;
+  row[3].has_actions = 1;
+  row[3].locked = refused;
+  row[3].locked_count = 1;
+  row[3].records = last;
+  row[3].record_count = 2;
   memset(&rows, 0, sizeof rows);
   rows.rows = row;
-  rows.count = 2;
-  rows.cell_count = 3;
-  rows.total = 1;
+  rows.count = kRows;
+  rows.cell_count = kFields;
+  rows.total = 3;
   rows.has_total = 1;
   memset(&query, 0, sizeof query);
   query.view = &view;
   query.paths = (VdPath *)(uintptr_t)paths;
   query.record_nodes = (size_t *)(uintptr_t)record_nodes;
-  query.record_node_count = 2;
+  query.record_node_count = 3;
   query.actions = actions;
   query.action_count = 1;
   query.page = 1;
   query.sort_name = "title";
+  query.arg_values = arg_values;
+  query.arg_lens = arg_lens;
   return describe(catalog, &query, &rows, out);
 }

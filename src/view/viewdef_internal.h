@@ -354,7 +354,8 @@ typedef GDEFCORE_Result (*VdTemplateLost)(void * ctx,
  * looks for it: every view it writes must find one, and every stored view
  * that finds one now must still. @p lost is called for each that would not,
  * and an answer that is not ::GDEFCORE_OK stops the walk and is returned. A
- * restore and a changeset with a module operation report none. */
+ * restore reports none; a module operation writes no template or view, so it
+ * takes none away. */
 GDEFCORE_Result gdefcore_viewdef_templates_lost(
     const GDEFCORE_Changeset * changeset, VdTemplateLost lost, void * ctx);
 

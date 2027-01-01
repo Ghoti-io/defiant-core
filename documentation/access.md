@@ -793,10 +793,15 @@ text), types, fields and actions. A condition that reads the principal
 (`principal`, `creator`, `revision.creator`) makes the key depend on who asks. It does not
 cover role names. This edition is empty. The live overlay is `live`.
 
-A restore brings every counter back to what the data set held, the config
-epoch with them, so later writes reuse values that have already meant other
-content. A restore therefore writes a fresh random mark into the tenant, and
-the key of a restored tenant carries it on a `restore:` line.
+The config epoch and the [write counts](views.md#drawing-the-result) tell a key
+that something changed, and some changes move neither. A restore brings every
+counter back to what the data set held, the config epoch with them, so later
+writes reuse values that have already meant other content. An
+[erasure](subjects.md#erasure), a replay of its ledger and a re-index change
+blind-index rows that filters read, with no entity write. Each of them writes a
+fresh random rewrite mark into the store, in the write that changes it (a
+restore's in the import's own write), and the key of a store that holds one
+carries it on a `rewrite:` line.
 
 A fragment for any other overlay is not stored in a shared cache. A
 module's compiled filter is also keyed by the hash of that module's

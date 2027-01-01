@@ -110,10 +110,12 @@ most five.
 `gdefcore_render_kit` builds a tar archive with one member, named
 `changeset`. It does not modify the catalog. `gdefcore_render_install`
 reads that archive, applies the changeset, and stores
-the recent-posts view, the two displays and the rules that choose them. It grants read of
-`site.post` to the anonymous role, whose confirmation text is `anonymous means
-everyone without an account`, and to the `admin` role: a signed-in principal
-holds none of the anonymous role's grants.
+the recent-posts view, the two displays and the rules that choose them. When it
+created the type `site.post` itself, it grants read of it to the anonymous
+role, whose confirmation text is `anonymous means everyone without an account`,
+and to the `admin` role: a signed-in principal holds none of the anonymous
+role's grants. A `site.post` the site had already declared is the site's own,
+and the kit grants nobody its reading.
 
 A second install writes nothing once the front and post displays exist.
 Until then, install defines those of the kit's five types (`core.display`,
@@ -195,7 +197,10 @@ A render that decrypted a personal value records its subject on the request
 (`gdefcore_request_record_subject()`). `GDEFCORE_FragmentCache` keeps rendered
 fragments under a key (the render key, `gdefcore_access_render_key()`, which
 holds no personal value) with the subjects the request recorded
-(`gdefcore_fragment_put()`). Bound to the tenant's subjects
+(`gdefcore_fragment_put()`). A fragment is looked up with a key taken before
+it is rendered and kept under one taken after: a render may find that it
+depends on who asks, and a signed-in request that does, under a key that names
+no principal, is not kept. Bound to the tenant's subjects
 (`gdefcore_subject_bind_cache()`), erasure's third step purges every fragment
 that depends on the erased subject, and keeps the rest; binding replays the
 ledger into the cache. A request whose subject set overflowed

@@ -211,6 +211,15 @@ GDEFCORE_API void gdefcore_fragment_cache_destroy(GDEFCORE_FragmentCache * cache
  * (gdefcore_request_cacheable(): it consulted an access callback that
  * declares no cacheability, or one that failed). The bytes and the key are
  * copied.
+ *
+ * Take the key a fragment is kept under after it is rendered: a render may
+ * find that it depends on who asks (gdefcore_request_principal_dependent())
+ * when a template reads something a module contributes. A render key taken
+ * before that names no principal, and one reader's page would answer for
+ * another's, so a signed-in request that depends on its principal under such
+ * a key is ::GDEFCORE_ERR_LIMIT and nothing is kept. A key taken before the
+ * render is still right for gdefcore_fragment_get(): nothing that depends on
+ * a principal was kept under it.
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_fragment_put(
     GDEFCORE_FragmentCache * cache, const GDEFCORE_Request * request,
@@ -312,8 +321,9 @@ GDEFCORE_API GDEFCORE_Result gdefcore_render_kit(GDEFCORE_Catalog * catalog,
  * @brief Read @p archive and install the kit.
  *
  * Applies the changeset, then stores the base theme, the recent-posts
- * view, and the two displays, and grants read of `site.post` to the anonymous
- * and the `admin` roles.
+ * view, and the two displays, and, when the kit itself created the type
+ * `site.post`, grants read of it to the anonymous and the `admin` roles. A
+ * `site.post` the catalog already had is granted to nobody.
  * A second install writes nothing.
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_render_install(GDEFCORE_Catalog * catalog,

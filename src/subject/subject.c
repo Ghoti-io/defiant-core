@@ -1318,20 +1318,48 @@ GDEFCORE_Result gdefcore_subject_revision_marker(GDEFCORE_Subjects * subjects,
   return rc;
 }
 
+/* That a subject's blind rows have been forgotten once in a store, so that a
+ * replay of the ledger writes no new rewrite mark for what is done. */
+static const char kForgottenNs[] = "core.forgotten";
+
 /* Erasure's second step, and the ledger replay's: the subject's blind-index
  * rows go from the data store @p store, every type's, through the port
- * (gdefstor_blind_delete_subject()). Idempotent: a subject with none writes
- * nothing. The ciphertext and the subject column stay, as the revisions do. */
+ * (gdefstor_blind_delete_subject()). The first time, the same write takes a
+ * fresh rewrite mark: no entity write moves a counter here, and a result
+ * filtered on the rows must not be served again. Idempotent: done once, a
+ * subject with no rows writes nothing. The ciphertext and the subject column
+ * stay, as the revisions do. */
 static GDEFCORE_Result forget_blinds(GDEFCORE_Subjects * subjects,
     GDEFSTOR_Store * store, const char * sid) {
   GDEFSTOR_Write * write = NULL;
-  GDEFCORE_Result rc = from_stor(gdefstor_write_begin(store,
+  uint8_t * bytes = NULL;
+  size_t len = 0;
+  int done = 0;
+  GDEFCORE_Result rc;
+  /* Unread is not done: the rows go whatever this answers. */
+  if (gdefstor_record_get(store, (const char *)subjects->tenant,
+          subjects->tenant_len, kForgottenNs, sizeof kForgottenNs - 1, sid,
+          GDEFCORE_PUBLIC_ID_LEN, &done, &bytes, &len, NULL,
+          NULL) != GDEFSTOR_OK) {
+    done = 0;
+  }
+  gdefstor_bytes_free(NULL, bytes);
+  rc = from_stor(gdefstor_write_begin(store,
       (const char *)subjects->tenant, subjects->tenant_len, NULL, &write));
   if (rc != GDEFCORE_OK) {
     return rc;
   }
   rc = from_stor(gdefstor_blind_delete_subject(write, sid,
       GDEFCORE_PUBLIC_ID_LEN));
+  if (rc == GDEFCORE_OK && !done) {
+    rc = from_stor(gdefstor_record_put(write, kForgottenNs,
+        sizeof kForgottenNs - 1, sid, GDEFCORE_PUBLIC_ID_LEN,
+        GDEFCORE_SCHEMA_CORE_STAMP, sizeof GDEFCORE_SCHEMA_CORE_STAMP - 1,
+        (const uint8_t *)"1", 1));
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_ent_rewrite_mark_put(write);
+    }
+  }
   if (rc == GDEFCORE_OK) {
     rc = from_stor(gdefstor_write_commit(write));
   } else {
@@ -2132,6 +2160,10 @@ static GDEFCORE_Result reindex_subject(GDEFCORE_Subjects * subjects,
   wipe(raw, sizeof raw);
   gdefstor_subject_hits_free(hits);
   if (write != NULL) {
+    /* Rows a filter reads were put and no entity was written. */
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_ent_rewrite_mark_put(write);
+    }
     if (rc == GDEFCORE_OK) {
       rc = from_stor(gdefstor_write_commit(write));
     } else {
@@ -3102,9 +3134,18 @@ static GDEFCORE_Result import_data(GDEFCORE_Subjects * subjects,
   GDEFCORE_Catalog * catalog = NULL;
   char * why = NULL;
   size_t why_len = 0;
-  GDEFCORE_Result rc = from_stor(gdefstor_snapshot_import_explain(tenant_store,
+  GDEFSTOR_SnapshotRecord record;
+  char mark[GDEFCORE_ENT_REWRITE_LEN];
+  /* The counters are the set's once it is in, the config epoch with them:
+   * later writes reuse values that have already meant other content. So a
+   * rewrite mark goes in with the import, in its write. */
+  GDEFCORE_Result rc = gdefcore_ent_rewrite_mark_record(&record, mark);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  rc = from_stor(gdefstor_snapshot_import_with_record(tenant_store,
       (const char *)subjects->tenant, subjects->tenant_len, data, data_len,
-      NULL, &why, &why_len));
+      NULL, &record, &why, &why_len));
   if (rc != GDEFCORE_OK) {
     if (why != NULL) {
       report_why(report, "The data set was not imported: %.*s.",
@@ -3264,12 +3305,6 @@ GDEFCORE_Result gdefcore_subject_restore(GDEFCORE_Subjects * subjects,
   if (rc == GDEFCORE_OK) {
     /* 2. The data set, its grants to a state held back. */
     rc = import_data(subjects, host, tenant_store, data, data_len, report);
-  }
-  if (rc == GDEFCORE_OK) {
-    /* The counters are the set's now, the config epoch with them: later
-     * writes reuse values that have already meant other content. */
-    rc = gdefcore_ent_restore_mark_write(tenant_store, subjects->tenant,
-        subjects->tenant_len);
   }
   if (rc == GDEFCORE_OK) {
     /* 3. The forward migrations. */

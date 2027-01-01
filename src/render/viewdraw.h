@@ -59,9 +59,17 @@ GDEFCORE_Result gdefcore_viewdraw(GDEFCORE_Catalog * catalog,
     char ** out_html, size_t * out_len, int * out_truncated);
 
 /**
- * The render key of a view drawn from @p query, to be asked after
- * gdefcore_viewdef_fetched(): gdefcore_access_render_key() and a hash of what
- * the run read before its query (the config epoch, each type's write count),
+ * The render key of a view drawn from @p query. The order is
+ * gdefcore_viewdef_prepare(), the query, gdefcore_viewdef_fetched(),
+ * gdefcore_viewdraw(), this key, then gdefcore_fragment_put(): the draw can
+ * find that the request depends on who asks (a function or variable a module
+ * contributes), which only a key taken after it names, and the put refuses
+ * the other. A key taken after gdefcore_viewdef_fetched() may be used to look
+ * a drawn fragment up before drawing.
+ *
+ * The key is gdefcore_access_render_key() and a hash of what the run read
+ * before its query (the config epoch, the rewrite mark, each type's write
+ * count),
  * of the definition and its template's name, of the query's languages, and of
  * what the run was asked. A request that recorded more dependencies than it
  * keeps is marked uncacheable, since two states could then share a key. Free
@@ -70,8 +78,9 @@ GDEFCORE_Result gdefcore_viewdraw(GDEFCORE_Catalog * catalog,
 GDEFCORE_Result gdefcore_viewdraw_key(GDEFCORE_Catalog * catalog,
     const VdQuery * query, char ** out_key, size_t * out_len);
 
-/** A made-up value of the same shape, for a preview of a template: columns,
- * one row, a list and a locked cell. Release it with
+/** A made-up value of the same shape, for a preview of a template: two rows
+ * of three, with the empty, cut, refused, absent, locked and translated
+ * things a template may branch on. Release it with
  * gltang_value_description_release(). */
 GDEFCORE_Result gdefcore_viewdraw_sample(GDEFCORE_Catalog * catalog,
     GLTANG_ValueDescription ** out);

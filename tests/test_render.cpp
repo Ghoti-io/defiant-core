@@ -421,6 +421,39 @@ TEST_F(Render, Context) {
   EXPECT_EQ(std::string::npos, page.find("Beta Title"));
 }
 
+/* A `site.post` the site declared itself is the site's: the kit installs its
+ * pages and grants nobody the reading of it. */
+TEST_F(Render, KitGrantsNothingOnASitePostItDidNotMake) {
+  GDEFCORE_Field secret;
+  memset(&secret, 0, sizeof secret);
+  secret.size = sizeof secret;
+  secret.name = "title";
+  secret.name_len = 5;
+  secret.type = GDEFSTOR_FIELD_TEXT;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog_, "site.post", 9,
+                             GDEFCORE_TYPE_CONTENT, &secret, 1));
+  uint8_t * bytes = NULL;
+  size_t n = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_render_kit(catalog_, &bytes, &n));
+  GDEFCORE_Result rc = gdefcore_render_install(catalog_, bytes, n);
+  ASSERT_EQ(GDEFCORE_OK, rc);
+  for (const char * role : {"anonymous", "admin"}) {
+    char ** labels = NULL;
+    size_t count = 0;
+    GDEFCORE_Result found = gdefcore_access_role_grants(catalog_, role,
+        strlen(role), &labels, &count);
+    if (found != GDEFCORE_OK) {
+      continue; /* no such role: nothing is granted to it */
+    }
+    for (size_t i = 0; i < count; i++) {
+      EXPECT_STRNE("Read posts", labels[i]) << role;
+    }
+    gdefcore_access_free(catalog_, labels, count);
+  }
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_render_install(catalog_, bytes, n));
+  gdefcore_text_free(catalog_, (char *)bytes);
+}
+
 TEST_F(Render, Kit) {
   uint8_t * bytes = NULL;
   size_t n = 0;

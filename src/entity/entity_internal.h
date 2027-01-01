@@ -36,6 +36,7 @@
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/module.h>
 #include <ghoti.io/defiant-storage/query.h>
+#include <ghoti.io/defiant-storage/snapshot.h>
 #include <ghoti.io/defiant-storage/model.h>
 
 #include <ghoti.io/cutil/atomic.h>
@@ -689,17 +690,32 @@ GDEFCORE_Result gdefcore_ent_type_writes(GDEFCORE_Catalog * cat,
     const char (*marks)[GDEFCORE_PUBLIC_ID_LEN + 1], size_t count,
     uint64_t * out);
 
-/* ---- the restore mark ---------------------------------------------------- */
+/* ---- the rewrite mark ---------------------------------------------------- */
 
-#define GDEFCORE_ENT_RESTORE_LEN 32
+#define GDEFCORE_ENT_REWRITE_LEN 32
 
-/* A restore repeats values of every counter, the config epoch's included:
- * write a fresh random mark into @p store, which render keys carry. */
-GDEFCORE_Result gdefcore_ent_restore_mark_write(GDEFSTOR_Store * store,
-    const uint8_t * tenant, size_t tenant_len);
-/* The mark of @p cat's store, or "" when it was never restored. */
-GDEFCORE_Result gdefcore_ent_restore_mark(GDEFCORE_Catalog * cat,
-    char out[GDEFCORE_ENT_RESTORE_LEN + 1]);
+/* The write counters and the config epoch tell a cache what has changed, and
+ * some changes move neither: a restore repeats their values, and an erasure,
+ * a ledger replay and a re-index change stored rows without an entity apply.
+ * Each of those writes a fresh random mark, which render keys carry. */
+
+/* Put a fresh mark in @p write. */
+GDEFCORE_Result gdefcore_ent_rewrite_mark_put(GDEFSTOR_Write * write);
+/* A fresh mark as the record an import carries; @p mark holds its bytes and
+ * must outlive @p record. */
+GDEFCORE_Result gdefcore_ent_rewrite_mark_record(
+    GDEFSTOR_SnapshotRecord * record, char mark[GDEFCORE_ENT_REWRITE_LEN]);
+/* The mark of @p cat's store, or "" when nothing has written one. */
+GDEFCORE_Result gdefcore_ent_rewrite_mark(GDEFCORE_Catalog * cat,
+    char out[GDEFCORE_ENT_REWRITE_LEN + 1]);
+
+/* ---- what the kit made --------------------------------------------------- */
+
+/* Keep (@p on) or drop the note that the kit created the type `site.post` and
+ * has not yet granted the reading of it. */
+GDEFCORE_Result gdefcore_ent_kit_note(GDEFCORE_Catalog * cat, int on);
+/* Whether the note is there. */
+GDEFCORE_Result gdefcore_ent_kit_noted(GDEFCORE_Catalog * cat, int * out);
 
 /* The ids of a type's port entities, in creation order. */
 GDEFCORE_Result gdefcore_ent_ids(GDEFCORE_Catalog * cat, const char * type,

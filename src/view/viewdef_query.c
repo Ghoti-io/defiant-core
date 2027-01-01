@@ -1384,9 +1384,24 @@ static uint32_t condition_uses(const GDEFCORE_ViewDef_Resolved * v) {
   return uses;
 }
 
+/* Whether the query reads relation rows: a hop over a relation joins through
+ * them, and a condition of `related` asks whether one is there. */
+static int reads_relations(const VdQuery * out) {
+  const char * name = NULL;
+  size_t len = 0;
+  size_t i;
+  for (i = 0; i < out->query.node_count; i++) {
+    if (out->query.nodes[i].link_type != NULL) {
+      return 1;
+    }
+  }
+  return gdefcore_plan_relation_at(out->plan, 0, &name, &len) != 0;
+}
+
 /* Keep what the render key needs of @p q and of the definition, and record on
  * the request what the run depends on: who asks, when the definition reads
- * it, and every type a node reads, at its write count. Before the query runs. */
+ * it, and every type a node or a relation reads, at its write count. Before
+ * the query runs. */
 static GDEFCORE_Result depend(GDEFCORE_Catalog * catalog, const VdRequest * q,
     VdQuery * out) {
   const GDEFCORE_ViewDef_Resolved * v = out->view;
@@ -1433,12 +1448,13 @@ static GDEFCORE_Result depend(GDEFCORE_Catalog * catalog, const VdRequest * q,
   for (i = 0; i < out->query.node_count; i++) {
     most += out->query.nodes[i].target_count;
   }
+  /* One place for each target, and one for the relation rows. */
   names = (const char **)gdefcore_plan_memory(out->plan,
-      (most + 1) * sizeof *names);
+      (most + 2) * sizeof *names);
   marks = (char (*)[GDEFCORE_PUBLIC_ID_LEN + 1])gdefcore_plan_memory(
-      out->plan, (most + 1) * sizeof *marks);
+      out->plan, (most + 2) * sizeof *marks);
   out->type_writes = (uint64_t *)gdefcore_plan_memory(out->plan,
-      (most + 1) * sizeof *out->type_writes);
+      (most + 2) * sizeof *out->type_writes);
   if (names == NULL || marks == NULL || out->type_writes == NULL) {
     return GDEFCORE_ERR_OOM;
   }
@@ -1462,6 +1478,24 @@ static GDEFCORE_Result depend(GDEFCORE_Catalog * catalog, const VdRequest * q,
       copy[target->type_len] = '\0';
       names[count] = copy;
       rc = gdefcore_ent_type_mark(copy, target->type_len, marks[count]);
+      if (rc != GDEFCORE_OK) {
+        return rc;
+      }
+      count++;
+    }
+  }
+  /* A row written, unpublished or cleared as an entity moves no relation's
+   * own version, so the rows' count is a dependency too. */
+  if (reads_relations(out)) {
+    for (k = 0; k < count; k++) {
+      if (strcmp(names[k], GDEFCORE_RELATION_ROW_TYPE) == 0) {
+        break;
+      }
+    }
+    if (k == count) {
+      names[count] = GDEFCORE_RELATION_ROW_TYPE;
+      rc = gdefcore_ent_type_mark(GDEFCORE_RELATION_ROW_TYPE,
+          strlen(GDEFCORE_RELATION_ROW_TYPE), marks[count]);
       if (rc != GDEFCORE_OK) {
         return rc;
       }
@@ -1495,6 +1529,7 @@ GDEFCORE_Result gdefcore_viewdef_prepare(GDEFCORE_Catalog * catalog,
   VdSource source;
   VdRequest q;
   uint64_t epoch = 0;
+  char rewritten[GDEFCORE_ENT_REWRITE_LEN + 1] = "";
   GDEFCORE_Result rc = GDEFCORE_OK;
   say(why, why_cap, "");
   if (catalog == NULL || def == NULL || request == NULL ||
@@ -1514,6 +1549,9 @@ GDEFCORE_Result gdefcore_viewdef_prepare(GDEFCORE_Catalog * catalog,
   /* Before anything of the view is read: a template, definition, label or
    * grant changed after this gives a key of an epoch that is past. */
   rc = gdefcore_epoch(catalog, &epoch);
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_ent_rewrite_mark(catalog, rewritten);
+  }
   if (rc != GDEFCORE_OK) {
     return rc;
   }
@@ -1573,6 +1611,7 @@ GDEFCORE_Result gdefcore_viewdef_prepare(GDEFCORE_Catalog * catalog,
   (*out)->access = access;
   (*out)->request = q.request;
   (*out)->epoch = epoch;
+  memcpy((*out)->rewrite_mark, rewritten, sizeof rewritten);
   rc = depend(catalog, &q, *out);
   if (rc != GDEFCORE_OK) {
     gdefcore_viewdef_query_free(*out);

@@ -39,6 +39,9 @@
 
 #include <gtest/gtest.h>
 
+extern "C" {
+#include "../src/entity/entity_internal.h"
+}
 #include "declare_languages.h"
 
 #include "keystore_rig.h"
@@ -1062,6 +1065,47 @@ TEST_F(Subject, ErasureDestroysTheKeyBeforeTheBlindRows) {
 
 /* Erasure: every value reads [erased] the moment the key store has erased,
  * and an erasure stopped there is finished by the next open. */
+/* An erasure and a re-index change rows a filter reads with no entity write:
+ * each leaves a new rewrite mark, which render keys carry, and a replay of
+ * what is done leaves it alone. */
+TEST_F(Subject, AChangeNoCounterSeesWritesARewriteMark) {
+  char subject[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char other[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char entity[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char other_entity[GDEFCORE_PUBLIC_ID_LEN + 1];
+  Open();
+  DefinePerson();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_subject_create(subjects_, subject));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_subject_create(subjects_, other));
+  MakeEntity(entity);
+  MakeEntity(other_entity);
+  Save(subject, entity);
+  Save(other, other_entity);
+  auto mark = [&]() {
+    char out[GDEFCORE_ENT_REWRITE_LEN + 1] = "";
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_ent_rewrite_mark(catalog_, out));
+    return std::string(out);
+  };
+  EXPECT_EQ("", mark()) << "a save moves a counter";
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_subject_erase(subjects_, subject, strlen(subject), subject,
+          strlen(subject)));
+  const std::string erased = mark();
+  EXPECT_EQ((size_t)GDEFCORE_ENT_REWRITE_LEN, erased.size());
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_subject_erase(subjects_, subject, strlen(subject), subject,
+          strlen(subject)));
+  EXPECT_EQ(erased, mark()) << "erased already";
+  CloseHandles();
+  Open();
+  EXPECT_EQ(erased, mark()) << "the replay of an open";
+  size_t rows = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_subject_reindex(subjects_, site_, &rows));
+  ASSERT_GT(rows, 0u);
+  EXPECT_NE(erased, mark()) << "a re-index";
+}
+
 TEST_F(Subject, AnErasureCutShortAfterTheKeyIsFinishedOnTheNextOpen) {
   char subject[GDEFCORE_PUBLIC_ID_LEN + 1];
   char entity[GDEFCORE_PUBLIC_ID_LEN + 1];
@@ -1077,8 +1121,13 @@ TEST_F(Subject, AnErasureCutShortAfterTheKeyIsFinishedOnTheNextOpen) {
   }
   EXPECT_TRUE(ReadIs(catalog_, subject, entity, GDEFCORE_SUBJECT_ERASED));
   EXPECT_EQ(2u, BlindLinesInTheStore(subject)) << "nothing after step 1 ran";
+  char mark[GDEFCORE_ENT_REWRITE_LEN + 1] = "";
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_ent_rewrite_mark(catalog_, mark));
+  EXPECT_STREQ("", mark);
   CloseHandles();
   Open();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_ent_rewrite_mark(catalog_, mark));
+  EXPECT_STRNE("", mark) << "the replay that finished it says so";
   EXPECT_EQ(0u, BlindLinesInTheStore(subject));
   EXPECT_EQ(0u, BlindCount(subject));
   EXPECT_TRUE(ReadIs(catalog_, subject, entity, GDEFCORE_SUBJECT_ERASED));
