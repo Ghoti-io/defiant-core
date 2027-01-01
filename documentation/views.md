@@ -111,11 +111,12 @@ that places one is the web layer's story.
 `viewdef.h` is a second, richer way to say what a view lists: values reached by
 **paths** through references, reverse references, lists and relations, with
 list settings, filters, offered sorts, arguments and a permission. A
-definition is checked and stored; no public call runs one yet. `core.query`,
-above, is unchanged.
+definition is checked, stored and run. `core.query`, above, is a separate kind
+of stored view.
 
 The header states the path syntax, the caps, what is closed to every
-definition and what "no value" means.
+definition and what "no value" means. [Running one](#running-a-definition) is
+`viewrun.h`.
 
 ### Building one
 
@@ -217,6 +218,57 @@ draft, by an undo or by an import:
   no longer resolves can be taken down.
 
 
+### Running a definition
+
+`gdefcore_viewrun()` runs the stored view of a name and
+`gdefcore_viewrun_def()` a definition built in code; one definition gives the
+same output either way. A run by name serves the **published** revision, by the
+name that revision has, so unpublishing a view takes it down.
+`gdefcore_viewdef_get()` reads what is current, for an editor. A definition
+built in code is trusted, `unchecked` included: never build one from what a
+request sent.
+
+A run takes the reader and the request's language from the request, and an
+options struct: argument values, the sort, the page, a list cap, a row budget,
+actions, a fragment cache. It goes in this order: the view's permission, the
+definition resolved and the query lowered, the budgets, **one data statement**,
+the access callbacks over the rows, the host's budgets again, and the draw by
+the definition's template. The output is an HTML fragment, with the base rows
+it holds, the total, whether the template's budget cut it short, and its render
+key.
+
+A refused run says which of three it was, and nothing is cut to fit:
+
+| Refusal | Result | When |
+| --- | --- | --- |
+| not found | `ERR_INVALID`, no text | no such view, unpublished, permission, a field the reader may read on no row used to filter or sort, an argument or sort the view does not take, a view that no longer resolves, a template gone or of another kind |
+| over budget | `ERR_LIMIT` | more rows than a budget allows |
+| too large | `ERR_LIMIT` | more than one query holds, or a result past what a template can be given |
+
+Every not-found is the same answer, so it says nothing about what exists, and
+the permission is decided before anything that can answer `ERR_LIMIT`.
+
+#### The row budget
+
+The setting `core.view_row_budget` (a number of at least 1, **10000** unless
+changed, in the `core.site` group) is the most rows one run returns, base rows
+and list items counted together, before a callback hides any. The operator
+changes it while the site runs. A fraction is dropped. A caller's row budget can
+only lower it, and no list cap passes it. A host adds budgets of its own, asked
+before the query and after the fetch, with `gdefcore_viewrun_add_budget()`; they
+apply to every run of the catalogs bound to that host, with no change to any
+definition.
+
+#### The fragment cache
+
+The cache is the caller's and optional. A page is looked for under its render
+key once the rows are fetched, and drawn and kept when it is not there. It is
+kept under the key taken after the draw, which is where a draw finds that the
+page depends on who asks. A page that is found records on the request the
+subjects the kept fragment names (`gdefcore_fragment_get_recording()`), so that
+what is composed around it is purged with them; and a subject erased while a
+page was being drawn is purged right after the page is kept.
+
 ### The query a view becomes
 
 A resolved definition is lowered, for one request, to the one nested query of
@@ -237,8 +289,9 @@ has. The reader's access rules go into it (below).
   is left out. A list's trim works the same way on that list's items.
 - The sort is the one named, else the first offered; an unknown name is
   refused. Records that tie are in creation order.
-- Every list shown is capped, at its own cap, else the caller's, else 100. A
-  caller's row budget refuses a result of more rows than it.
+- Every list shown is capped, at the caller's cap where one is given, which
+  replaces the definition's upward too, else at its own, else at 100. A row
+  budget refuses a result of more rows than it.
 - A condition on a personal value is compared by its blind value, and is
   refused where no subject keys are given.
 

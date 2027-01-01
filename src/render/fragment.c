@@ -234,9 +234,11 @@ GDEFCORE_Result gdefcore_fragment_put(GDEFCORE_FragmentCache * cache,
   return GDEFCORE_OK;
 }
 
-GDEFCORE_Result gdefcore_fragment_get(GDEFCORE_FragmentCache * cache,
-    const char * key, size_t key_len, char ** out_bytes, size_t * out_len,
-    int * out_found) {
+/* gdefcore_fragment_get(), and where @p request is not NULL the fragment's
+ * subjects recorded on it, before its bytes are given. */
+static GDEFCORE_Result get(GDEFCORE_FragmentCache * cache,
+    GDEFCORE_Request * request, const char * key, size_t key_len,
+    char ** out_bytes, size_t * out_len, int * out_found) {
   size_t at;
   GDEFCORE_Result rc = GDEFCORE_OK;
   if (cache == NULL || key == NULL || out_bytes == NULL || out_len == NULL ||
@@ -250,11 +252,19 @@ GDEFCORE_Result gdefcore_fragment_get(GDEFCORE_FragmentCache * cache,
   at = find_key(cache, key, key_len);
   if (at != SIZE_MAX) {
     const Fragment * f = &cache->slots[at];
-    char * copy = (char *)gcu_allocator_malloc(cache->alloc,
-        f->len == 0 ? 1 : f->len);
-    if (copy == NULL) {
+    char * copy;
+    size_t i;
+    for (i = 0; request != NULL && rc == GDEFCORE_OK && i < f->nsubjects;
+        i++) {
+      rc = gdefcore_request_record_subject(request, f->subjects[i],
+          GDEFCORE_PUBLIC_ID_LEN);
+    }
+    copy = rc != GDEFCORE_OK ? NULL
+                             : (char *)gcu_allocator_malloc(cache->alloc,
+                                   f->len == 0 ? 1 : f->len);
+    if (rc == GDEFCORE_OK && copy == NULL) {
       rc = GDEFCORE_ERR_OOM;
-    } else {
+    } else if (rc == GDEFCORE_OK) {
       if (f->len > 0) {
         memcpy(copy, f->bytes, f->len);
       }
@@ -265,6 +275,21 @@ GDEFCORE_Result gdefcore_fragment_get(GDEFCORE_FragmentCache * cache,
   }
   (void)GCU_MUTEX_UNLOCK(cache->lock);
   return rc;
+}
+
+GDEFCORE_Result gdefcore_fragment_get(GDEFCORE_FragmentCache * cache,
+    const char * key, size_t key_len, char ** out_bytes, size_t * out_len,
+    int * out_found) {
+  return get(cache, NULL, key, key_len, out_bytes, out_len, out_found);
+}
+
+GDEFCORE_Result gdefcore_fragment_get_recording(GDEFCORE_FragmentCache * cache,
+    GDEFCORE_Request * request, const char * key, size_t key_len,
+    char ** out_bytes, size_t * out_len, int * out_found) {
+  if (request == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  return get(cache, request, key, key_len, out_bytes, out_len, out_found);
 }
 
 void gdefcore_fragment_free(GDEFCORE_FragmentCache * cache, char * bytes) {

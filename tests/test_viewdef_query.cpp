@@ -269,7 +269,8 @@ class ViewQueries : public vdfx::ViewDefFixture {
     request.sort = sort;
     request.sort_len = strlen(sort);
     request.page = page;
-    request.cap = cap_;
+    request.default_cap = cap_;
+    request.cap = override_;
     request.row_budget = budget_;
     request.languages = &en;
     request.language_count = 1;
@@ -359,6 +360,7 @@ class ViewQueries : public vdfx::ViewDefFixture {
   ksrig::Counts counts_;
   uint64_t budget_ = 0;
   uint64_t cap_ = 100;
+  uint64_t override_ = 0;
   int64_t clock_ = 1000;
 };
 
@@ -672,6 +674,14 @@ TEST_F(ViewQueries, AListStopsAtItsCapOrTheCallersOrAHundred) {
   ASSERT_EQ(3u, got.size());
   EXPECT_EQ("1 1.2/101: 0=label0001", got[2]);
   EXPECT_EQ(4u, shown(0, 3).size());
+  /* A caller's override replaces the definition's cap, upward too, and one
+   * the definition does not give. */
+  override_ = 5;
+  EXPECT_EQ(6u, shown(2, 100).size());
+  EXPECT_EQ(6u, shown(0, 3).size());
+  override_ = 1;
+  EXPECT_EQ(2u, shown(4, 100).size());
+  override_ = 0;
   /* Neither gives one: a hundred, not every item. */
   got = shown(0, 0);
   ASSERT_EQ(101u, got.size());

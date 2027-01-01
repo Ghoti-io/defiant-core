@@ -28,7 +28,7 @@
  * sorts a visitor is offered, arguments, a permission needed to run it and a
  * page size. Code builds it, a stored one is read back into it, and one
  * resolver checks it against the schema (gdefcore_viewdef_validate()). This
- * header defines and checks views; it runs none.
+ * header defines and checks views; viewrun.h runs them.
  *
  * **Paths.** Steps joined by `.`, at most ::GDEFCORE_VIEWDEF_MAX_PATH bytes
  * and ::GDEFCORE_VIEWDEF_MAX_STEPS steps as written:

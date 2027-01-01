@@ -1513,7 +1513,7 @@ $(FUZZ_FLAGS_STAMP): force-flags
 	@printf '%s\n' '$(FUZZ_CC) $(FUZZ_CXX) $(FUZZ_SAN) $(FUZZ_LIB_FLAGS) $(FUZZ_BIN_FLAGS) $(INCLUDE) $(STOR_LIBS) $(CUTIL_LIBS) $(SEC_LIBS) $(TEXT_LIBS) $(REGEX_LIBS) $(LTANG_LIBS) $(UNI_LIBS) $(ARC_LIBS) $(MEM_LIBS) $(SQL_LIBS)' > $@.new
 	@cmp -s $@.new $@ 2>/dev/null && rm -f $@.new || mv -f $@.new $@
 
-.PHONY: check-seams check-prefix check-labels check-noveto check-access check-account check-inst check-subject check-keystore check-keystores check-form check-render check-erasure check-oracle check-readpaths check-routes check-tenant check-renderkey check-wait check-contexts check-bus check-defects check-safeout check-templates check-tpermission check-menu check-menuedit check-layout check-assets check-region check-tangtypes check-structure check-layoutedit check-view check-viewdef check-upload check-settings check-message check-manifest check-conditions check-grants check-admin check-can check-revisions check-paths check-listplan check-relations check-groups check-personal check-callbacks check-suspend check-sweep check-restore check-migration check-scale check-model check-sizes
+.PHONY: check-seams check-prefix check-labels check-noveto check-access check-account check-inst check-subject check-keystore check-keystores check-form check-render check-erasure check-oracle check-readpaths check-routes check-tenant check-renderkey check-wait check-contexts check-bus check-defects check-safeout check-templates check-tpermission check-menu check-menuedit check-layout check-assets check-region check-tangtypes check-structure check-layoutedit check-view check-viewdef check-viewrun check-upload check-settings check-message check-manifest check-conditions check-grants check-admin check-can check-revisions check-paths check-listplan check-relations check-groups check-personal check-callbacks check-suspend check-sweep check-restore check-migration check-scale check-model check-sizes
 check-seams: ## Fail if a subsystem includes another's private header
 	@tools/check-seams.sh .
 check-prefix: ## Fail if a derived Defiant prefix collides or a dependency is out of order
@@ -1568,6 +1568,9 @@ check-view: $(APP_DIR)/testView$(EXE_EXTENSION) ## Views as data: a stored list 
 
 check-viewdef: $(APP_DIR)/testViewdef$(EXE_EXTENSION) $(APP_DIR)/testSubject$(EXE_EXTENSION) $(APP_DIR)/testRender$(EXE_EXTENSION) $(APP_DIR)/testCondition$(EXE_EXTENSION) $(APP_DIR)/testViewdef_access$(EXE_EXTENSION) $(APP_DIR)/testRestore$(EXE_EXTENSION) $(APP_DIR)/testViewdraw$(EXE_EXTENSION) ## View definitions: what is closed stays closed, every write is checked, and a result is drawn and keyed as its reader has it; real-source plants
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-viewdef.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
+
+check-viewrun: $(APP_DIR)/testViewrun$(EXE_EXTENSION) ## A view run serves the published view, refuses and never cuts, and keeps no page it should not; real-source plants
+	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-viewrun.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
 
 check-structure: $(APP_DIR)/testStructure$(EXE_EXTENSION) ## A page template's structure: the document's rules, deterministic output, one changeset, custom templates; real-source plants
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-structure.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)

@@ -441,6 +441,27 @@ inline void SaveNotesView(Site & s) {
   gdefcore_changeset_destroy(cs);
 }
 
+/** The same notes as a view definition, which gdefcore_viewrun() runs. */
+inline void SaveNotesViewDef(Site & s) {
+  GDEFCORE_ViewDef def;
+  GDEFCORE_ViewDef_Field field = {sizeof field, "title", 5, NULL, 0};
+  GDEFCORE_Changeset * cs = NULL;
+  gdefcore_viewdef_init(&def);
+  def.name = "oracle-notes-def";
+  def.name_len = 16;
+  def.base = "site.note";
+  def.base_len = 9;
+  def.fields = &field;
+  def.field_count = 1;
+  def.filters = NULL;
+  def.filter_count = 0;
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_viewdef_declare(s.catalog));
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(s.catalog, NULL, 0, &cs));
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &def));
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.viewdef", 12));
+  gdefcore_changeset_destroy(cs);
+}
+
 /**
  * World "S": a principal who may see nothing. Entities that exist but that
  * principal may not read: two notes (no role holds a grant on them), a
@@ -459,6 +480,7 @@ inline void BuildS(World * w, bool with_hidden) {
   s.Grant("readers", "Read notes");
   s.InstallKit();
   SaveNotesView(s);
+  SaveNotesViewDef(s);
   w->posts = true;
   s.Login();
   w->principal["none"] = s.Principal();
@@ -865,6 +887,38 @@ inline std::string RevisionLine(World & w, const std::string & who,
     gdefcore_values_free(w.site.catalog, texts, lens, count);
   }
   return out + Diag(w, req);
+}
+
+/** What a run of the notes' view definition gives @p who, by name and built
+ * here: the answer and the page, without its key, which carries the epoch. */
+inline std::string ViewRunLine(World & w, const std::string & who) {
+  Fresh fresh(w, who);
+  std::string out;
+  GDEFCORE_ViewDef * def = NULL;
+  if (gdefcore_viewdef_get(w.site.catalog, "oracle-notes-def", 16, &def) !=
+      GDEFCORE_OK) {
+    return "no definition";
+  }
+  for (int built = 0; built < 2; built++) {
+    GDEFCORE_ViewRun_Result r = {};
+    r.size = sizeof r;
+    GDEFCORE_Result rc;
+    if (built) {
+      Note("gdefcore_viewrun_def");
+      rc = gdefcore_viewrun_def(w.site.catalog, fresh.req, def, NULL, &r);
+    } else {
+      Note("gdefcore_viewrun");
+      rc = gdefcore_viewrun(w.site.catalog, fresh.req, "oracle-notes-def", 16,
+          NULL, &r);
+    }
+    out += " rc=" + Rc(rc) + " refusal=" + std::to_string(r.refusal) +
+           " rows=" + std::to_string(r.rows) +
+           " total=" + std::to_string(r.total) + " page=" +
+           std::string(r.body == NULL ? "" : r.body, r.body_len);
+    gdefcore_viewrun_result_free(w.site.catalog, &r);
+  }
+  gdefcore_viewdef_def_free(def);
+  return out + Diag(w, fresh.req);
 }
 
 /** What the stored notes view gives @p who: the rows, the total, the text. */
@@ -1491,6 +1545,7 @@ inline Obs Observe(World & w, const std::string & who, const Ask & ask) {
     std::string notes = "site.note";
     o.kv["g:list.notes"] = ListLine(w, who, "site.note", NULL, "", NULL);
     o.kv["g:view.notes"] = ViewLine(w, who);
+    o.kv["g:viewrun.notes"] = ViewRunLine(w, who);
     o.kv["g:list.notes.fr"] = ListLine(w, who, "site.note", NULL, "", NULL, "fr");
     for (i = 0; i < w.titles.size(); i++) {
       o.kv["g:list.notes.title=" + w.titles[i]] =

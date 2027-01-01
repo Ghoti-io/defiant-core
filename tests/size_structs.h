@@ -125,6 +125,10 @@
   X(GDEFCORE_Module_Filter_Param, "tests/test_viewdef.cpp") \
   X(GDEFCORE_Module_Path_Provider, "tests/test_viewdef.cpp") \
   X(GDEFCORE_ViewDef, "tests/test_viewdef.cpp") \
+  X(GDEFCORE_ViewRun_Value, "tests/test_viewrun.cpp") \
+  X(GDEFCORE_ViewRun_Options, "tests/test_viewrun.cpp") \
+  X(GDEFCORE_ViewRun_Result, "tests/test_viewrun.cpp") \
+  X(GDEFCORE_ViewRun_Budget, "tests/test_viewrun.cpp") \
   X(GDEFCORE_ViewDef_Field, "tests/test_viewdef.cpp") \
   X(GDEFCORE_ViewDef_List, "tests/test_viewdef.cpp") \
   X(GDEFCORE_ViewDef_Sort, "tests/test_viewdef.cpp") \

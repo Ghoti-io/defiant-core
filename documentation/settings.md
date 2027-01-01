@@ -28,6 +28,9 @@ The kernel declares `core.site_title` (default `My site`), `core.tagline`
   and indexed field, the value each declared language shows, so that
   filtering and sorting by it uses an index
   ([entities.md](entities.md), "Saved language copies").
+- `core.view_row_budget` (number, default `10000`, at least 1): the most rows,
+  list items among them, one view run returns
+  ([views.md](views.md), "The row budget").
 
 A change to the languages or the prefixes is refused, with a sentence naming
 the collision, when a prefix is a path the site serves itself (`admin`,

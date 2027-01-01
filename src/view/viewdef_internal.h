@@ -334,6 +334,12 @@ GDEFCORE_Result gdefcore_viewdef_resolve_from(GDEFCORE_Catalog * catalog,
     const VdSource * source, const GDEFCORE_ViewDef * def,
     GDEFCORE_ViewDef_Resolved ** out, char * why, size_t why_cap);
 
+/* The published definition called @p name, by the name its published revision
+ * has: what a run by name serves. ::GDEFCORE_ERR_INVALID when no published
+ * view has it (viewdef.c). */
+GDEFCORE_Result gdefcore_viewdef_published(GDEFCORE_Catalog * catalog,
+    const char * name, size_t name_len, GDEFCORE_ViewDef ** out_def);
+
 /* What an apply refuses of the views a changeset writes or would break
  * (viewdef.c). */
 GDEFCORE_Result gdefcore_viewdef_vet(GDEFCORE_Changeset * changeset);

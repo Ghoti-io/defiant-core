@@ -543,6 +543,10 @@ static const Surface kSurface[] = {
     {"gdefcore_viewdef_validate", "RA"},
     {"gdefcore_viewdef_explain", "RA"},
     {"gdefcore_viewdef_may_run", "RF"},
+    {"gdefcore_viewrun", "RF"},
+    {"gdefcore_viewrun_def", "RF"},
+    {"gdefcore_viewrun_result_free", "P"},
+    {"gdefcore_viewrun_add_budget", "W"},
     {"gdefcore_module_paths", "RA"},
     {"gdefcore_module_paths_each", "RA"},
     {"gdefcore_module_filters", "RA"},
@@ -734,6 +738,9 @@ static const Surface kSurface[] = {
     {"gdefcore_fragment_cache_destroy", "W"},
     {"gdefcore_fragment_put", "W"},
     {"gdefcore_fragment_get", "P"},
+    /* Takes a request to record on it, and reads only the cache under a key
+     * the caller has. */
+    {"gdefcore_fragment_get_recording", "W"},
     {"gdefcore_fragment_free", "P"},
     {"gdefcore_fragment_purge_subject", "W"},
     {"gdefcore_fragment_count", "P"},

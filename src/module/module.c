@@ -230,6 +230,9 @@ struct GDEFCORE_Host {
     char description[GDEFCORE_MODULE_DECL_TEXT_MAX + 1];
   } languages[GDEFCORE_MODULE_LANGUAGE_METHODS_MAX];
   size_t nlanguages;
+  /* The budgets the host program added to view runs (viewrun.h). */
+  GDEFCORE_ViewRun_Budget view_budgets[GDEFCORE_VIEWRUN_BUDGETS_MAX];
+  size_t nview_budgets;
 };
 
 struct GDEFCORE_Alter {
@@ -4082,6 +4085,26 @@ GDEFCORE_Result gdefcore_module_fire_write(GDEFCORE_Host * host,
 }
 
 /* ---- language methods --------------------------------------------------- */
+
+GDEFCORE_Result gdefcore_viewrun_add_budget(GDEFCORE_Host * host,
+    const GDEFCORE_ViewRun_Budget * budget) {
+  if (host == NULL || budget == NULL || budget->size != sizeof *budget ||
+      (budget->before == NULL && budget->after == NULL)) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  if (host->nview_budgets == GDEFCORE_VIEWRUN_BUDGETS_MAX) {
+    return GDEFCORE_ERR_LIMIT;
+  }
+  host->view_budgets[host->nview_budgets++] = *budget;
+  return GDEFCORE_OK;
+}
+
+const GDEFCORE_ViewRun_Budget * gdefcore_module_view_budget(
+    const GDEFCORE_Host * host, size_t index) {
+  return host == NULL || index >= host->nview_budgets
+             ? NULL
+             : &host->view_budgets[index];
+}
 
 GDEFCORE_Result gdefcore_host_add_language_method(GDEFCORE_Host * host,
     const GDEFCORE_Language_Method * method) {

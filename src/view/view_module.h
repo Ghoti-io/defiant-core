@@ -22,7 +22,8 @@
  * @file view_module.h
  *
  * What the view definitions tell the module host: whether a module's named
- * path or filter holds against the site as its enable would leave it.
+ * path or filter holds against the site as its enable would leave it. And what
+ * the host keeps for them: the budgets added to view runs.
  */
 
 #ifndef GHOTI_IO_GDEFCORE_SRC_VIEW_VIEW_MODULE_H
@@ -30,6 +31,7 @@
 
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/module.h>
+#include <ghoti.io/defiant-core/viewrun.h>
 
 #include <stddef.h>
 
@@ -49,6 +51,11 @@ GDEFCORE_Result gdefcore_viewdef_check_filter(GDEFCORE_Catalog * catalog,
     const GDEFCORE_Changeset * projection,
     const GDEFCORE_Module_Filter * filter, const char * module, char * why,
     size_t why_cap);
+
+/* Budget @p index of @p host, in the order added; NULL past the last, and
+ * for no host (module.c). */
+const GDEFCORE_ViewRun_Budget * gdefcore_module_view_budget(
+    const GDEFCORE_Host * host, size_t index);
 
 #ifdef __cplusplus
 }

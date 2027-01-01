@@ -63,8 +63,12 @@ typedef struct VdRequest {
   GDEFCORE_Subjects * subjects;
   const char * sort; /* a sort's name; NULL or empty: the first offered */
   size_t sort_len;
-  uint64_t page;       /* from 1; 0 is 1 */
-  uint64_t cap;        /* a list's cap where the definition gives none; 0: 100 */
+  uint64_t page; /* from 1; 0 is 1 */
+  /* Every list's cap, in place of the definition's; 0 leaves those. */
+  uint64_t cap;
+  /* A list's cap where neither @ref cap nor the definition gives one; 0:
+   * 100. */
+  uint64_t default_cap;
   uint64_t row_budget; /* 0 is none */
   const GDEFSTOR_QueryLanguage * languages;
   size_t language_count;
@@ -180,7 +184,8 @@ typedef struct VdQuery {
   size_t type_count;
   const GDEFSTOR_QueryLanguage * languages;
   size_t language_count;
-  uint64_t cap; /* what a list without one was given */
+  uint64_t cap;         /* the caller's, over every list; 0: none */
+  uint64_t default_cap; /* what a list without one was given */
   uint64_t row_budget;
   int uses_now; /* a condition of the definition reads the time */
   int64_t now;

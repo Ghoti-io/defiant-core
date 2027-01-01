@@ -234,7 +234,19 @@ GDEFCORE_API GDEFCORE_Result gdefcore_fragment_get(
     GDEFCORE_FragmentCache * cache, const char * key, size_t key_len,
     char ** out_bytes, size_t * out_len, int * out_found);
 
-/** @brief Free bytes from gdefcore_fragment_get(). NULL is ignored. */
+/**
+ * @brief gdefcore_fragment_get() for a render that uses what it finds: a
+ * fragment found records on @p request each subject it names
+ * (gdefcore_request_record_subject()), so that what is composed around it is
+ * purged with it. On a failure to record, nothing is given.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_fragment_get_recording(
+    GDEFCORE_FragmentCache * cache, GDEFCORE_Request * request,
+    const char * key, size_t key_len, char ** out_bytes, size_t * out_len,
+    int * out_found);
+
+/** @brief Free bytes from gdefcore_fragment_get() or
+ * gdefcore_fragment_get_recording(). NULL is ignored. */
 GDEFCORE_API void gdefcore_fragment_free(GDEFCORE_FragmentCache * cache,
     char * bytes);
 

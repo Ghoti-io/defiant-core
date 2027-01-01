@@ -605,7 +605,7 @@ class AccessRuns : public vdfx::ViewDefFixture,
     q.subjects = subjects_;
     q.sort = ask.sort.c_str();
     q.sort_len = ask.sort.size();
-    q.cap = ask.page_cap;
+    q.default_cap = ask.page_cap;
     q.languages = langs;
     q.language_count = ask.lang == "en" ? 1 : 2;
     q.request = last_request_ = Req(ask.who, ask.acting);
@@ -1179,7 +1179,7 @@ class AccessRuns : public vdfx::ViewDefFixture,
     VdRequest q;
     memset(&q, 0, sizeof q);
     q.subjects = subjects_;
-    q.cap = ask.page_cap;
+    q.default_cap = ask.page_cap;
     q.languages = langs;
     q.language_count = ask.lang == "en" ? 1 : 2;
     q.request = Req(ask.who, ask.acting);

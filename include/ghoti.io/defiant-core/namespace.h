@@ -605,6 +605,8 @@
 #define gdefcore_fragment_count GHOTIIO_DEFCORE(gdefcore_fragment_count)
 #define gdefcore_fragment_free GHOTIIO_DEFCORE(gdefcore_fragment_free)
 #define gdefcore_fragment_get GHOTIIO_DEFCORE(gdefcore_fragment_get)
+#define gdefcore_fragment_get_recording \
+  GHOTIIO_DEFCORE(gdefcore_fragment_get_recording)
 #define gdefcore_fragment_purge_subject GHOTIIO_DEFCORE(gdefcore_fragment_purge_subject)
 #define gdefcore_fragment_put GHOTIIO_DEFCORE(gdefcore_fragment_put)
 #define gdefcore_request_record_subject GHOTIIO_DEFCORE(gdefcore_request_record_subject)
@@ -962,6 +964,16 @@
 #define gdefcore_lang_switch GHOTIIO_DEFCORE(gdefcore_lang_switch)
 #define gdefcore_module_language_visit \
   GHOTIIO_DEFCORE(gdefcore_module_language_visit)
+#define gdefcore_viewrun GHOTIIO_DEFCORE(gdefcore_viewrun)
+#define gdefcore_viewrun_def GHOTIIO_DEFCORE(gdefcore_viewrun_def)
+#define gdefcore_viewrun_result_free \
+  GHOTIIO_DEFCORE(gdefcore_viewrun_result_free)
+#define gdefcore_viewrun_add_budget \
+  GHOTIIO_DEFCORE(gdefcore_viewrun_add_budget)
+#define gdefcore_module_view_budget \
+  GHOTIIO_DEFCORE(gdefcore_module_view_budget)
+#define gdefcore_viewdef_published \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_published)
 #define gdefcore_host_add_language_method \
   GHOTIIO_DEFCORE(gdefcore_host_add_language_method)
 #define gdefcore_language_methods GHOTIIO_DEFCORE(gdefcore_language_methods)

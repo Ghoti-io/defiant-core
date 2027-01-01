@@ -687,6 +687,7 @@ GDEFCORE_Result gdefcore_viewdraw_key(GDEFCORE_Catalog * catalog,
   put_name(&h, query->sort_name);
   put_number(&h, query->page);
   put_number(&h, query->cap);
+  put_number(&h, query->default_cap);
   put_number(&h, query->row_budget);
   put_number(&h, query->action_count);
   for (i = 0; i < query->action_count; i++) {

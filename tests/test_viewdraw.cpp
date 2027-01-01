@@ -369,7 +369,7 @@ class ViewDraw : public vdfx::ViewDefFixture,
       ASSERT_EQ(GDEFCORE_OK, gdefcore_request_record_dependency(q.request,
                                  p0_.data(), p0_.size(), 1000 + i));
     }
-    q.cap = cap;
+    q.default_cap = cap;
     q.page = page;
     char why[400] = "";
     out->prepared = gdefcore_viewdef_prepare(catalog_, &built_.back().def, &q,

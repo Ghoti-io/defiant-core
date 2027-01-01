@@ -1,0 +1,214 @@
+/*
+ * SPDX-License-Identifier: LGPL-3.0-only
+ *
+ * Copyright (C) 2026 Corey Pennycuff
+ *
+ * This file is part of Ghoti.io Defiant Core.
+ *
+ * Ghoti.io Defiant Core is free software: you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public License version
+ * 3 as published by the Free Software Foundation.
+ *
+ * Ghoti.io Defiant Core is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/**
+ * @file viewrun.h
+ * @brief Running a view definition: one call from a request to a page.
+ * @stability free
+ *
+ * gdefcore_viewrun() runs the stored view of a name, its **published**
+ * revision only, so unpublishing a view takes it down;
+ * gdefcore_viewrun_def() runs a definition built in code. Both run the
+ * definition the same way: one data statement with the reader's access rules
+ * in it (viewdef.h), the access callbacks over the rows fetched, the row
+ * budgets, and the draw by the definition's template into an HTML fragment.
+ *
+ * **Refusals.** A refused run says why in GDEFCORE_ViewRun_Result::refusal:
+ *
+ * - ::GDEFCORE_VIEWRUN_NOT_FOUND (::GDEFCORE_ERR_INVALID, no text): there is
+ *   no such view, it is unpublished, the reader may not run it, it filters or
+ *   sorts by a field the reader may read on no row, an argument or the sort is
+ *   not one the view takes, it no longer resolves, or its template is gone or
+ *   of another kind. These are the same answer in every byte;
+ * - ::GDEFCORE_VIEWRUN_OVER_BUDGET (::GDEFCORE_ERR_LIMIT): a row budget;
+ * - ::GDEFCORE_VIEWRUN_TOO_LARGE (::GDEFCORE_ERR_LIMIT): the query, or the
+ *   result, is more than one run holds.
+ *
+ * Nothing is cut to fit and nothing is read row by row. The view's permission
+ * is decided before anything that can answer ::GDEFCORE_ERR_LIMIT.
+ *
+ * **The row budget** is the setting ::GDEFCORE_SETTING_VIEW_ROW_BUDGET, which
+ * the site's operator changes at run time. It counts base rows and list items
+ * together, before an access callback hides any. A caller's
+ * GDEFCORE_ViewRun_Options::row_budget can only lower it. A host adds budgets
+ * of its own with gdefcore_viewrun_add_budget(); they apply to every run,
+ * with no change to any definition.
+ *
+ * **Lists** show at most 100 items, or the definition's cap for the list, or,
+ * where given, the caller's GDEFCORE_ViewRun_Options::list_cap, which
+ * replaces both, upward too.
+ *
+ * **The fragment cache** (render.h) is the caller's, and optional. A page is
+ * looked for under its render key after the fetch, and kept there when it was
+ * drawn. A page found records on the request the subjects the kept fragment
+ * names, so a fragment composed around it is purged with it. A host that
+ * binds subject keys (subject.h) also binds its cache to them
+ * (gdefcore_subject_bind_cache()).
+ */
+
+#ifndef GHOTI_IO_GDEFCORE_VIEWRUN_H
+#define GHOTI_IO_GDEFCORE_VIEWRUN_H
+
+#include <ghoti.io/defiant-core/macros.h>
+#include <ghoti.io/defiant-core/core.h>
+#include <ghoti.io/defiant-core/module.h>
+#include <ghoti.io/defiant-core/render.h>
+#include <ghoti.io/defiant-core/request.h>
+#include <ghoti.io/defiant-core/viewdef.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** The output is a page: an HTML fragment drawn by the view's template. */
+#define GDEFCORE_VIEWRUN_PAGE 0
+
+/** The run was not refused. */
+#define GDEFCORE_VIEWRUN_REFUSED_NONE 0
+/** There is nothing here for this reader. */
+#define GDEFCORE_VIEWRUN_NOT_FOUND 1
+/** A row budget refuses the result. */
+#define GDEFCORE_VIEWRUN_OVER_BUDGET 2
+/** The query or the result is more than one run holds. */
+#define GDEFCORE_VIEWRUN_TOO_LARGE 3
+
+/** Room for a refusal's text, its NUL included. */
+#define GDEFCORE_VIEWRUN_REFUSAL_MAX 256
+/** Most budgets a host adds. */
+#define GDEFCORE_VIEWRUN_BUDGETS_MAX 8
+
+/** One argument's value, of a `url` or `exposed` argument. */
+typedef struct GDEFCORE_ViewRun_Value {
+  size_t size;        ///< `sizeof(GDEFCORE_ViewRun_Value)`.
+  const char * name;  ///< The argument.
+  size_t name_len;    ///< Length of @ref name.
+  const char * value; ///< Its value; empty is no value.
+  size_t value_len;   ///< Length of @ref value.
+} GDEFCORE_ViewRun_Value;
+
+/** What one run is asked. Zero it, set @ref size, and set what is wanted. */
+typedef struct GDEFCORE_ViewRun_Options {
+  size_t size; ///< `sizeof(GDEFCORE_ViewRun_Options)`.
+  const GDEFCORE_ViewRun_Value * values; ///< The arguments given.
+  size_t value_count;                    ///< How many in @ref values.
+  const char * sort; ///< A sort's name; NULL or empty is the first offered.
+  size_t sort_len;   ///< Length of @ref sort.
+  uint64_t page;     ///< From 1; 0 is 1.
+  /** The most items every list shows, in place of the definition's caps; 0
+   * leaves those. */
+  uint64_t list_cap;
+  /** A row budget below the site's; 0, and a larger one, change nothing. */
+  uint64_t row_budget;
+  /** Actions to answer for each row beside the definition's, at most
+   * ::GDEFCORE_VIEWDEF_MAX_ACTIONS together. */
+  const char * const * actions;
+  size_t action_count;    ///< How many in @ref actions.
+  const char * base_path; ///< The path a page's links are under, or NULL.
+  size_t base_path_len;   ///< Length of @ref base_path.
+  GDEFCORE_FragmentCache * cache; ///< Where drawn pages are kept, or NULL.
+  int as_page; ///< Non-zero: a page whatever the definition's format.
+} GDEFCORE_ViewRun_Options;
+
+/** What a run gave. Set @ref size; the call sets the rest. Release what it
+ * holds with gdefcore_viewrun_result_free(). */
+typedef struct GDEFCORE_ViewRun_Result {
+  size_t size;     ///< `sizeof(GDEFCORE_ViewRun_Result)`.
+  int format;      ///< ::GDEFCORE_VIEWRUN_PAGE.
+  char * body;     ///< The output, or NULL on a refusal or a failure.
+  size_t body_len; ///< Length of @ref body.
+  uint64_t rows;   ///< Base rows in the output.
+  uint64_t total;  ///< Base rows that match, on every page.
+  int truncated;   ///< The template's budget cut the page short.
+  char * key;      ///< The page's render key (access.h), or NULL.
+  size_t key_len;  ///< Length of @ref key.
+  int refusal;     ///< A GDEFCORE_VIEWRUN_* refusal.
+  /** What a refused reader may be told, NUL-terminated; empty for
+   * ::GDEFCORE_VIEWRUN_NOT_FOUND. */
+  char refusal_text[GDEFCORE_VIEWRUN_REFUSAL_MAX];
+} GDEFCORE_ViewRun_Result;
+
+/**
+ * @brief One step of a host's budget: whether a run of @p view may go on.
+ *
+ * @p rows is 0 before the query, and after it the rows fetched, base rows and
+ * list items together. ::GDEFCORE_OK lets the run go on.
+ * ::GDEFCORE_ERR_LIMIT refuses it as over budget, with the NUL-terminated text
+ * written to @p why (at most @p why_cap bytes) or, where none is, the
+ * library's own. Any other result fails the run. It is called on whichever
+ * thread runs the view.
+ */
+typedef GDEFCORE_Result (*GDEFCORE_ViewRun_BudgetFn)(void * user,
+    GDEFCORE_Request * request, const char * view, size_t view_len,
+    uint64_t rows, char * why, size_t why_cap);
+
+/** A budget a host adds. At least one function is set. */
+typedef struct GDEFCORE_ViewRun_Budget {
+  size_t size; ///< `sizeof(GDEFCORE_ViewRun_Budget)`.
+  GDEFCORE_ViewRun_BudgetFn before; ///< Before the query, or NULL.
+  GDEFCORE_ViewRun_BudgetFn after;  ///< After the fetch, or NULL.
+  void * user;                      ///< Passed to both.
+} GDEFCORE_ViewRun_Budget;
+
+/**
+ * @brief Add a budget to every view run of the catalogs bound to @p host
+ * (gdefcore_catalog_bind_host()). It is asked after the budgets added before
+ * it. Add them before any run.
+ *
+ * ::GDEFCORE_ERR_INVALID for a wrong `size` or no function;
+ * ::GDEFCORE_ERR_LIMIT past ::GDEFCORE_VIEWRUN_BUDGETS_MAX.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_viewrun_add_budget(GDEFCORE_Host * host,
+    const GDEFCORE_ViewRun_Budget * budget);
+
+/**
+ * @brief Run the published stored view called @p name for @p request, in the
+ * request's language.
+ *
+ * @p options may be NULL for none. On ::GDEFCORE_OK @p out holds the output;
+ * on a refusal it says which; on any other result it holds nothing.
+ * ::GDEFCORE_ERR_INVALID with GDEFCORE_ViewRun_Result::refusal
+ * ::GDEFCORE_VIEWRUN_REFUSED_NONE is a wrong argument of the call.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_viewrun(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * name, size_t name_len,
+    const GDEFCORE_ViewRun_Options * options, GDEFCORE_ViewRun_Result * out);
+
+/**
+ * @brief gdefcore_viewrun() of a definition built in code.
+ *
+ * @p def is trusted: its GDEFCORE_ViewDef::unchecked and its path rules are
+ * honored. Never build one from what a request sent.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_viewrun_def(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const GDEFCORE_ViewDef * def,
+    const GDEFCORE_ViewRun_Options * options, GDEFCORE_ViewRun_Result * out);
+
+/** @brief Release what @p result holds and zero all but its `size`. NULL is
+ * ignored. */
+GDEFCORE_API void gdefcore_viewrun_result_free(GDEFCORE_Catalog * catalog,
+    GDEFCORE_ViewRun_Result * result);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GHOTI_IO_GDEFCORE_VIEWRUN_H */

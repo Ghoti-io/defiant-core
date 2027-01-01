@@ -2186,7 +2186,8 @@ static GDEFCORE_Result render_nav(GDEFCORE_Catalog * catalog,
     if (rc != GDEFCORE_OK) {
       goto done;
     }
-    rc = gdefcore_fragment_get(nav->cache, key, key_len, &hit, &hit_len, &found);
+    rc = gdefcore_fragment_get_recording(nav->cache, request, key, key_len,
+        &hit, &hit_len, &found);
     if (rc != GDEFCORE_OK) {
       goto done;
     }
@@ -2855,7 +2856,8 @@ static GDEFCORE_Result render_language(GDEFCORE_Catalog * catalog,
     cache = nav->cache;
     rc = switch_key(catalog, request, tmpl, tmpl_len, sw, &key, &key_len);
     if (rc == GDEFCORE_OK) {
-      rc = gdefcore_fragment_get(cache, key, key_len, &hit, &hit_len, &found);
+      rc = gdefcore_fragment_get_recording(cache, request, key, key_len, &hit,
+          &hit_len, &found);
     }
     if (rc != GDEFCORE_OK) {
       goto done;

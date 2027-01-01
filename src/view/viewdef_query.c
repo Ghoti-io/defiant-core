@@ -778,7 +778,8 @@ static void lower_lists(Lower * l) {
   /* Every listed list is capped, set or not: the port reads 0 as no cap. */
   for (i = 1; i < l->node_count; i++) {
     if (l->nodes[i].listed) {
-      l->nodes[i].cap = l->q->cap != 0 ? l->q->cap : kDefaultCap;
+      l->nodes[i].cap =
+          l->q->default_cap != 0 ? l->q->default_cap : kDefaultCap;
     }
   }
   for (i = 0; l->rc == GDEFCORE_OK && i < l->v->list_count; i++) {
@@ -794,6 +795,12 @@ static void lower_lists(Lower * l) {
     l->nodes[at].trim = l->bound.list[i] == kEntryEmpty
                             ? gdefcore_plan_constant(l->plan, 0)
                             : compile(l, list->trim, NULL);
+  }
+  /* The caller's cap is over the definition's, upward too. */
+  for (i = 1; l->q->cap != 0 && i < l->node_count; i++) {
+    if (l->nodes[i].cap != 0) {
+      l->nodes[i].cap = l->q->cap;
+    }
   }
 }
 
@@ -1425,7 +1432,8 @@ static GDEFCORE_Result depend(GDEFCORE_Catalog * catalog, const VdRequest * q,
   }
   out->uses_now = (uses & GDEFCORE_CONDITION_USES_TIME) != 0;
   out->now = q->now;
-  out->cap = q->cap == 0 ? 100 : q->cap;
+  out->cap = q->cap;
+  out->default_cap = q->default_cap == 0 ? kDefaultCap : q->default_cap;
   out->row_budget = q->row_budget;
   languages = (GDEFSTOR_QueryLanguage *)gdefcore_plan_memory(out->plan,
       (q->language_count + 1) * sizeof *languages);

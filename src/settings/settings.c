@@ -72,35 +72,41 @@ static const struct {
   const char * group;
   /* Kept in the environment and not as configuration. */
   int local;
+  /* A number's lowest value; NULL for none. */
+  const char * minimum;
 } kBuiltin[GDEFCORE_SETTINGS_BUILTIN] = {
     {GDEFCORE_SETTING_SITE_TITLE, "text", "My site", "Site title",
         "The name of the site, drawn by the site name widget on every page.",
-        120, "site", 0},
+        120, "site", 0, NULL},
     {GDEFCORE_SETTING_TAGLINE, "text", "", "Tagline",
         "A short line under the name of the site. Empty shows none.", 200,
-        "site", 0},
+        "site", 0, NULL},
     {GDEFCORE_SETTING_LANGUAGES, "text", "en", "Languages",
         "The languages of the site, the default first, separated by spaces.",
-        0, "language", 0},
+        0, "language", 0, NULL},
     {GDEFCORE_SETTING_LANGUAGE_METHODS, "text",
         GDEFCORE_LANGUAGE_METHODS_DEFAULT, "Language methods",
         "How a visitor's language is chosen: method names separated by spaces, "
         "the first asked first. Empty shows every visitor the default.",
-        0, "language", 0},
+        0, "language", 0, NULL},
     {GDEFCORE_SETTING_LANGUAGE_PREFIXES, "text", "", "Language path prefixes",
         "Path prefixes to use instead of the tags, as tag=prefix separated by "
         "spaces.",
-        0, "language", 0},
+        0, "language", 0, NULL},
     {GDEFCORE_SETTING_LANGUAGE_HOSTS, "text", "", "Language hosts",
         "The host each language is served at, as tag=host or tag=host:port "
         "separated by spaces. It is this environment's own.",
-        1024, "language", 1},
+        1024, "language", 1, NULL},
     {GDEFCORE_SETTING_LANGUAGE_COPIES, "boolean", "true",
         "Saved language copies",
         "Keep a ready-made copy of translated, indexed text for each declared "
         "language, so lists sort and filter it quickly. Off saves space and "
         "writes.",
-        0, "language", 0},
+        0, "language", 0, NULL},
+    {GDEFCORE_SETTING_VIEW_ROW_BUDGET, "number", "10000", "View row budget",
+        "The most rows, list items among them, one view run returns. A view "
+        "that has more is refused, never cut.",
+        0, "site", 0, "1"},
 };
 
 /* ---- the value rules ---------------------------------------------------------- */
@@ -465,7 +471,8 @@ static GDEFCORE_Result defs_load(GDEFCORE_Catalog * catalog,
     s->label_len = strlen(kBuiltin[i].label);
     s->description = kBuiltin[i].description;
     s->description_len = strlen(kBuiltin[i].description);
-    s->minimum = "";
+    s->minimum = kBuiltin[i].minimum == NULL ? "" : kBuiltin[i].minimum;
+    s->minimum_len = strlen(s->minimum);
     s->maximum = "";
     s->max_length = kBuiltin[i].max_length;
     s->builtin = 1;

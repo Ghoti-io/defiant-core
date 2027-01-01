@@ -1357,6 +1357,8 @@ const Listed kListed[] = {
     {"gdefcore_siteasset_may_edit", "decision: yes or no"},
     {"gdefcore_view_may_edit", "decision: yes or no"},
     {"gdefcore_viewdef_may_run", "decision: yes or no"},
+    {"gdefcore_viewrun", "Oracle.* through the g:viewrun.notes probe (a hidden note shows in neither the page nor the total) and ViewRun.EveryNotFoundIsTheSameAnswer: the run's rows come from one query with the reader's access rules in it (AccessRuns.*), and its page is drawn from those rows alone"},
+    {"gdefcore_viewrun_def", "Oracle.* through the g:viewrun.notes probe, and ViewRun.ARunByNameAndByDefinitionDrawTheSamePage: gdefcore_viewrun of a definition built in code"},
     {"gdefcore_region_may_edit", "decision: yes or no"},
     {"gdefcore_settings_export", "Moves.TheExportCarriesTheChangedSettingsAndNoLocalOne: the site's changed settings, which are configuration and never an entity field; an environment-local value is not in it"},
     {"gdefcore_message_take", "Message.AMessageIsShownOnceAndNeverToAnotherSession: the session's own messages, which are text a handler left and never an entity field; a request with no bound session is refused"},

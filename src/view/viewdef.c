@@ -502,10 +502,11 @@ static GDEFCORE_Result stored_ids(GDEFCORE_Catalog * catalog, char *** ids,
   return gdefcore_entity_ids(catalog, kType, sizeof kType - 1, ids, count);
 }
 
-/* The committed view called @p name: ::GDEFCORE_ERR_INVALID when there is
- * none. */
-static GDEFCORE_Result find(GDEFCORE_Catalog * catalog, const char * name,
-    size_t name_len, char id[GDEFCORE_PUBLIC_ID_LEN + 1]) {
+/* The committed view called @p name as @p view reads it:
+ * ::GDEFCORE_ERR_INVALID when there is none. */
+static GDEFCORE_Result find(GDEFCORE_Catalog * catalog, int view,
+    const char * name, size_t name_len,
+    char id[GDEFCORE_PUBLIC_ID_LEN + 1]) {
   char ** ids = NULL;
   size_t count = 0;
   size_t i;
@@ -514,8 +515,7 @@ static GDEFCORE_Result find(GDEFCORE_Catalog * catalog, const char * name,
   for (i = 0; rc == GDEFCORE_OK && !found && i < count; i++) {
     char * got = NULL;
     size_t n = 0;
-    rc = stored_name(catalog, NULL, GDEFCORE_VIEW_CURRENT, ids[i],
-        strlen(ids[i]), &got, &n);
+    rc = stored_name(catalog, NULL, view, ids[i], strlen(ids[i]), &got, &n);
     if (rc == GDEFCORE_OK && got != NULL &&
         gdefcore_ent_span_eq(got, n, name, name_len) &&
         strlen(ids[i]) == GDEFCORE_PUBLIC_ID_LEN) {
@@ -528,7 +528,8 @@ static GDEFCORE_Result find(GDEFCORE_Catalog * catalog, const char * name,
   return rc == GDEFCORE_OK && !found ? GDEFCORE_ERR_INVALID : rc;
 }
 
-GDEFCORE_Result gdefcore_viewdef_get(GDEFCORE_Catalog * catalog,
+/* The view called @p name as @p view reads it. */
+static GDEFCORE_Result get_as(GDEFCORE_Catalog * catalog, int view,
     const char * name, size_t name_len, GDEFCORE_ViewDef ** out_def) {
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];
   GDEFCORE_Result rc;
@@ -536,12 +537,21 @@ GDEFCORE_Result gdefcore_viewdef_get(GDEFCORE_Catalog * catalog,
     return GDEFCORE_ERR_INVALID;
   }
   *out_def = NULL;
-  rc = find(catalog, name, name_len, id);
+  rc = find(catalog, view, name, name_len, id);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  return load(catalog, NULL, GDEFCORE_VIEW_CURRENT, id, GDEFCORE_PUBLIC_ID_LEN,
-      out_def);
+  return load(catalog, NULL, view, id, GDEFCORE_PUBLIC_ID_LEN, out_def);
+}
+
+GDEFCORE_Result gdefcore_viewdef_get(GDEFCORE_Catalog * catalog,
+    const char * name, size_t name_len, GDEFCORE_ViewDef ** out_def) {
+  return get_as(catalog, GDEFCORE_VIEW_CURRENT, name, name_len, out_def);
+}
+
+GDEFCORE_Result gdefcore_viewdef_published(GDEFCORE_Catalog * catalog,
+    const char * name, size_t name_len, GDEFCORE_ViewDef ** out_def) {
+  return get_as(catalog, GDEFCORE_VIEW_PUBLISHED, name, name_len, out_def);
 }
 
 void gdefcore_viewdef_names_free(GDEFCORE_Catalog * catalog, char ** names,
@@ -844,7 +854,7 @@ GDEFCORE_Result gdefcore_viewdef_stage(GDEFCORE_Changeset * changeset,
     rc = staged_id(catalog, changeset, def->name, def->name_len, id, &found);
   }
   if (rc == GDEFCORE_OK && !found) {
-    rc = find(catalog, def->name, def->name_len, id);
+    rc = find(catalog, GDEFCORE_VIEW_CURRENT, def->name, def->name_len, id);
     /* A view this changeset deletes is gone: the name is a new one's. */
     if (rc == GDEFCORE_ERR_INVALID ||
         (rc == GDEFCORE_OK && cleared_in(changeset, id))) {
