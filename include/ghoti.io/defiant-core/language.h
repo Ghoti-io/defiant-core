@@ -110,7 +110,9 @@ GDEFCORE_API GDEFCORE_Result gdefcore_language_default(
  * A changeset that writes a setting says which chains are wanted, in its own
  * write. **Nothing is built until a host calls
  * gdefcore_language_copies_run()**: the library owns no loop, as with
- * gdefcore_schedule_run(). Until a copy is ready, reads resolve the chain as
+ * gdefcore_schedule_run(). In the web host (defiant-web) it is
+ * gdefweb_server_maintain() that calls it, for each tenant in turn, and the
+ * `defiant` program that calls that. Until a copy is ready, reads resolve the chain as
  * they always have.
  * @{
  */

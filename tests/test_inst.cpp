@@ -41,12 +41,15 @@
 #include <unistd.h>
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
 namespace {
 
 const uint64_t kLife = 3600;
+/* The tenant of the registry's own records. */
+const uint8_t kRegistry[] = {0x02};
 
 const char * Plant() {
   const char * plant = getenv("GHOTI_INST_PLANT");
@@ -828,6 +831,161 @@ TEST_F(Inst, Gate) {
   gdefcore_catalog_destroy(seen);
   gdefcore_catalog_destroy(catalog_a);
   gdefcore_inst_destroy(inst);
+}
+
+namespace {
+
+/* Rewrite the status of the tenant @p id in the registry, as nothing in the
+ * library does yet: its record is a line per field, the value in hex. */
+void SetStatus(GDEFSTOR_Store * registry, const char * id,
+    const std::string & status) {
+  GDEFSTOR_RecordList * list = NULL;
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_record_list(registry, (const char *)kRegistry, sizeof kRegistry,
+          "core.tenant", 11, "", 0, 0, GDEFSTOR_RECORD_MAX_PAGE, &list));
+  std::string record;
+  for (size_t i = 0; i < gdefstor_record_list_count(list); i++) {
+    const char * key = NULL;
+    const uint8_t * bytes = NULL;
+    size_t key_len = 0;
+    size_t len = 0;
+    ASSERT_EQ(GDEFSTOR_OK,
+        gdefstor_record_list_item(
+            list, i, &key, &key_len, &bytes, &len, NULL, NULL));
+    if (std::string(key, key_len) == id) {
+      record.assign((const char *)bytes, len);
+    }
+  }
+  gdefstor_record_list_free(list);
+  const size_t at = record.find("\nstatus ");
+  ASSERT_NE(std::string::npos, at);
+  const size_t end = record.find('\n', at + 1);
+  record.replace(at + 8, end - at - 8,
+      HexEncode((const uint8_t *)status.data(), status.size()));
+  GDEFSTOR_Write * write = NULL;
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_write_begin(registry, (const char *)kRegistry, sizeof kRegistry,
+          NULL, &write));
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_record_put(write, "core.tenant", 11, id, strlen(id),
+          GDEFCORE_SCHEMA_CORE_STAMP, sizeof GDEFCORE_SCHEMA_CORE_STAMP - 1,
+          (const uint8_t *)record.data(), record.size()));
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_write_commit(write));
+}
+
+std::set<std::string> Listed(GDEFCORE_Inst * inst) {
+  char ** ids = NULL;
+  size_t n = 0;
+  std::set<std::string> out;
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_inst_tenants(inst, &ids, &n));
+  for (size_t i = 0; i < n; i++) {
+    out.insert(ids[i]);
+  }
+  EXPECT_EQ(n, out.size());
+  gdefcore_inst_tenants_free(inst, ids, n);
+  return out;
+}
+
+}  // namespace
+
+TEST_F(Inst, TheActiveTenantsAreListedAndNoOther) {
+  GDEFCORE_Inst * inst = NULL;
+  char first[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char placed[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char suspended[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char deleted[GDEFCORE_PUBLIC_ID_LEN + 1];
+  const std::string where = Tmp("placed");
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_open(
+          registry_, site_, root_, sizeof root_, "", 0, NULL, &inst));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_default(inst, first));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_tenant_create(
+          inst, "placed", 6, where.data(), where.size(), placed));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_tenant_create(inst, "held", 4, "", 0, suspended));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_tenant_create(inst, "gone", 4, "", 0, deleted));
+  EXPECT_EQ(std::set<std::string>({first, placed, suspended, deleted}),
+      Listed(inst));
+  gdefcore_inst_destroy(inst);
+  SetStatus(registry_, suspended, "suspended");
+  SetStatus(registry_, deleted, "deleted");
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_open(
+          registry_, site_, root_, sizeof root_, "", 0, NULL, &inst));
+  EXPECT_EQ(std::set<std::string>({first, placed}), Listed(inst));
+  gdefcore_inst_destroy(inst);
+}
+
+TEST_F(Inst, ATenantsSubjectsAreItsOwnAndOpenedOnce) {
+  GDEFCORE_Inst * inst = NULL;
+  GDEFSTOR_KeyStore * keys = NULL;
+  GDEFSTOR_KeyCipher cipher;
+  char id_a[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char id_b[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char subject[GDEFCORE_PUBLIC_ID_LEN + 1];
+  GDEFCORE_Subjects * a = NULL;
+  GDEFCORE_Subjects * b = NULL;
+  GDEFCORE_Subjects * again = NULL;
+
+  /* Without a key store there are none, and that is not an error. */
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_open(
+          registry_, site_, root_, sizeof root_, "", 0, NULL, &inst));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_default(inst, id_a));
+  a = (GDEFCORE_Subjects *)inst;
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_inst_tenant_subjects(inst, id_a, strlen(id_a), &a));
+  EXPECT_EQ(nullptr, a);
+  gdefcore_inst_destroy(inst);
+
+  gdefcore_subject_cipher(&cipher);
+  ASSERT_EQ(GDEFSMEMORY_OK,
+      gdefsmemory_keystore_create(NULL, &cipher, &keys));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_open_keys(registry_, site_, keys, root_, sizeof root_, "",
+          0, NULL, &inst));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_tenant_create(inst, "bee", 3, "", 0, id_b));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_tenant_subjects(inst, id_a, strlen(id_a), &a));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_tenant_subjects(inst, id_b, strlen(id_b), &b));
+  ASSERT_NE(nullptr, a);
+  ASSERT_NE(nullptr, b);
+  EXPECT_NE(a, b);
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_tenant_subjects(inst, id_a, strlen(id_a), &again));
+  EXPECT_EQ(a, again);
+  again = b;
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_inst_tenant_subjects(inst, "nobody", 6, &again));
+  EXPECT_EQ(b, again);
+
+  /* A subject of one tenant's is nothing to the other's keys. */
+  char * sealed = NULL;
+  size_t sealed_len = 0;
+  uint8_t mac[GDEFCORE_SUBJECT_MAC_LEN];
+  char * plain = NULL;
+  size_t plain_len = 0;
+  int erased = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_subject_create(a, subject));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_subject_seal(a, subject, strlen(subject), "email", 5, "secret",
+          6, &sealed, &sealed_len, mac));
+  EXPECT_NE(GDEFCORE_OK,
+      gdefcore_subject_open_value(b, subject, strlen(subject), "email", 5,
+          sealed, sealed_len, &plain, &plain_len, &erased));
+  EXPECT_EQ(nullptr, plain);
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_subject_open_value(a, subject, strlen(subject), "email", 5,
+          sealed, sealed_len, &plain, &plain_len, &erased));
+  EXPECT_EQ("secret", std::string(plain, plain_len));
+  gdefcore_subject_free(a, plain);
+  gdefcore_subject_free(a, sealed);
+  gdefcore_inst_destroy(inst);
+  gdefstor_keystore_destroy(keys);
 }
 
 int main(int argc, char ** argv) {

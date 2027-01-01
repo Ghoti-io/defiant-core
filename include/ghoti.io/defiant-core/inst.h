@@ -26,7 +26,11 @@
  * One subsystem. An installation has its own store and its own keyring.
  * It is not a site tenant. The first open of an empty installation creates
  * one default tenant. A second tenant gets its own storage key, keyring
- * and catalog. The directory answers one resolution key. It has no list.
+ * and catalog. The directory answers one resolution key; a host that does work
+ * for every tenant lists the active ones (gdefcore_inst_tenants()).
+ *
+ * An installation is not safe to use from two threads at once: a caller that
+ * shares one serializes its calls.
  */
 
 #ifndef GHOTI_IO_GDEFCORE_INST_H
@@ -37,6 +41,7 @@
 #include <ghoti.io/defiant-core/core.h>
 #include <ghoti.io/defiant-core/account.h>
 #include <ghoti.io/defiant-core/entity.h>
+#include <ghoti.io/defiant-core/subject.h>
 #include <ghoti.io/defiant-storage/core.h>
 #include <ghoti.io/defiant-storage/keystore.h>
 #include <stddef.h>
@@ -219,6 +224,47 @@ GDEFCORE_API GDEFCORE_Keyring * gdefcore_inst_keyring(GDEFCORE_Inst * inst);
  */
 GDEFCORE_API GDEFCORE_Keyring * gdefcore_inst_tenant_keyring(
     GDEFCORE_Inst * inst, const char * id, size_t id_len);
+
+/**
+ * @brief The ids of the tenants whose status is `active`, as this
+ * installation holds them, in no order a caller may rely on.
+ *
+ * For a host's own work over every tenant, such as
+ * gdefcore_language_copies_run(). It is not for answering a request, which
+ * names its tenant (gdefcore_inst_resolve()).
+ *
+ * @param out_ids Receives @p out_count public ids, each NUL-terminated. Free
+ *   with gdefcore_inst_tenants_free(). Not written on failure.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_inst_tenants(const GDEFCORE_Inst * inst,
+    char *** out_ids, size_t * out_count);
+
+/** @brief Free a list from gdefcore_inst_tenants(). NULL is ignored. */
+GDEFCORE_API void gdefcore_inst_tenants_free(const GDEFCORE_Inst * inst,
+    char ** ids, size_t count);
+
+/**
+ * @brief The tenant's subjects, over the installation's key store and its
+ * site store, for gdefcore_catalog_bind_subjects().
+ *
+ * Opened by the first call for the tenant (gdefcore_subject_open(), with the
+ * tenant's storage key and keyring) and kept until the installation is
+ * destroyed, which destroys them: every call gives the same object, and no two
+ * tenants share one. Borrowed.
+ *
+ * Opening replays the tenant's erasure ledger into the site store, which
+ * writes there. So a host that must not touch a tenant waiting for a
+ * migration asks gdefcore_schema_status() first.
+ *
+ * @param out_subjects Receives the subjects, or NULL for an installation with
+ *   no key store (gdefcore_inst_open()). Not written on failure.
+ * @return ::GDEFCORE_OK; ::GDEFCORE_ERR_INVALID for an id that is not a
+ *   tenant's; or why the subjects could not be opened, which a later call
+ *   tries again.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_inst_tenant_subjects(
+    GDEFCORE_Inst * inst, const char * id, size_t id_len,
+    GDEFCORE_Subjects ** out_subjects);
 
 /**
  * @brief Record one ::GDEFSTOR_Limits field on the tenant.

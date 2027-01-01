@@ -388,6 +388,10 @@
 #define gdefcore_inst_storage_key GHOTIIO_DEFCORE(gdefcore_inst_storage_key)
 #define gdefcore_inst_tenant_create GHOTIIO_DEFCORE(gdefcore_inst_tenant_create)
 #define gdefcore_inst_tenant_keyring GHOTIIO_DEFCORE(gdefcore_inst_tenant_keyring)
+#define gdefcore_inst_tenant_subjects                                          \
+  GHOTIIO_DEFCORE(gdefcore_inst_tenant_subjects)
+#define gdefcore_inst_tenants GHOTIIO_DEFCORE(gdefcore_inst_tenants)
+#define gdefcore_inst_tenants_free GHOTIIO_DEFCORE(gdefcore_inst_tenants_free)
 #define gdefcore_inst_text_free GHOTIIO_DEFCORE(gdefcore_inst_text_free)
 #define gdefcore_keyring_adopt GHOTIIO_DEFCORE(gdefcore_keyring_adopt)
 #define gdefcore_keyring_create GHOTIIO_DEFCORE(gdefcore_keyring_create)

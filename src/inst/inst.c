@@ -112,6 +112,8 @@ struct TenantSlot {
   char * limits;
   size_t limits_len;
   GDEFCORE_Keyring * keyring;
+  /* Opened on first use (gdefcore_inst_tenant_subjects()). */
+  GDEFCORE_Subjects * subjects;
 };
 
 struct GDEFCORE_Inst_Config {
@@ -828,6 +830,7 @@ static void slot_clear(const GDEFCORE_Allocator * alloc, struct TenantSlot * slo
   gcu_allocator_free(alloc, slot->status);
   gcu_allocator_free(alloc, slot->resolution);
   gcu_allocator_free(alloc, slot->limits);
+  gdefcore_subject_destroy(slot->subjects);
   gdefcore_keyring_destroy(slot->keyring);
   wipe(slot->storage, sizeof slot->storage);
   memset(slot, 0, sizeof *slot);
@@ -1324,6 +1327,71 @@ GDEFCORE_Keyring * gdefcore_inst_tenant_keyring(GDEFCORE_Inst * inst,
     return NULL;
   }
   return slot->keyring;
+}
+
+GDEFCORE_Result gdefcore_inst_tenants(const GDEFCORE_Inst * inst,
+    char *** out_ids, size_t * out_count) {
+  char ** ids;
+  size_t n = 0;
+  size_t i;
+  if (inst == NULL || out_ids == NULL || out_count == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  ids = (char **)mem(inst->alloc, (inst->nslots + 1) * sizeof *ids);
+  if (ids == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  for (i = 0; i < inst->nslots; i++) {
+    const struct TenantSlot * slot = &inst->slots[i];
+    if (!same(slot->status, slot->status_len, kActive, strlen(kActive))) {
+      continue;
+    }
+    ids[n] = dup_n(inst->alloc, slot->id, GDEFCORE_PUBLIC_ID_LEN);
+    if (ids[n] == NULL) {
+      gdefcore_inst_tenants_free(inst, ids, n);
+      return GDEFCORE_ERR_OOM;
+    }
+    n += 1;
+  }
+  *out_ids = ids;
+  *out_count = n;
+  return GDEFCORE_OK;
+}
+
+void gdefcore_inst_tenants_free(const GDEFCORE_Inst * inst, char ** ids,
+    size_t count) {
+  size_t i;
+  if (inst == NULL || ids == NULL) {
+    return;
+  }
+  for (i = 0; i < count; i++) {
+    gcu_allocator_free(inst->alloc, ids[i]);
+  }
+  gcu_allocator_free(inst->alloc, ids);
+}
+
+GDEFCORE_Result gdefcore_inst_tenant_subjects(GDEFCORE_Inst * inst,
+    const char * id, size_t id_len, GDEFCORE_Subjects ** out_subjects) {
+  struct TenantSlot * slot;
+  if (inst == NULL || out_subjects == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  slot = find_id(inst, id, id_len);
+  if (slot == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  if (inst->keys != NULL && slot->subjects == NULL) {
+    GDEFCORE_Subjects * opened = NULL;
+    GDEFCORE_Result rc = gdefcore_subject_open(inst->keys, inst->site,
+        slot->storage, kKeyBytes, inst->root, sizeof inst->root, slot->keyring,
+        inst->alloc, &opened);
+    if (rc != GDEFCORE_OK) {
+      return rc;
+    }
+    slot->subjects = opened;
+  }
+  *out_subjects = slot->subjects;
+  return GDEFCORE_OK;
 }
 
 static GDEFCORE_Result rewrite_limits(GDEFCORE_Inst * inst, struct TenantSlot * slot,
