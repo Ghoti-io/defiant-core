@@ -55,6 +55,12 @@
  * where given, the caller's GDEFCORE_ViewRun_Options::list_cap, which
  * replaces both, upward too.
  *
+ * **Personal values** are opened, for a page that is drawn, with the subjects
+ * bound to the catalog (gdefcore_catalog_bind_subjects()), each subject
+ * recorded on the request. An erased one reads ::GDEFCORE_SUBJECT_ERASED; with
+ * no subjects bound the value is empty, never the ciphertext. A stored value
+ * that does not open is ::GDEFCORE_ERR_CORRUPT.
+ *
  * **The fragment cache** (render.h) is the caller's, and optional. A page is
  * looked for under its render key after the fetch, and kept there when it was
  * drawn. A page found records on the request the subjects the kept fragment

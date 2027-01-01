@@ -187,6 +187,8 @@ typedef struct VdQuery {
   uint64_t cap;         /* the caller's, over every list; 0: none */
   uint64_t default_cap; /* what a list without one was given */
   uint64_t row_budget;
+  /* Personal values can be opened: the run had subjects. */
+  int opens;
   int uses_now; /* a condition of the definition reads the time */
   int64_t now;
 } VdQuery;
@@ -273,10 +275,21 @@ typedef struct VdRows {
  * records in batches, and what they refuse is taken out. @p result is taken
  * and freed, whatever the answer, and the values it takes out are wiped
  * first. The request's batch is replaced. Free with gdefcore_viewdef_rows_free().
- * Personal values are still sealed. */
+ * Personal values are still sealed (gdefcore_viewdef_open()). */
 GDEFCORE_Result gdefcore_viewdef_fetched(GDEFCORE_Catalog * catalog,
     const VdQuery * query, GDEFSTOR_NestedResult * result, VdRows ** out);
 
+/* Open every sealed cell of @p rows, which the post-fetch step left for the
+ * reader, with the catalog's subjects: each becomes the plaintext, as text, or
+ * ::GDEFCORE_SUBJECT_ERASED, and each subject decrypted is recorded on
+ * VdQuery::request. With no subjects bound the cell is empty. A value that
+ * does not open under its subject's key is ::GDEFCORE_ERR_CORRUPT, and the
+ * rows are then only for freeing. */
+GDEFCORE_Result gdefcore_viewdef_open(GDEFCORE_Catalog * catalog,
+    const VdQuery * query, VdRows * rows);
+
+/* Free @p rows, every byte of it overwritten first: it holds what was
+ * decrypted. */
 void gdefcore_viewdef_rows_free(GDEFCORE_Catalog * catalog, VdRows * rows);
 
 #ifdef __cplusplus

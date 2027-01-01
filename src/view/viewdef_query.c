@@ -1435,6 +1435,7 @@ static GDEFCORE_Result depend(GDEFCORE_Catalog * catalog, const VdRequest * q,
   out->cap = q->cap;
   out->default_cap = q->default_cap == 0 ? kDefaultCap : q->default_cap;
   out->row_budget = q->row_budget;
+  out->opens = q->subjects != NULL;
   languages = (GDEFSTOR_QueryLanguage *)gdefcore_plan_memory(out->plan,
       (q->language_count + 1) * sizeof *languages);
   if (languages == NULL) {

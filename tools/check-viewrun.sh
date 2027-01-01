@@ -5,8 +5,8 @@
 # This file is part of Ghoti.io Defiant Core.
 #
 # The view run gate: a run serves the published view, refuses and never cuts,
-# gives one answer for everything a reader may not have, and keeps no page it
-# should not.
+# gives one answer for everything a reader may not have, keeps no page it
+# should not, and gives a personal value to nobody it should not.
 #
 # Runs testViewrun on the real tree, then plants each defect in a COPY of the
 # source by an exact text edit and requires the named test to fail:
@@ -24,6 +24,12 @@
 #   hit-records-no-subjects       a kept page loses its subjects
 #   erasure-check-after-put-gone  an erased subject's page stays kept
 #   put-under-the-first-key       the key taken before the draw keeps the page
+#   subject-not-recorded          a page does not say whose values it holds
+#   ciphertext-with-no-subjects   a catalog without keys is given ciphertext
+#   bad-value-is-not-found        a value that does not open reads as a 404
+#   key-forgets-the-subjects      a page drawn with keys serves one without
+#   rows-not-wiped                plaintext stays in freed memory
+#   erased-during-draw-kept       a person erased during the draw stays cached
 #
 # Usage: check-viewrun.sh <make> <build-dir> [make args]
 
@@ -111,5 +117,41 @@ plant put-under-the-first-key "$R" testViewrun \
   rc = gdefcore_viewdraw_key(catalog, query, &out->key, &out->key_len);
   if' \
   '  if'
+
+A=src/view/viewdef_access.c
+P=Backends/Personal
+
+plant subject-not-recorded "$A" testViewrun \
+  "$P.AValueIsOpenedOnlyForWhoMayReadIt/0," \
+  'rc = gdefcore_request_record_subject(query->request, subject,
+        subject_len);' \
+  'rc = GDEFCORE_OK;'
+
+plant ciphertext-with-no-subjects "$A" testViewrun \
+  "$P.ACatalogWithoutSubjectsShowsNothingOfThem/0," \
+  '        empty_cell(cell);' \
+  '        cell->value.subject = NULL;
+        cell->value.type = GDEFSTOR_FIELD_TEXT;
+        (void)empty_cell;'
+
+plant bad-value-is-not-found "$A" testViewrun \
+  "$P.AValueThatDoesNotOpenFailsTheRun/0," \
+  'return rc == GDEFCORE_ERR_INVALID ? GDEFCORE_ERR_CORRUPT : rc;' \
+  'return rc;'
+
+plant key-forgets-the-subjects src/render/viewdraw.c testViewrun \
+  "$P.ACatalogWithoutSubjectsShowsNothingOfThem/0," \
+  '  put_number(&h, query->opens != 0);' \
+  ''
+
+plant rows-not-wiped "$A" testViewrun \
+  "$P.WhatWasDecryptedIsOverwrittenWhenItsRowsAreFreed/0," \
+  'wiping = gcu_allocator_wiping_over(catalog->alloc);' \
+  'wiping = *catalog->alloc;'
+
+plant erased-during-draw-kept "$R" testViewrun \
+  "$P.APersonErasedWhileThePageIsDrawnLeavesNothingKept/0," \
+  '    drop_erased(catalog, request, cache);' \
+  '    (void)drop_erased;'
 
 plant_finish

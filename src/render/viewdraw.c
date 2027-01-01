@@ -39,6 +39,7 @@
 #include <ghoti.io/defiant-core/view.h>
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/defiant-storage/model.h>
+#include <ghoti.io/security/secret.h>
 #include <ghoti.io/security/sha256.h>
 
 #include <stdint.h>
@@ -365,6 +366,8 @@ static GLTANG_ValueRef cell_value(Draw * b, const VdCell * cell, int scale) {
     return null_of(b);
   }
   out = text_of(b, text.p, text.n);
+  /* It may be a person's plaintext. */
+  gsec_wipe(text.p, text.n);
   gcu_allocator_free(b->catalog->alloc, text.p);
   return out;
 }
@@ -689,6 +692,8 @@ GDEFCORE_Result gdefcore_viewdraw_key(GDEFCORE_Catalog * catalog,
   put_number(&h, query->cap);
   put_number(&h, query->default_cap);
   put_number(&h, query->row_budget);
+  /* A page drawn with the keys shows what one drawn without them does not. */
+  put_number(&h, query->opens != 0);
   put_number(&h, query->action_count);
   for (i = 0; i < query->action_count; i++) {
     put_name(&h, query->actions[i]);

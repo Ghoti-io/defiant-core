@@ -30,10 +30,14 @@
  * Callbacks are asked about a page's records in batches, never row by row:
  * the request's batch is set to the ids, and the answers are then asked one
  * by one from the memo that call filled.
+ *
+ * What is left sealed is then opened (gdefcore_viewdef_open()). Everything a
+ * result holds is overwritten when it is freed.
  */
 
 #include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/module.h>
+#include <ghoti.io/defiant-core/subject.h>
 
 #include "../entity/entity_internal.h"
 #include "viewdef_query.h"
@@ -56,7 +60,9 @@ typedef union Kept {
 
 typedef struct Out {
   VdRows rows; /* first: what the caller holds */
-  const GDEFCORE_Allocator * alloc;
+  /* The catalog's allocator, overwriting each block as it is released: the
+   * blocks hold what a personal value decrypts to. */
+  GCU_Allocator alloc;
   Kept * blocks;
 } Out;
 
@@ -94,15 +100,23 @@ typedef struct Fetch {
   GDEFCORE_Result rc;
 } Fetch;
 
-static void * keep(Fetch * f, size_t size) {
-  Kept * b = (Kept *)gcu_allocator_calloc(f->out->alloc, 1, sizeof *b + size);
+/* A zeroed block of the result's, or NULL. */
+static void * block(Out * out, size_t size) {
+  Kept * b = (Kept *)gcu_allocator_calloc(&out->alloc, 1, sizeof *b + size);
   if (b == NULL) {
-    f->rc = GDEFCORE_ERR_OOM;
     return NULL;
   }
-  b->next = f->out->blocks;
-  f->out->blocks = b;
+  b->next = out->blocks;
+  out->blocks = b;
   return b + 1;
+}
+
+static void * keep(Fetch * f, size_t size) {
+  void * b = block(f->out, size);
+  if (b == NULL) {
+    f->rc = GDEFCORE_ERR_OOM;
+  }
+  return b;
 }
 
 static GDEFSTOR_NestedValue value_at(Fetch * f, size_t row, size_t column) {
@@ -591,6 +605,7 @@ static void read_rows(Fetch * f) {
 GDEFCORE_Result gdefcore_viewdef_fetched(GDEFCORE_Catalog * catalog,
     const VdQuery * query, GDEFSTOR_NestedResult * result, VdRows ** out) {
   Fetch f;
+  GCU_Allocator wiping;
   if (catalog == NULL || query == NULL || result == NULL || out == NULL) {
     gdefstor_nested_result_free(result);
     return GDEFCORE_ERR_INVALID;
@@ -602,11 +617,12 @@ GDEFCORE_Result gdefcore_viewdef_fetched(GDEFCORE_Catalog * catalog,
   f.q = query;
   f.result = result;
   f.n = gdefstor_nested_result_rows(result);
-  f.out = (Out *)gcu_allocator_calloc(catalog->alloc, 1, sizeof *f.out);
+  wiping = gcu_allocator_wiping_over(catalog->alloc);
+  f.out = (Out *)gcu_allocator_calloc(&wiping, 1, sizeof *f.out);
   if (f.out == NULL) {
     f.rc = GDEFCORE_ERR_OOM;
   } else {
-    f.out->alloc = catalog->alloc;
+    f.out->alloc = wiping;
     f.out->rows.memory = f.out;
     f.out->rows.has_total =
         gdefstor_nested_result_total(result, &f.out->rows.total);
@@ -638,17 +654,107 @@ GDEFCORE_Result gdefcore_viewdef_fetched(GDEFCORE_Catalog * catalog,
   return GDEFCORE_OK;
 }
 
+/* Nothing of a personal value for a reader with no key to it. */
+static void empty_cell(VdCell * cell) {
+  memset(&cell->value, 0, sizeof cell->value);
+  cell->language = NULL;
+  cell->language_len = 0;
+}
+
+/* The plaintext of sealed @p cell of shown field @p field, into the result. */
+static GDEFCORE_Result open_cell(GDEFCORE_Subjects * subjects,
+    const VdQuery * query, Out * out, size_t field, VdCell * cell) {
+  const VdLeaf * leaf = &query->view->fields[field].leaf;
+  /* The path of the field in its record's type, which the value was sealed
+   * under; a list's own item is named by the list's field. */
+  const char * path = leaf->field[0] != '\0'
+      ? leaf->field
+      : query->view->nodes[leaf->node].field;
+  const char * subject = (const char *)cell->value.subject;
+  size_t subject_len = cell->value.subject_len;
+  char * plain = NULL;
+  uint8_t * copy;
+  size_t len = 0;
+  int erased = 0;
+  GDEFCORE_Result rc;
+  if (subject == NULL || subject_len == 0 || cell->value.bytes == NULL) {
+    return GDEFCORE_ERR_CORRUPT; /* a personal value is never stored without */
+  }
+  rc = gdefcore_subject_open_value(subjects, subject, subject_len, path,
+      strlen(path), (const char *)cell->value.bytes, cell->value.len, &plain,
+      &len, &erased);
+  if (rc != GDEFCORE_OK) {
+    /* The stored value or the key store is wrong, not the reader's question. */
+    return rc == GDEFCORE_ERR_INVALID ? GDEFCORE_ERR_CORRUPT : rc;
+  }
+  copy = (uint8_t *)block(out, len + 1);
+  if (copy != NULL && len > 0) {
+    memcpy(copy, plain, len);
+  }
+  if (plain != NULL && len > 0) {
+    gsec_wipe(plain, len);
+  }
+  gdefcore_subject_free(subjects, plain);
+  if (copy == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  if (!erased) {
+    rc = gdefcore_request_record_subject(query->request, subject,
+        subject_len);
+  }
+  memset(&cell->value, 0, sizeof cell->value);
+  cell->value.type = GDEFSTOR_FIELD_TEXT;
+  cell->value.bytes = copy;
+  cell->value.len = len;
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_viewdef_open(GDEFCORE_Catalog * catalog,
+    const VdQuery * query, VdRows * rows) {
+  GDEFCORE_Subjects * subjects;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  size_t r;
+  size_t i;
+  if (catalog == NULL || query == NULL || query->request == NULL ||
+      rows == NULL || rows->memory == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  subjects = gdefcore_catalog_subjects(catalog);
+  for (r = 0; rc == GDEFCORE_OK && r < rows->count; r++) {
+    VdCell * cells = (VdCell *)(uintptr_t)rows->rows[r].cells;
+    for (i = 0; rc == GDEFCORE_OK && i < rows->cell_count; i++) {
+      const VdLeaf * leaf = &query->view->fields[i].leaf;
+      VdCell * cell = &cells[i];
+      /* A value of a personal field with no subject beside it is wrong, and
+       * is not passed on as it is. */
+      if (cell->value.type == 0 ||
+          (cell->value.subject == NULL &&
+              !(leaf->personal && leaf->fact == kFactNone))) {
+        continue;
+      }
+      if (subjects == NULL) {
+        empty_cell(cell);
+      } else {
+        rc = open_cell(subjects, query, (Out *)rows->memory, i, cell);
+      }
+    }
+  }
+  return rc;
+}
+
 void gdefcore_viewdef_rows_free(GDEFCORE_Catalog * catalog, VdRows * rows) {
+  GCU_Allocator alloc;
   Out * out;
   (void)catalog;
   if (rows == NULL) {
     return;
   }
   out = (Out *)rows->memory;
+  alloc = out->alloc;
   while (out->blocks != NULL) {
     Kept * next = out->blocks->next;
-    gcu_allocator_free(out->alloc, out->blocks);
+    gcu_allocator_free(&alloc, out->blocks);
     out->blocks = next;
   }
-  gcu_allocator_free(out->alloc, out);
+  gcu_allocator_free(&alloc, out);
 }

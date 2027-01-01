@@ -23,7 +23,7 @@
  *
  * A view run (viewrun.h): prepare, the one data statement, what the callbacks
  * take out, the budgets, then the page: its render key, the cache, and on a
- * miss the draw, the key again and the put.
+ * miss the personal values opened, the draw, the key again and the put.
  */
 
 #include <ghoti.io/defiant-core/entity.h>
@@ -186,7 +186,7 @@ static GDEFCORE_Result kept_page(GDEFCORE_Catalog * catalog,
 }
 
 static GDEFCORE_Result page(GDEFCORE_Catalog * catalog,
-    const VdQuery * query, const VdRows * rows,
+    const VdQuery * query, VdRows * rows,
     GDEFCORE_FragmentCache * cache, GDEFCORE_ViewRun_Result * out) {
   GDEFCORE_Request * request = query->request;
   int found = 0;
@@ -201,6 +201,11 @@ static GDEFCORE_Result page(GDEFCORE_Catalog * catalog,
     if (rc != GDEFCORE_OK || found) {
       return rc;
     }
+  }
+  /* Only a page that is drawn decrypts. */
+  rc = gdefcore_viewdef_open(catalog, query, rows);
+  if (rc != GDEFCORE_OK) {
+    return rc;
   }
   rc = gdefcore_viewdraw(catalog, query, rows, 0, &out->body, &out->body_len,
       &out->truncated);

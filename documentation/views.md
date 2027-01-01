@@ -259,6 +259,32 @@ before the query and after the fetch, with `gdefcore_viewrun_add_budget()`; they
 apply to every run of the catalogs bound to that host, with no change to any
 definition.
 
+#### Personal values
+
+A run shows personal values (subjects.md) through the subjects bound to the
+catalog (`gdefcore_catalog_bind_subjects()`). What the reader may not read was
+taken out before: a run with access checks decrypts only cells the reader may
+read, and a definition with checks off decrypts for every reader, since its
+builder answers for what it shows. Each value is opened after the fetch, and
+only when the page is drawn, under the path of the field in its record's type,
+wherever the view reaches it from.
+
+| Case | What the template is given |
+| --- | --- |
+| the reader may read it | the plaintext, as text; its subject is recorded on the request |
+| its subject is erased | `[erased]` |
+| the catalog has no subjects bound | an empty value, never the ciphertext; a filter on a personal value is not found |
+
+A stored value that does not open under its subject's key fails the run with
+`ERR_CORRUPT`. The rows a run held are overwritten when it frees them.
+
+A page with personal values is kept like any other, with the subjects it
+decrypted, and erasing one purges it: **bind the cache to the subjects**
+(`gdefcore_subject_bind_cache()`). A page that decrypted more subjects than a
+request records (`GDEFCORE_REQUEST_SUBJECTS_MAX`) is not kept. Whether the
+catalog had subjects is part of the key, so a page drawn with them is not found
+by a catalog without.
+
 #### The fragment cache
 
 The cache is the caller's and optional. A page is looked for under its render
