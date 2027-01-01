@@ -34,11 +34,31 @@
 
 #include "../src/view/viewdef_internal.h"
 
+#ifdef GDEFCORE_TEST_HAVE_PG
+#include <ghoti.io/defiant-storage-postgres/model.h>
+#include <unistd.h>
+#endif
+
+#include <stdlib.h>
+
 #include <list>
 #include <string>
 #include <vector>
 
 namespace vdfx {
+
+enum { kMemory, kSqlite, kPostgres };
+
+/* The stores a suite runs on: memory and SQLite, or PostgreSQL alone when
+ * GDEFCORE_TEST_VIEW=postgres (make test-view-postgres, through
+ * defiant-storage-postgres's tools/pg-test.sh). */
+inline std::vector<int> Backends() {
+  const char * v = getenv("GDEFCORE_TEST_VIEW");
+  if (v != NULL && strcmp(v, "postgres") == 0) {
+    return {kPostgres};
+  }
+  return {kMemory, kSqlite};
+}
 
 struct Key {
   std::string path;
@@ -243,6 +263,38 @@ class ViewDefFixture : public gfx::GrantsFixture {
   void SetUp() override {
     gfx::GrantsFixture::SetUp();
     DefineTypes();
+  }
+
+#ifdef GDEFCORE_TEST_HAVE_PG
+  GDEFSPG_StatementObserver pg_observer_ = NULL;
+#endif
+
+  /* In place of Open(): the store on the PostgreSQL server that
+   * GDEFSPG_TEST_CONNINFO names, in schemas of its own. */
+  void OpenPostgres() {
+#ifdef GDEFCORE_TEST_HAVE_PG
+    static unsigned n = 0;
+    char prefix[32];
+    const char * ci = getenv("GDEFSPG_TEST_CONNINFO");
+    ASSERT_TRUE(ci != NULL && ci[0] != '\0');
+    snprintf(prefix, sizeof prefix, "va%x_%u_",
+        (unsigned)getpid() & 0xfffffu, ++n);
+    GDEFSPG_Options o;
+    gdefspg_options_default(&o);
+    o.conninfo = ci;
+    o.schema_prefix = prefix;
+    o.on_statement = pg_observer_;
+    o.on_statement_ctx = observer_ctx_;
+    ASSERT_EQ(GDEFSPG_OK,
+        gdefspg_model_store_create(&o, NULL, NULL, &store_));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_catalog_open(store_, (const uint8_t *)gfx::kTenant, 1,
+            catalog_limits_, NULL, &catalog_));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_host_open(store_, NULL, &host_));
+    gdefcore_catalog_bind_host(catalog_, host_);
+#else
+    FAIL() << "the PostgreSQL arm needs defiant-storage-postgres";
+#endif
   }
 
   static GDEFCORE_Field Typed(const char * name, int type, int many = 0) {

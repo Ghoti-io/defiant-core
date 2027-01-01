@@ -852,6 +852,9 @@ class GrantsFixture : public ::testing::Test {
   const GDEFCORE_Limits * catalog_limits_ = NULL;
   /* With SQLite, a test may wrap the backend before the store opens. */
   void (*wrap_)(GDEFSTOR_ModelBackend *) = NULL;
+  /* With SQLite and no wrap, who is told of each statement. */
+  GDEFSSQLITE_StatementObserver observer_ = NULL;
+  void * observer_ctx_ = NULL;
 
   void SetUp() override {
     Defs().clear();
@@ -881,6 +884,8 @@ class GrantsFixture : public ::testing::Test {
       GDEFSSQLITE_ModelOptions o;
       gdefssqlite_model_options_default(&o);
       o.synchronous = GDEFSSQLITE_SYNC_OFF;
+      o.on_statement = observer_;
+      o.on_statement_ctx = observer_ctx_;
       if (wrap_ == NULL) {
         ASSERT_EQ(GDEFSSQLITE_OK,
             gdefssqlite_model_store_create(sqlite_dir_.c_str(), &o, NULL, NULL,

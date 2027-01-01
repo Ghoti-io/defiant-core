@@ -935,7 +935,387 @@ TEST_P(ViewRun, ADeletedViewIsNotServedAndOnlyAnEditorDeletesIt) {
   gdefcore_fragment_cache_destroy(cache);
 }
 
-INSTANTIATE_TEST_SUITE_P(Backends, ViewRun, ::testing::Values(0, 1));
+INSTANTIATE_TEST_SUITE_P(Backends, ViewRun, ::testing::ValuesIn(vdfx::Backends()));
+
+/* ---- the blog ------------------------------------------------------------ */
+
+/* Articles with tags and co-authors, each co-author with tags of their own,
+ * and two readers who may not see the same. */
+class Blog : public ViewRun {
+ protected:
+  std::string editor_, limited_;
+  std::vector<std::string> tags_, writers_, articles_;
+
+  void DefineTypes() override {
+    ViewRun::DefineTypes();
+    static const char * const tag[] = {"blog.tag"};
+    static const size_t tag_len[] = {8};
+    static const char * const writer[] = {"blog.writer"};
+    static const size_t writer_len[] = {11};
+    Define("blog.writer",
+        {gfx::Field("name"), Ref("tags", tag, tag_len, 1, 1)});
+    GDEFCORE_Field title = gfx::Field("title");
+    title.translatable = 1;
+    title.indexed = 1;
+    Define("blog.article",
+        {title, Typed("rank", GDEFSTOR_FIELD_INTEGER), gfx::Field("note"),
+            Ref("tags", tag, tag_len, 1, 1),
+            Ref("coauthors", writer, writer_len, 1, 1)});
+  }
+
+  void SetUp() override {
+    ViewRun::SetUp();
+    if (HasFatalFailure()) {
+      return;
+    }
+    Declare(Perm("Read blog.writer", "read", GDEFCORE_ACCESS_ANY,
+        "blog.writer"));
+    Declare(Perm("Read blog.article", "read", GDEFCORE_ACCESS_ANY,
+        "blog.article"));
+    Declare(Perm("Read note", "read", GDEFCORE_ACCESS_ANY, "blog.article",
+        "note"));
+    Declare(Perm("Read early notes", "read", 0, "blog.article", "note",
+        "(< field.rank 3)"));
+    Declare(Perm("Read articles but 4", "read", 0, "blog.article", NULL,
+        "(not (= field.rank 4))"));
+    Declare(Perm("Read tags but green", "read", 0, "blog.tag", NULL,
+        "(not (= field.label \"green\"))"));
+    Declare(Perm("Export blog.article", "export", GDEFCORE_ACCESS_ANY,
+        "blog.article"));
+    Role("editor");
+    for (const char * l : {"Read blog.tag", "Read blog.writer",
+             "Read blog.article", "Read note", "Export blog.article"}) {
+      Grant("editor", l);
+    }
+    Role("limited");
+    for (const char * l : {"Read tags but green", "Read blog.writer",
+             "Read articles but 4", "Read early notes",
+             "Export blog.article"}) {
+      Grant("limited", l);
+    }
+    editor_ = Principal("editor");
+    limited_ = Principal("limited");
+    tags_ = {red_, blue_, Make("blog.tag", {{"label", {"green"}}})};
+    writers_ = {Make("blog.writer", {{"name", {"ann"}}, {"tags", {red_}}}),
+        Make("blog.writer",
+            {{"name", {"bo"}}, {"tags", {blue_, tags_[2]}}}),
+        Make("blog.writer", {{"name", {"cy"}}})};
+  }
+
+  static std::string Title(int i) {
+    char text[16];
+    snprintf(text, sizeof text, "a%03d", i);
+    return text;
+  }
+
+  /* Article i has two of the three tags and two of the three writers. */
+  void Articles(int to) {
+    for (int i = (int)articles_.size(); i < to; i++) {
+      articles_.push_back(Make("blog.article",
+          {{"title", {Title(i)}}, {"rank", {std::to_string(i)}},
+              {"note", {"n" + std::to_string(i)}},
+              {"tags", {tags_[i % 3], tags_[(i + 1) % 3]}},
+              {"coauthors", {writers_[i % 2], writers_[2]}}}));
+      ASSERT_FALSE(HasFatalFailure());
+    }
+  }
+
+  void Translate(const std::string & id, const char * field,
+      const std::string & text) {
+    const char * texts[1] = {text.data()};
+    const size_t lens[1] = {text.size()};
+    GDEFCORE_Value value = {sizeof(GDEFCORE_Value), field, strlen(field),
+        texts, lens, 1};
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_save(cs, id.data(), id.size(),
+                               "fr", 2, &value, 1));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+  }
+
+  /* Rank, title, tags, and each co-author with theirs. */
+  static V Page() {
+    V v;
+    v.name = "blog";
+    v.base = "blog.article";
+    v.filters.clear();
+    v.fields = {"title", "tags.label", "coauthors.name",
+        "coauthors.tags.label"};
+    v.sorts = {{"rank", "By rank", {{"rank", 0}}}};
+    v.template_name = "blog-lines";
+    v.page = 200;
+    return v;
+  }
+
+  void Lines() {
+    Template("blog-lines",
+        "<% use view; for (row : view.rows) {\n"
+        "  print(row.title.value); print(\" [\");\n"
+        "  for (t : row.tags.items) { print(t.label.value); print(\",\"); }\n"
+        "  print(\"]\");\n"
+        "  for (c : row.coauthors.items) {\n"
+        "    print(\" \"); print(c.name.value); print(\"(\");\n"
+        "    for (t : c.tags.items) { print(t.label.value); print(\",\"); }\n"
+        "    print(\")\");\n"
+        "  }\n"
+        "  print(\";\\n\");\n"
+        "} %>",
+        "core.viewresult");
+  }
+
+  /* What Lines() draws of articles 0 to n - 1. */
+  static std::string Expected(int n) {
+    static const char * const row[6] = {
+        "[red,blue,] ann(red,) cy()",
+        "[blue,green,] bo(blue,green,) cy()",
+        "[green,red,] ann(red,) cy()",
+        "[red,blue,] bo(blue,green,) cy()",
+        "[blue,green,] ann(red,) cy()",
+        "[green,red,] bo(blue,green,) cy()",
+    };
+    std::string out;
+    for (int i = 0; i < n; i++) {
+      out += Title(i) + " " + row[i % 6] + ";\n";
+    }
+    return out;
+  }
+
+  /* The statements of @p logged_ that fetch the result. */
+  size_t DataStatements() const {
+    size_t n = 0;
+    for (const std::string & s : logged_) {
+      n += s.compare(0, 4, "WITH") == 0;
+    }
+    return n;
+  }
+};
+
+TEST_P(Blog, TheBlogPageRunsOneDataStatementAtTenAndTwoHundredPosts) {
+  Lines();
+  /* What a run reads as documents with no article at all: definitions, and
+   * the reader's grants. No row may add to it. */
+  Ask a = As(editor_);
+  ASSERT_EQ(GDEFCORE_OK, RunDef(Page(), a).rc);
+  size_t before = gdefcore_catalog_doc_reads(catalog_);
+  ASSERT_EQ(GDEFCORE_OK, RunDef(Page(), a).rc);
+  const size_t empty = gdefcore_catalog_doc_reads(catalog_) - before;
+  size_t statements[2] = {0, 0};
+  const int posts[2] = {10, 200};
+  for (int i = 0; i < 2; i++) {
+    SCOPED_TRACE(posts[i]);
+    Articles(posts[i]);
+    if (HasFatalFailure()) {
+      return;
+    }
+    /* Once to read what is read once. */
+    Out o = RunDef(Page(), As(editor_));
+    IsDrawn(o);
+    logged_.clear();
+    before = gdefcore_catalog_doc_reads(catalog_);
+    o = RunDef(Page(), As(editor_));
+    EXPECT_EQ(empty, gdefcore_catalog_doc_reads(catalog_) - before);
+    statements[i] = logged_.size();
+    IsDrawn(o);
+    EXPECT_EQ((uint64_t)posts[i], o.rows);
+    EXPECT_EQ((uint64_t)posts[i], o.total);
+    EXPECT_EQ(Expected(posts[i]), o.body);
+    if (GetParam() != vdfx::kMemory) {
+      EXPECT_EQ(1u, DataStatements()) << ::testing::PrintToString(logged_);
+    }
+  }
+  EXPECT_EQ(statements[0], statements[1]);
+}
+
+/* ---- against one read at a time ------------------------------------------- */
+
+class Reference : public Blog {
+ protected:
+  /* The values of @p field the tree holds, on the record or in its items. */
+  static std::vector<std::string> Of(const GDEFCORE_Tree * tree,
+      const std::string & field) {
+    std::vector<std::string> out;
+    for (size_t i = 0; i < gdefcore_tree_item_count(tree); i++) {
+      GDEFCORE_TreeItem item;
+      memset(&item, 0, sizeof item);
+      item.size = sizeof item;
+      EXPECT_EQ(GDEFCORE_OK, gdefcore_tree_item(tree, i, &item));
+      for (size_t k = 0; k < item.value_count; k++) {
+        const char * f = NULL;
+        const char * text = NULL;
+        size_t fn = 0;
+        size_t len = 0;
+        EXPECT_EQ(GDEFCORE_OK,
+            gdefcore_tree_value(tree, i, k, &f, &fn, &text, &len));
+        const std::string name =
+            i == 0 ? std::string(f, fn)
+                   : std::string(item.field, item.field_len);
+        if (name == field) {
+          out.push_back(std::string(text, len));
+        }
+      }
+    }
+    return out;
+  }
+
+  /* The record @p id as @p who reads it in @p lang; NULL where not at all. */
+  GDEFCORE_Tree * Read(const std::string & who, const std::string & lang,
+      const std::string & id) {
+    GDEFCORE_Tree * tree = NULL;
+    if (gdefcore_access_tree(catalog_, Req(who), id.data(), id.size(),
+            lang.data(), lang.size(), &tree) != GDEFCORE_OK) {
+      return NULL;
+    }
+    return tree;
+  }
+
+  static std::string One(const GDEFCORE_Tree * tree,
+      const std::string & field) {
+    const std::vector<std::string> v = Of(tree, field);
+    return v.empty() ? std::string() : v[0];
+  }
+
+  /* The labels of the tags @p tree names that @p who may read. */
+  std::vector<std::string> Labels(const std::string & who,
+      const std::string & lang, const GDEFCORE_Tree * tree) {
+    std::vector<std::string> out;
+    for (const std::string & id : Of(tree, "tags")) {
+      GDEFCORE_Tree * tag = Read(who, lang, id);
+      if (tag != NULL) {
+        out.push_back(One(tag, "label"));
+        gdefcore_tree_free(tag);
+      }
+    }
+    return out;
+  }
+
+  static std::string Quoted(const std::vector<std::string> & v) {
+    std::string out = "[";
+    for (size_t i = 0; i < v.size(); i++) {
+      out += (i > 0 ? ",\"" : "\"") + v[i] + "\"";
+    }
+    return out + "]";
+  }
+};
+
+TEST_P(Reference, EachReaderSeesWhatTheOneAtATimeReferenceReads) {
+  Articles(7);
+  if (HasFatalFailure()) {
+    return;
+  }
+  /* French titles that sort the other way round, on some. */
+  Translate(articles_[0], "title", "z0");
+  Translate(articles_[2], "title", "b2");
+  Translate(articles_[5], "title", "a000");
+  Translate(red_, "label", "rouge");
+  Template("ref-lines",
+      "<% use view; for (row : view.rows) {\n"
+      "  print(row.title.value); print(\"|\");\n"
+      "  print(row.note.value == null ? \"\" : row.note.value); print(\"|\");\n"
+      "  for (t : row.tags.items) { print(t.label.value); print(\",\"); }\n"
+      "  print(\";\\n\");\n"
+      "} %>",
+      "core.viewresult");
+  V v;
+  v.name = "ref";
+  v.base = "blog.article";
+  v.filters.clear();
+  v.fields = {"title", "note", "tags.label"};
+  v.sorts = {{"title", "By title", {{"title", 0}}}};
+  v.template_name = "ref-lines";
+  std::map<std::string, size_t> rows, emptied;
+  std::map<std::string, std::string> pages;
+  for (const std::string & who : {editor_, limited_}) {
+    for (const char * lang : {"en", "fr"}) {
+      SCOPED_TRACE(std::string(who == editor_ ? "editor " : "limited ") +
+                   lang);
+      /* The reference: each record read on its own, ordered by the title it
+       * is shown under. */
+      std::map<std::string, std::pair<std::string, std::string>> found;
+      for (const std::string & id : articles_) {
+        GDEFCORE_Tree * tree = Read(who, lang, id);
+        if (tree == NULL) {
+          continue;
+        }
+        const std::string title = One(tree, "title");
+        const std::string note = One(tree, "note");
+        const std::vector<std::string> labels = Labels(who, lang, tree);
+        gdefcore_tree_free(tree);
+        std::string line = title + "|" + note + "|";
+        for (const std::string & l : labels) {
+          line += l + ",";
+        }
+        found[title] = {line + ";\n",
+            "{\"title\":\"" + title + "\",\"note\":\"" + note +
+                "\",\"tags.label\":" + Quoted(labels) + "}"};
+        rows[who] += 1;
+        emptied[who] += note.empty();
+      }
+      std::string page, file;
+      for (const auto & f : found) {
+        page += f.second.first;
+        file += (file.empty() ? "[" : ",") + f.second.second;
+      }
+      file += "]";
+      Ask a = As(who);
+      a.request = Req(who);
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_request_set_language(a.request, lang, 2));
+      const Out drawn = RunDef(v, a);
+      IsDrawn(drawn);
+      EXPECT_EQ(page, drawn.body);
+      EXPECT_EQ(found.size(), drawn.total);
+      V exported = v;
+      exported.format = GDEFCORE_VIEWDEF_JSON;
+      a.request = Req(who);
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_request_set_language(a.request, lang, 2));
+      const Out written = RunDef(exported, a);
+      EXPECT_EQ(GDEFCORE_OK, written.rc);
+      EXPECT_EQ(file, written.body);
+      pages[who + lang] = drawn.body;
+    }
+  }
+  /* The fixture separates the readers and the languages. */
+  EXPECT_LT(rows[limited_], rows[editor_]);
+  EXPECT_EQ(0u, emptied[editor_]);
+  EXPECT_GT(emptied[limited_], 0u);
+  EXPECT_NE(pages[editor_ + "en"], pages[editor_ + "fr"]);
+}
+
+TEST_P(Blog, ABuiltDefinitionAndTheStoredOneGiveTheSameBytes) {
+  ModDef * m = NewMod("t");
+  m->Filter("atleast", "blog.article", "(>= field.rank $low)",
+      {{"low", GDEFSTOR_FIELD_INTEGER}});
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK, Enable("t", {})) << last_error_;
+  Articles(6);
+  if (HasFatalFailure()) {
+    return;
+  }
+  Lines();
+  V v = Page();
+  v.args = {{"min", GDEFCORE_VIEW_SOURCE_URL, ""}};
+  v.Named("t.atleast", {{"low", "min", ""}});
+  Store(v);
+  Ask a = As(editor_);
+  a.args = {{"min", "4"}};
+  a.base = "/v/blog";
+  const Out by_name = Run("blog", a);
+  const Out by_def = RunDef(v, a);
+  IsDrawn(by_name);
+  EXPECT_EQ(2u, by_name.rows) << "the filter removes four of the six";
+  EXPECT_EQ(by_name.body, by_def.body);
+  EXPECT_EQ(by_name.key, by_def.key);
+  EXPECT_NE(std::string::npos, by_name.body.find(Title(4)));
+  EXPECT_EQ(std::string::npos, by_name.body.find(Title(3)));
+}
+
+INSTANTIATE_TEST_SUITE_P(Backends, Blog,
+    ::testing::ValuesIn(vdfx::Backends()));
+INSTANTIATE_TEST_SUITE_P(Backends, Reference,
+    ::testing::ValuesIn(vdfx::Backends()));
 
 /* ---- personal values ------------------------------------------------------ */
 
@@ -1305,7 +1685,7 @@ TEST_P(Personal, WhatWasDecryptedIsOverwrittenWhenItsRowsAreFreed) {
   gdefcore_viewdef_query_free(query);
 }
 
-INSTANTIATE_TEST_SUITE_P(Backends, Personal, ::testing::Values(0, 1));
+INSTANTIATE_TEST_SUITE_P(Backends, Personal, ::testing::ValuesIn(vdfx::Backends()));
 
 }  // namespace
 

@@ -66,9 +66,36 @@ class ViewRun : public vdfx::ViewDefFixture,
  protected:
   std::string reader_, boss_, red_, blue_, p0_, p1_;
 
+  /* The data statements and all the others a store ran, where it says. */
+  std::vector<std::string> logged_;
+
+  static void OnSqlite(void * ctx, const GDEFSSQLITE_StatementStats * s) {
+    static_cast<std::vector<std::string> *>(ctx)->emplace_back(s->sql,
+        s->sql_len);
+  }
+#ifdef GDEFCORE_TEST_HAVE_PG
+  static void OnPostgres(void * ctx, const GDEFSPG_StatementStats * s) {
+    static_cast<std::vector<std::string> *>(ctx)->emplace_back(s->sql,
+        s->sql_len);
+  }
+#endif
+
   void SetUp() override {
-    use_sqlite_ = GetParam() != 0;
-    vdfx::ViewDefFixture::SetUp();
+    observer_ = OnSqlite;
+    observer_ctx_ = &logged_;
+    use_sqlite_ = GetParam() == vdfx::kSqlite;
+    if (GetParam() == vdfx::kPostgres) {
+#ifdef GDEFCORE_TEST_HAVE_PG
+      pg_observer_ = OnPostgres;
+#endif
+      Defs().clear();
+      OpenPostgres();
+      if (!HasFatalFailure()) {
+        DefineTypes();
+      }
+    } else {
+      vdfx::ViewDefFixture::SetUp();
+    }
     if (HasFatalFailure()) {
       return;
     }
@@ -88,7 +115,9 @@ class ViewRun : public vdfx::ViewDefFixture,
     static const char * const post[] = {"blog.post"};
     static const size_t post_len[] = {9};
     DefineAccount();
-    Define("blog.tag", {gfx::Field("label")});
+    GDEFCORE_Field label = gfx::Field("label");
+    label.translatable = 1;
+    Define("blog.tag", {label});
     Define("blog.post",
         {gfx::Field("title"), gfx::Field("hidden"),
             Typed("rank", GDEFSTOR_FIELD_INTEGER),
@@ -111,7 +140,8 @@ class ViewRun : public vdfx::ViewDefFixture,
     for (const auto & f : content) {
       for (const std::string & v : f.second) {
         size_t item = 0;
-        if (f.first == "tags" || f.first == "related") {
+        if (f.first == "tags" || f.first == "related" ||
+            f.first == "coauthors") {
           EXPECT_EQ(GDEFCORE_OK, gdefcore_tree_add(tree, 0, f.first.data(),
                                      f.first.size(), 0, &item));
           EXPECT_EQ(GDEFCORE_OK,

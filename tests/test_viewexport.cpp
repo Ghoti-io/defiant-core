@@ -409,7 +409,7 @@ TEST_P(ViewExport, TheKitGrantsTheAdministratorExportOfItsPosts) {
   IsNotFound(RunDef(v, As(std::string())));
 }
 
-INSTANTIATE_TEST_SUITE_P(Backends, ViewExport, ::testing::Values(0, 1));
+INSTANTIATE_TEST_SUITE_P(Backends, ViewExport, ::testing::ValuesIn(vdfx::Backends()));
 
 /* ---- personal values ------------------------------------------------------ */
 
@@ -473,7 +473,7 @@ TEST_P(ViewExportPersonal, APersonsValueIsGuardedAsAnyOther) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Backends, ViewExportPersonal,
-    ::testing::Values(0, 1));
+    ::testing::ValuesIn(vdfx::Backends()));
 
 }  // namespace
 

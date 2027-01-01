@@ -44,25 +44,16 @@
 
 #include <set>
 #include <ghoti.io/defiant-storage-sqlite/defiant-storage-sqlite.h>
-#ifdef GDEFCORE_TEST_HAVE_PG
-#include <ghoti.io/defiant-storage-postgres/model.h>
-#include <unistd.h>
-#endif
 
 namespace {
 
 using namespace gfx;
 using vdfx::V;
 
-enum { kMemory, kSqlite, kPostgres };
-
-std::vector<int> Backends() {
-  const char * v = getenv("GDEFCORE_TEST_VIEW");
-  if (v != NULL && strcmp(v, "postgres") == 0) {
-    return {kPostgres};
-  }
-  return {kMemory, kSqlite};
-}
+using vdfx::Backends;
+using vdfx::kMemory;
+using vdfx::kPostgres;
+using vdfx::kSqlite;
 
 /* What the callbacks of the test module grant. */
 extern "C" GDEFCORE_Result PaidCallback(GDEFCORE_Callback_Call *,
@@ -168,6 +159,7 @@ class AccessRuns : public vdfx::ViewDefFixture,
     Defs().clear();
     backend_ = Backend();
     if (backend_ == kPostgres) {
+      catalog_limits_ = Wider();
       OpenPostgres();
     } else {
       use_sqlite_ = backend_ == kSqlite;
@@ -195,30 +187,6 @@ class AccessRuns : public vdfx::ViewDefFixture,
     return &wider_;
   }
   GDEFCORE_Limits wider_;
-
-  void OpenPostgres() {
-#ifdef GDEFCORE_TEST_HAVE_PG
-    static unsigned n = 0;
-    char prefix[32];
-    const char * ci = getenv("GDEFSPG_TEST_CONNINFO");
-    ASSERT_TRUE(ci != NULL && ci[0] != '\0');
-    snprintf(prefix, sizeof prefix, "va%x_%u_",
-        (unsigned)getpid() & 0xfffffu, ++n);
-    GDEFSPG_Options o;
-    gdefspg_options_default(&o);
-    o.conninfo = ci;
-    o.schema_prefix = prefix;
-    ASSERT_EQ(GDEFSPG_OK,
-        gdefspg_model_store_create(&o, NULL, NULL, &store_));
-    ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(store_,
-                               (const uint8_t *)kTenant, 1, Wider(), NULL,
-                               &catalog_));
-    ASSERT_EQ(GDEFCORE_OK, gdefcore_host_open(store_, NULL, &host_));
-    gdefcore_catalog_bind_host(catalog_, host_);
-#else
-    FAIL() << "the PostgreSQL arm needs defiant-storage-postgres";
-#endif
-  }
 
   std::string without_; /* a field DefineTypes() leaves out */
 
