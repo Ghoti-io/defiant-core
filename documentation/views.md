@@ -129,6 +129,8 @@ or remove. Fill in the name, the base type and at least one field, then:
 - `gdefcore_viewdef_explain()` writes everything it resolves to as text;
 - `gdefcore_viewdef_may_run()` says whether a request's principal may run it.
 
+Its `format` says what a run gives: a page, a CSV file or a JSON file (below).
+
 A module may declare named paths and filters for definitions to use; see
 [modules](modules.md).
 
@@ -247,6 +249,42 @@ A refused run says which of three it was, and nothing is cut to fit:
 
 Every not-found is the same answer, so it says nothing about what exists, and
 the permission is decided before anything that can answer `ERR_LIMIT`.
+
+#### Files: CSV and JSON
+
+A definition's `format` is a page (the default), `csv` or `json`. A run of a
+`csv` or `json` view writes a file instead of drawing a template. With
+`as_page` it is drawn as a page, paged and needing no grant: what an editor's
+preview shows.
+
+- **It needs an `export` grant on the base type**, with access checks on or
+  off; without one the view is not found. The grant is asked for that type: one
+  held on another type is none. With checks on, the base rows are those the
+  reader may both read and export, decided in the one data statement. Records a
+  row reaches are cells of it, under `read` alone. With checks off, any export
+  grant on the type, one held under a condition included, exports every row the
+  view lists: the builder answers for what is shown, and the grant only opens
+  the export. The render kit grants the administrator `export` on its posts.
+- **It holds every match.** The page size and the page asked for are ignored,
+  and a list with no cap from the definition or the caller is not cut at 100.
+  What does not fit the row budget is refused. A stated list cap cuts the list,
+  with no mark in the file.
+- **Personal values** are opened as for a page. A file has no render key and is
+  never cached.
+- **Values** are canonical texts (`gdefcore_value_text()`), empty and refused
+  ones `""`. A column is headed by its label, else its path. A path through
+  lists is, in JSON, a flat array of strings in item order, and in CSV one cell
+  with its items joined by `, `.
+- **JSON** is an array of objects keyed by heading, with `<`, `>`, `&` and
+  control bytes escaped. A `json` view two of whose columns have one heading is
+  refused when saved and when run.
+- **CSV** is RFC 4180 with a header row. No cell is a formula to a spreadsheet:
+  a field, a heading included, that starts with `=`, `+`, `-`, `@`, tab, CR,
+  LF, NUL, a byte order mark or a full-width `=`, `+`, `-` or `@` begins with an
+  added `'`. A negative number is one. A spreadsheet whose separator is not `,`
+  splits inside a quoted field that does not start its line, so after every
+  `;`, tab, CR and LF within a field an `'` is added where what follows would
+  be a formula, and such a field is quoted.
 
 #### The row budget
 

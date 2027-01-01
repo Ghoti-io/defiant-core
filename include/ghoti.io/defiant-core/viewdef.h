@@ -108,6 +108,13 @@ extern "C" {
 /** Its label. */
 #define GDEFCORE_VIEW_UNCHECKED_LABEL "Turn off access checks in views"
 
+/** The view is a page, drawn by its template: the default. */
+#define GDEFCORE_VIEWDEF_PAGE 0
+/** The view is a CSV file (viewrun.h). */
+#define GDEFCORE_VIEWDEF_CSV 1
+/** The view is a JSON file: no two of its columns may have one label. */
+#define GDEFCORE_VIEWDEF_JSON 2
+
 /** Most path rules. */
 #define GDEFCORE_VIEWDEF_MAX_RULES 32
 /** Most shown paths. */
@@ -278,6 +285,9 @@ typedef struct GDEFCORE_ViewDef {
   /** The actions a run answers for each row, no two alike. */
   const GDEFCORE_ViewDef_Action * actions;
   size_t action_count; ///< At most ::GDEFCORE_VIEWDEF_MAX_ACTIONS.
+  /** What a run gives: ::GDEFCORE_VIEWDEF_PAGE, ::GDEFCORE_VIEWDEF_CSV or
+   * ::GDEFCORE_VIEWDEF_JSON. */
+  int format;
 } GDEFCORE_ViewDef;
 
 /** A definition that has been checked. Opaque. */

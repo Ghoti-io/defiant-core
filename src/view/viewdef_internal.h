@@ -296,6 +296,7 @@ struct GDEFCORE_ViewDef_Resolved {
   const char * template_name;
   const char * actions[GDEFCORE_VIEWDEF_MAX_ACTIONS];
   size_t action_count;
+  int format; /* GDEFCORE_VIEWDEF_PAGE, _CSV or _JSON */
 };
 
 /* Whether a value at @p leaf is read as the record it names. */

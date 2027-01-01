@@ -2208,6 +2208,31 @@ static void resolve_fields(R * r, const GDEFCORE_ViewDef * def) {
   }
 }
 
+/* What a column is headed: its label, or its path in full. */
+static const char * heading(const VdShown * shown) {
+  return shown->label != NULL && shown->label[0] != '\0' ? shown->label
+                                                         : shown->path;
+}
+
+/* A JSON row is an object keyed by its columns' headings. */
+static void unique_headings(R * r) {
+  const GDEFCORE_ViewDef_Resolved * o = r->out;
+  size_t i;
+  size_t k;
+  if (r->rc != GDEFCORE_OK || o->format != GDEFCORE_VIEWDEF_JSON) {
+    return;
+  }
+  for (i = 1; i < o->field_count; i++) {
+    for (k = 0; k < i; k++) {
+      if (strcmp(heading(&o->fields[i]), heading(&o->fields[k])) == 0) {
+        refuse(r, "Two columns are labelled `%s`, which JSON cannot hold.",
+            heading(&o->fields[i]));
+        return;
+      }
+    }
+  }
+}
+
 /* A sort key from @p start, which has one value from there. */
 static int sort_key(R * r, const Ctx * start,
     const GDEFCORE_ViewDef_SortKey * key, VdKey * out, const char * what) {
@@ -2635,6 +2660,13 @@ static void resolve_display(R * r, const GDEFCORE_ViewDef * def) {
     refuse(r, "The view's template is not a template's name.");
     return;
   }
+  if (def->format != GDEFCORE_VIEWDEF_PAGE &&
+      def->format != GDEFCORE_VIEWDEF_CSV &&
+      def->format != GDEFCORE_VIEWDEF_JSON) {
+    refuse(r, "The view's format is not one.");
+    return;
+  }
+  o->format = def->format;
   o->template_name =
       def->template_name_len > 0
           ? vd_dup(r, def->template_name, def->template_name_len)
@@ -2743,6 +2775,9 @@ static void resolve(R * r, const GDEFCORE_ViewDef * def) {
   }
   if (r->rc == GDEFCORE_OK) {
     resolve_fields(r, def);
+  }
+  if (r->rc == GDEFCORE_OK) {
+    unique_headings(r);
   }
   if (r->rc == GDEFCORE_OK) {
     used |= resolve_lists(r, def);

@@ -78,7 +78,7 @@ GDEFCORE_Result gdefcore_viewdef_declare(GDEFCORE_Catalog * catalog) {
   GDEFCORE_Field column[1];
   GDEFCORE_Field rule[3];
   GDEFCORE_Field action[1];
-  GDEFCORE_Field fields[13];
+  GDEFCORE_Field fields[14];
   int kind = 0;
   if (catalog == NULL) {
     return GDEFCORE_ERR_INVALID;
@@ -127,8 +127,9 @@ GDEFCORE_Result gdefcore_viewdef_declare(GDEFCORE_Catalog * catalog) {
   text_field(&fields[11], "template", 0);
   text_field(&action[0], "name", 0);
   group_field(&fields[12], "actions", action, 1);
+  text_field(&fields[13], "format", 0); /* none: a page */
   return gdefcore_type_define(catalog, kType, sizeof kType - 1,
-      GDEFCORE_TYPE_CONFIG, fields, 13);
+      GDEFCORE_TYPE_CONFIG, fields, 14);
 }
 
 /* ---- a definition read back --------------------------------------------- */
@@ -407,6 +408,16 @@ static void read_def(Owned * o, const GDEFCORE_Tree * tree) {
     }
   }
   d->template_name = take(o, tree, 0, "template", &d->template_name_len);
+  text = take(o, tree, 0, "format", &len);
+  if (text != NULL) {
+    if (gdefcore_ent_span_eq(text, len, "csv", 3)) {
+      d->format = GDEFCORE_VIEWDEF_CSV;
+    } else if (gdefcore_ent_span_eq(text, len, "json", 4)) {
+      d->format = GDEFCORE_VIEWDEF_JSON;
+    } else {
+      o->rc = o->rc == GDEFCORE_OK ? GDEFCORE_ERR_INVALID : o->rc;
+    }
+  }
   {
     GDEFCORE_ViewDef_Action * actions = (GDEFCORE_ViewDef_Action *)items(o,
         tree, 0, "actions", sizeof *actions, &d->action_count);
@@ -741,6 +752,10 @@ static void put_def(Put * p, const GDEFCORE_ViewDef * def,
     put_text(p, at, "unpublished", r->rules[i].unpublished ? "1" : "");
   }
   put(p, 0, "template", def->template_name, def->template_name_len);
+  if (def->format != GDEFCORE_VIEWDEF_PAGE) {
+    put_text(p, 0, "format",
+        def->format == GDEFCORE_VIEWDEF_CSV ? "csv" : "json");
+  }
   for (i = 0; i < r->action_count; i++) {
     size_t at = add(p, 0, "actions");
     put_text(p, at, "name", r->actions[i]);

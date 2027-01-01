@@ -28,7 +28,29 @@
  * gdefcore_viewrun_def() runs a definition built in code. Both run the
  * definition the same way: one data statement with the reader's access rules
  * in it (viewdef.h), the access callbacks over the rows fetched, the row
- * budgets, and the draw by the definition's template into an HTML fragment.
+ * budgets, and then, as GDEFCORE_ViewDef::format says, the draw by the
+ * definition's template into an HTML fragment, or a CSV or JSON file.
+ *
+ * **Files.** A CSV or JSON run needs an `export` grant on the base type, with
+ * access checks on or off; without one it is not found. With checks on, its
+ * base rows are those the reader may both read and export. It holds every
+ * match, whatever the page size and GDEFCORE_ViewRun_Options::page, and every
+ * item of a list that neither the definition nor the caller caps: what does
+ * not fit the row budget is refused. It has no render key and is never cached.
+ * GDEFCORE_ViewRun_Options::as_page draws such a view as a page instead, which
+ * needs no grant.
+ *
+ * - CSV is RFC 4180, a header row first, lines ending CR LF. A value that a
+ *   spreadsheet would read as a formula (it starts with `=`, `+`, `-`, `@`,
+ *   a tab, CR, LF, NUL, a byte order mark, or a full-width form of the first
+ *   four) is quoted and begins with an added `'`. One that holds `;`, a tab,
+ *   CR or LF is quoted too, and an `'` is added after such a character where
+ *   what follows would be a formula to a reader that splits there.
+ * - JSON is an array of objects keyed by column label, `<`, `>`, `&` and
+ *   control bytes escaped.
+ * - A value is its canonical text, and empty or refused is `""`. A path
+ *   through lists is an array of strings in item order in JSON and one cell,
+ *   its items joined by `, `, in CSV.
  *
  * **Refusals.** A refused run says why in GDEFCORE_ViewRun_Result::refusal:
  *
@@ -55,7 +77,7 @@
  * where given, the caller's GDEFCORE_ViewRun_Options::list_cap, which
  * replaces both, upward too.
  *
- * **Personal values** are opened, for a page that is drawn, with the subjects
+ * **Personal values** are opened, for a page that is drawn and for a file, with the subjects
  * bound to the catalog (gdefcore_catalog_bind_subjects()), each subject
  * recorded on the request. An erased one reads ::GDEFCORE_SUBJECT_ERASED; with
  * no subjects bound the value is empty, never the ciphertext. A stored value
@@ -86,7 +108,11 @@ extern "C" {
 #endif
 
 /** The output is a page: an HTML fragment drawn by the view's template. */
-#define GDEFCORE_VIEWRUN_PAGE 0
+#define GDEFCORE_VIEWRUN_PAGE GDEFCORE_VIEWDEF_PAGE
+/** The output is a CSV file. */
+#define GDEFCORE_VIEWRUN_CSV GDEFCORE_VIEWDEF_CSV
+/** The output is a JSON file. */
+#define GDEFCORE_VIEWRUN_JSON GDEFCORE_VIEWDEF_JSON
 
 /** The run was not refused. */
 #define GDEFCORE_VIEWRUN_REFUSED_NONE 0
@@ -138,7 +164,7 @@ typedef struct GDEFCORE_ViewRun_Options {
  * holds with gdefcore_viewrun_result_free(). */
 typedef struct GDEFCORE_ViewRun_Result {
   size_t size;     ///< `sizeof(GDEFCORE_ViewRun_Result)`.
-  int format;      ///< ::GDEFCORE_VIEWRUN_PAGE.
+  int format;      ///< A GDEFCORE_VIEWRUN_PAGE, _CSV or _JSON.
   char * body;     ///< The output, or NULL on a refusal or a failure.
   size_t body_len; ///< Length of @ref body.
   uint64_t rows;   ///< Base rows in the output.

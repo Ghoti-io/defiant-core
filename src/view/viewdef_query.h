@@ -70,6 +70,11 @@ typedef struct VdRequest {
    * 100. */
   uint64_t default_cap;
   uint64_t row_budget; /* 0 is none */
+  /* A page is wanted whatever the definition's format. */
+  int as_page;
+  /* Set by gdefcore_viewdef_prepare(): the run writes a file, so every
+   * match is read and the base rows are those the reader may export. */
+  int exporting;
   const GDEFSTOR_QueryLanguage * languages;
   size_t language_count;
   /* The reader, for a prepared run. */
@@ -187,6 +192,8 @@ typedef struct VdQuery {
   uint64_t cap;         /* the caller's, over every list; 0: none */
   uint64_t default_cap; /* what a list without one was given */
   uint64_t row_budget;
+  /* The run writes a file (VdRequest::exporting). */
+  int exporting;
   /* Personal values can be opened: the run had subjects. */
   int opens;
   int uses_now; /* a condition of the definition reads the time */
@@ -202,9 +209,16 @@ GDEFCORE_Result gdefcore_viewdef_lower(GDEFCORE_Catalog * catalog,
     const GDEFCORE_ViewDef_Resolved * resolved, const VdRequest * request,
     VdQuery ** out);
 
+/* Whether a run of @p def writes a file. */
+static inline int gdefcore_viewdef_exports(const GDEFCORE_ViewDef * def,
+    int as_page) {
+  return def->format != GDEFCORE_VIEWDEF_PAGE && !as_page;
+}
+
 /* The query of @p def as VdRequest::request may see it, asking the actions of
  * both (::GDEFCORE_ERR_INVALID for more than VD_MAX_ACTIONS together). In this
- * order: the view's permission (::GDEFCORE_ERR_INVALID with an empty @p why);
+ * order: the view's permission and, for a run that writes a file, an `export`
+ * grant on the base type (::GDEFCORE_ERR_INVALID with an empty @p why);
  * the definition resolved with the fields the reader may read on no row absent
  * where VdSource says (its refusals, in @p why); the arguments and the sort;
  * the query. ::GDEFCORE_ERR_LIMIT leaves in @p why what

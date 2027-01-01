@@ -22,8 +22,9 @@
  * @file
  *
  * A view run (viewrun.h): prepare, the one data statement, what the callbacks
- * take out, the budgets, then the page: its render key, the cache, and on a
- * miss the personal values opened, the draw, the key again and the put.
+ * take out, the budgets, then the page (its render key, the cache, and on a
+ * miss the personal values opened, the draw, the key again and the put) or the
+ * file (the personal values opened and written out).
  */
 
 #include <ghoti.io/defiant-core/entity.h>
@@ -41,6 +42,7 @@
 #include "../render/viewdraw.h"
 #include "view_module.h"
 #include "viewdef_query.h"
+#include "viewexport.h"
 
 static const char kOverBudget[] =
     "The view returns more rows than the site allows in one run.";
@@ -236,6 +238,20 @@ static GDEFCORE_Result page(GDEFCORE_Catalog * catalog,
   return rc;
 }
 
+/* ---- the file ------------------------------------------------------------ */
+
+/* A file has no template, no render key and no place in a cache. */
+static GDEFCORE_Result file(GDEFCORE_Catalog * catalog, const VdQuery * query,
+    VdRows * rows, GDEFCORE_ViewRun_Result * out) {
+  GDEFCORE_Result rc = gdefcore_viewdef_open(catalog, query, rows);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  /* Nor does a fragment made around it. */
+  gdefcore_request_mark_uncacheable(query->request);
+  return gdefcore_viewexport(catalog, query, rows, &out->body, &out->body_len);
+}
+
 /* ---- the run ------------------------------------------------------------- */
 
 static int result_ok(GDEFCORE_ViewRun_Result * out) {
@@ -280,6 +296,7 @@ static GDEFCORE_Result run(GDEFCORE_Catalog * catalog,
   GDEFSTOR_Result stored;
   char why[400];
   uint64_t budget = 0;
+  const int exporting = gdefcore_viewdef_exports(def, options->as_page);
   size_t fetched = 0;
   size_t i;
   GDEFCORE_Result rc = gdefcore_lang_chain(catalog, request, NULL, 0, &chain);
@@ -305,6 +322,21 @@ static GDEFCORE_Result run(GDEFCORE_Catalog * catalog,
   q.request = request;
   q.actions = options->actions;
   q.action_count = options->action_count;
+  q.as_page = options->as_page;
+
+  /* The first budget is the site's, which the store holds the query to. */
+  rc = site_budget(catalog, &budget);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  if (options->row_budget != 0 && options->row_budget < budget) {
+    budget = options->row_budget;
+  }
+  /* A file cannot say it was cut: only a cap the definition or the caller
+   * states cuts a list, and the budget refuses the rest. */
+  if (exporting) {
+    q.default_cap = budget;
+  }
 
   /* The view's permission is decided in here, before anything that can
    * answer a limit. */
@@ -320,16 +352,9 @@ static GDEFCORE_Result run(GDEFCORE_Catalog * catalog,
     return rc;
   }
 
-  /* The first budget is the site's, which the store holds the query to. */
-  rc = site_budget(catalog, &budget);
-  if (rc == GDEFCORE_OK) {
-    if (options->row_budget != 0 && options->row_budget < budget) {
-      budget = options->row_budget;
-    }
-    query->query.row_budget = budget;
-    query->row_budget = budget;
-    rc = host_budgets(catalog, request, def, 0, 0, out);
-  }
+  query->query.row_budget = budget;
+  query->row_budget = budget;
+  rc = host_budgets(catalog, request, def, 0, 0, out);
   if (rc == GDEFCORE_OK) {
     stored = gdefstor_nested_query(catalog->store,
         (const char *)catalog->tenant, catalog->tenant_len, &query->query,
@@ -355,8 +380,13 @@ static GDEFCORE_Result run(GDEFCORE_Catalog * catalog,
       out->rows += rows->rows[i].node == 0;
     }
     out->total = rows->has_total ? rows->total : out->rows;
-    out->format = GDEFCORE_VIEWRUN_PAGE;
-    rc = page(catalog, query, rows, options->cache, out);
+    if (query->exporting) {
+      out->format = query->view->format;
+      rc = file(catalog, query, rows, out);
+    } else {
+      out->format = GDEFCORE_VIEWRUN_PAGE;
+      rc = page(catalog, query, rows, options->cache, out);
+    }
   }
   /* A limit found past the permission is the run's, whoever found it. */
   if (rc == GDEFCORE_ERR_LIMIT &&

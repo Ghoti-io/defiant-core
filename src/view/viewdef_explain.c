@@ -266,6 +266,10 @@ static void write_view(Text * t, const GDEFCORE_ViewDef_Resolved * r) {
   str(t, "\ntemplate");
   quoted(t, r->template_name);
   str(t, "\n");
+  if (r->format != GDEFCORE_VIEWDEF_PAGE) {
+    str(t, r->format == GDEFCORE_VIEWDEF_CSV ? "format csv\n"
+                                            : "format json\n");
+  }
   for (i = 0; i < r->action_count; i++) {
     str(t, "action");
     quoted(t, r->actions[i]);

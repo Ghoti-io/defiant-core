@@ -8,7 +8,7 @@
 # gives one answer for everything a reader may not have, keeps no page it
 # should not, and gives a personal value to nobody it should not.
 #
-# Runs testViewrun on the real tree, then plants each defect in a COPY of the
+# Runs testViewrun and testViewexport on the real tree, then plants each defect in a COPY of the
 # source by an exact text edit and requires the named test to fail:
 #
 #   budget-not-on-the-query       the site's budget never reaches the store
@@ -30,6 +30,20 @@
 #   key-forgets-the-subjects      a page drawn with keys serves one without
 #   rows-not-wiped                plaintext stays in freed memory
 #   erased-during-draw-kept       a person erased during the draw stays cached
+#   export-gate-skipped           a file is written with no export grant
+#   export-gate-skipped-with-checks-off  or with none where checks are off
+#   export-gate-asked-type-blind  a grant on another type opens the export
+#   export-predicate-left-off-the-base   rows not exportable leave
+#   export-keeps-the-page-limit   a file holds one page
+#   export-keeps-the-default-list-cap    a file's list is cut unsaid
+#   formula-guard-misses-tab      a cell starting with a tab is not guarded
+#   formula-guard-misses-lf       nor one starting with a line feed
+#   formula-guard-misses-headers  a label is written raw
+#   formula-guard-misses-inside-a-field  a formula after `;` is not guarded
+#   json-less-than-unescaped      `<` is written raw
+#   export-goes-the-cached-way    a file is kept in the cache
+#   export-leaves-the-request-cacheable  or what is made around it is
+#   two-json-columns-one-label    one key twice in an object
 #
 # Usage: check-viewrun.sh <make> <build-dir> [make args]
 
@@ -49,7 +63,7 @@ BUDGET="$T.OverTheRowBudgetIsRefusedAndNeverCut/0,"
 ADDED="$T.AnAddedBudgetNeedsNoChangeToAView/0,"
 
 plant budget-not-on-the-query "$R" testViewrun "$BUDGET" \
-  '    query->query.row_budget = budget;' \
+  '  query->query.row_budget = budget;' \
   ''
 
 plant caller-raises-the-budget "$R" testViewrun "$BUDGET" \
@@ -66,7 +80,7 @@ plant over-budget-is-empty "$R" testViewrun "$BUDGET" \
       return GDEFCORE_OK;'
 
 plant added-budget-before-skipped "$R" testViewrun "$ADDED" \
-  '    rc = host_budgets(catalog, request, def, 0, 0, out);' \
+  '  rc = host_budgets(catalog, request, def, 0, 0, out);' \
   ''
 
 plant added-budget-after-skipped "$R" testViewrun "$ADDED" \
@@ -153,5 +167,76 @@ plant erased-during-draw-kept "$R" testViewrun \
   "$P.APersonErasedWhileThePageIsDrawnLeavesNothingKept/0," \
   '    drop_erased(catalog, request, cache);' \
   '    (void)drop_erased;'
+
+# The file a CSV or JSON view writes.
+Q=src/view/viewdef_query.c
+W=src/view/viewexport.c
+E=Backends/ViewExport
+plant_control testViewexport '*'
+DENIED="$E.WithoutTheGrantItIsAMissingViewWithChecksOnOrOff/0,"
+GUARD="$E.EveryMatchIsWrittenOnceAndTheFormulaGuardHolds/0,"
+
+plant export-gate-skipped "$Q" testViewexport "$DENIED" \
+  'rc = GDEFCORE_ERR_INVALID; /* no export grant */' \
+  ''
+
+plant export-gate-skipped-with-checks-off "$Q" testViewexport "$DENIED" \
+  'if (rc == GDEFCORE_OK && q.exporting && access != NULL) {' \
+  'if (rc == GDEFCORE_OK && q.exporting && access != NULL && !def->unchecked) {'
+
+plant export-gate-asked-type-blind "$Q" testViewexport \
+  "$E.AGrantOnAnotherTypeIsNoGrant/0," \
+  'if (rc == GDEFCORE_OK && may.held == gdefcore_plan_constant(plan, 0)) {' \
+  'if (rc == GDEFCORE_OK &&
+        !gdefcore_access_permits(catalog, q.request, kExport, 6)) {'
+
+plant export-predicate-left-off-the-base "$Q" testViewexport \
+  "$E.OnlyExportableRowsLeave/0," \
+  'where = both(l, where, may.held);' \
+  ''
+
+plant export-keeps-the-page-limit "$Q" testViewexport "$GUARD" \
+  'l.out->query.limit = request->exporting ? 0 : resolved->page_size;' \
+  'l.out->query.limit = resolved->page_size;'
+
+plant export-keeps-the-default-list-cap "$R" testViewexport \
+  "$E.OnlyACapThatIsStatedCutsAList/0," \
+  '    q.default_cap = budget;' \
+  ''
+
+plant formula-guard-misses-tab "$W" testViewexport "$GUARD" \
+  "s[0] == '\t' ||" \
+  ''
+
+plant formula-guard-misses-lf "$W" testViewexport "$GUARD" \
+  "s[0] == '\n' || s[0] == '\0';" \
+  "s[0] == '\0';"
+
+plant formula-guard-misses-headers "$W" testViewexport "$GUARD" \
+  'csv_field(&w, name, strlen(name));' \
+  'put(&w, &w.out, name);'
+
+plant formula-guard-misses-inside-a-field "$W" testViewexport "$GUARD" \
+  'if (breaks(s[i]) && guarded_after_break(s + i + 1, n - i - 1)) {' \
+  'if (breaks(s[i]) && guarded_after_break(s, 0)) {'
+
+plant json-less-than-unescaped "$W" testViewexport \
+  "$E.AJsonFileEscapesWhatAPageCouldRead/0," \
+  "c == '<' || " \
+  ''
+
+plant export-goes-the-cached-way "$R" testViewexport "$E.AFileIsNeverCached/0," \
+  '    if (query->exporting) {' \
+  '    if (query->exporting && options->cache == NULL) {'
+
+plant export-leaves-the-request-cacheable "$R" testViewexport \
+  "$E.AFileIsNeverCached/0," \
+  '  gdefcore_request_mark_uncacheable(query->request);' \
+  ''
+
+plant two-json-columns-one-label src/view/viewdef_resolve.c testViewexport \
+  "$E.TheFormatIsStoredAndTwoJsonColumnsNeedTwoLabels/0," \
+  '    unique_headings(r);' \
+  '    (void)unique_headings;'
 
 plant_finish

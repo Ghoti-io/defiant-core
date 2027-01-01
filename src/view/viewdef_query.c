@@ -35,6 +35,7 @@
  */
 
 #include <ghoti.io/defiant-core/macros.h>
+#include <ghoti.io/defiant-core/access.h>
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/module.h>
 #include <ghoti.io/defiant-core/relation.h>
@@ -49,6 +50,9 @@
 
 #include <stdio.h>
 #include <string.h>
+
+/* The action a run that writes a file needs. */
+static const char kExport[] = "export";
 
 /* A list's cap where neither the definition nor the caller gives one. */
 enum { kDefaultCap = 100 };
@@ -907,6 +911,22 @@ static void lower_targets(Lower * l) {
           l->rc = rc;
           return;
         }
+        /* A file holds only the rows that may be exported. What they reach is
+         * cells of an exported row, under `read` alone. */
+        if (at == 0 && l->q->exporting) {
+          GDEFCORE_View_Action may;
+          rc = gdefcore_view_access_action(l->access, target->type,
+              target->type_len, kExport, sizeof kExport - 1, &may);
+          if (rc != GDEFCORE_OK) {
+            l->rc = rc;
+            return;
+          }
+          where = both(l, where, may.held);
+          if (where == NULL) {
+            l->rc = GDEFCORE_ERR_OOM;
+            return;
+          }
+        }
       }
       if (at != 0 && !l->unpublished[at] &&
           (l->access != NULL || l->q->measure)) {
@@ -1255,7 +1275,7 @@ static GDEFCORE_Result lower_over(GDEFCORE_Catalog * catalog,
   if (l.rc != GDEFCORE_OK) {
     return l.rc;
   }
-  page = request->page == 0 ? 1 : request->page;
+  page = request->page == 0 || request->exporting ? 1 : request->page;
   l.out->page = page;
   l.out->query.size = sizeof l.out->query;
   l.out->query.nodes = l.nodes;
@@ -1264,11 +1284,13 @@ static GDEFCORE_Result lower_over(GDEFCORE_Catalog * catalog,
   l.out->query.column_count = l.column_count;
   l.out->query.languages = request->languages;
   l.out->query.language_count = request->language_count;
-  l.out->query.limit = resolved->page_size;
-  l.out->query.offset = resolved->page_size != 0 &&
-                                page - 1 > UINT64_MAX / resolved->page_size
+  l.out->exporting = request->exporting;
+  /* A file holds every match: a limit of 0 is all. */
+  l.out->query.limit = request->exporting ? 0 : resolved->page_size;
+  l.out->query.offset = l.out->query.limit != 0 &&
+                                page - 1 > UINT64_MAX / l.out->query.limit
                             ? UINT64_MAX
-                            : (page - 1) * resolved->page_size;
+                            : (page - 1) * l.out->query.limit;
   l.out->query.row_budget = request->row_budget;
   *out = l.out;
   return GDEFCORE_OK;
@@ -1555,6 +1577,7 @@ GDEFCORE_Result gdefcore_viewdef_prepare(GDEFCORE_Catalog * catalog,
     return GDEFCORE_ERR_INVALID;
   }
   q = of_reader(request);
+  q.exporting = gdefcore_viewdef_exports(def, q.as_page);
   /* Before anything of the view is read: a template, definition, label or
    * grant changed after this gives a key of an epoch that is past. */
   rc = gdefcore_epoch(catalog, &epoch);
@@ -1577,6 +1600,16 @@ GDEFCORE_Result gdefcore_viewdef_prepare(GDEFCORE_Catalog * catalog,
           &access);
       source.unreadable = hook_unreadable;
       source.ctx = access;
+    }
+  }
+  /* Asked of the base type alone, checks on or off, and before anything that
+   * could say something about the view. */
+  if (rc == GDEFCORE_OK && q.exporting && access != NULL) {
+    GDEFCORE_View_Action may;
+    rc = gdefcore_view_access_action(access, def->base, def->base_len, kExport,
+        sizeof kExport - 1, &may);
+    if (rc == GDEFCORE_OK && may.held == gdefcore_plan_constant(plan, 0)) {
+      rc = GDEFCORE_ERR_INVALID; /* no export grant */
     }
   }
   source.sort = q.sort;

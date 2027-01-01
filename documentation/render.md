@@ -114,8 +114,9 @@ the recent-posts view, the two displays and the rules that choose them. When it
 created the type `site.post` itself, it grants read of it to the anonymous
 role, whose confirmation text is `anonymous means everyone without an account`,
 and to the `admin` role: a signed-in principal holds none of the anonymous
-role's grants. A `site.post` the site had already declared is the site's own,
-and the kit grants nobody its reading.
+role's grants. The `admin` role is also granted `export` on it, which a CSV or
+JSON view needs (views.md). A `site.post` the site had already declared is the
+site's own, and the kit grants nobody its reading or export.
 
 A second install writes nothing once the front and post displays exist.
 Until then, install defines those of the kit's five types (`core.display`,

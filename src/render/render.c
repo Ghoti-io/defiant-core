@@ -4349,6 +4349,19 @@ static GDEFCORE_Result grant_posts(GDEFCORE_Catalog * catalog) {
    * names it to them. */
   rc = gdefcore_access_grant(catalog, "admin", 5, "Read posts", 10,
       "core.role", 9);
+  /* The administrator takes posts out in a CSV or JSON view; nobody else
+   * does until granted. */
+  permission.label = "Export posts";
+  permission.label_len = 12;
+  permission.action = "export";
+  permission.action_len = 6;
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_access_declare(catalog, &permission);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_access_grant(catalog, "admin", 5, "Export posts", 12,
+        "core.role", 9);
+  }
   if (rc == GDEFCORE_OK) {
     rc = gdefcore_ent_kit_note(catalog, 0);
   }

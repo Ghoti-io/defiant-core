@@ -96,6 +96,7 @@ struct V {
   std::vector<Rule> rules;
   std::string template_name;
   std::vector<std::string> actions;
+  int format = GDEFCORE_VIEWDEF_PAGE;
 
   void Unchecked(const std::string & path) {
     rules.push_back({path, 1, 0});
@@ -214,6 +215,7 @@ struct Built {
     def.template_name_len = v.template_name.size();
     def.actions = actions.data();
     def.action_count = actions.size();
+    def.format = v.format;
     def.unchecked = v.unchecked;
     def.rules = rules.data();
     def.rule_count = rules.size();
