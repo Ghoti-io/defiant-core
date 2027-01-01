@@ -1014,8 +1014,10 @@ GDEFCORE_API const char * gdefcore_changeset_draft_dropped(
 /**
  * @brief Commit the changeset in one port write.
  *
- * High risk requires @p confirmation equal to the touched machine names,
- * sorted, one per line, with no extra newline. Low risk ignores
+ * High risk requires @p confirmation equal to the text
+ * gdefcore_changeset_confirmation() gives: the touched machine names, sorted,
+ * one per line, then the confirmation lines, with no extra newline. Low risk
+ * ignores
  * @p confirmation. A stale epoch or sequence writes nothing; the touched
  * names are then available from gdefcore_changeset_conflict(). So does a
  * store that reports another writer won (busy): the call may be tried again.
@@ -1028,6 +1030,23 @@ GDEFCORE_API const char * gdefcore_changeset_draft_dropped(
 GDEFCORE_API GDEFCORE_Result gdefcore_changeset_apply(
     GDEFCORE_Changeset * changeset, const char * confirmation,
     size_t confirmation_len);
+
+/**
+ * @brief The text a high-risk apply of @p changeset compares its
+ * confirmation with.
+ *
+ * The touched machine names, sorted, one per line, then the lines added with
+ * gdefcore_changeset_add_confirm_line() and the lines that say which stored
+ * views are left with access checks off. It is what stands now: staging more,
+ * or a change to the site, can change it. It applies nothing and asks no
+ * permission, so call it only for a changeset its principal may stage. A
+ * low-risk apply ignores the confirmation.
+ *
+ * Free @p out_text with gdefcore_text_free() of the changeset's catalog.
+ * ::GDEFCORE_ERR_INVALID for a NULL argument or an applied changeset.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_changeset_confirmation(
+    const GDEFCORE_Changeset * changeset, char ** out_text, size_t * out_len);
 
 /**
  * @brief Names from the last conflicting apply, or NULL.

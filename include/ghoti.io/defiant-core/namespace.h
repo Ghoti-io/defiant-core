@@ -259,6 +259,8 @@
 #define gdefcore_changeset_apply GHOTIIO_DEFCORE(gdefcore_changeset_apply)
 #define gdefcore_changeset_base_seq GHOTIIO_DEFCORE(gdefcore_changeset_base_seq)
 #define gdefcore_changeset_catalog GHOTIIO_DEFCORE(gdefcore_changeset_catalog)
+#define gdefcore_changeset_confirmation                                        \
+  GHOTIIO_DEFCORE(gdefcore_changeset_confirmation)
 #define gdefcore_changeset_conflict GHOTIIO_DEFCORE(gdefcore_changeset_conflict)
 #define gdefcore_changeset_draft_dropped                                       \
   GHOTIIO_DEFCORE(gdefcore_changeset_draft_dropped)
@@ -1057,6 +1059,8 @@
   GHOTIIO_DEFCORE(gdefcore_viewdef_explain)
 #define gdefcore_viewdef_declare \
   GHOTIIO_DEFCORE(gdefcore_viewdef_declare)
+#define gdefcore_viewdef_rename \
+  GHOTIIO_DEFCORE(gdefcore_viewdef_rename)
 #define gdefcore_viewdef_stage \
   GHOTIIO_DEFCORE(gdefcore_viewdef_stage)
 #define gdefcore_viewdef_get \

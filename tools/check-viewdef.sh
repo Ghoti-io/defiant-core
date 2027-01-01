@@ -87,6 +87,18 @@
 #   rewrite-mark-left-out         a restored tenant repeats its keys
 #   kit-keeps-its-epoch           the kit installs only where it was built
 #
+# A rename, what is refused for a browser form's sake, and the confirmation an
+# editor shows:
+#
+#   rename-makes-a-new-view       a rename creates a second entity
+#   rename-not-asked              a rename needs no permission to edit views
+#   rename-judged-on-a-new-view   checks off is judged as for a new view
+#   served-name-not-compared      a draft rename frees a name still served
+#   value-cr-accepted             an argument's value holds a carriage return
+#   constant-cr-accepted          so does a bound constant
+#   cap-too-large-accepted        a list cap is stored and not read back
+#   confirmation-without-views    the public confirmation omits the view lines
+#
 # And what else may not be served stale, or to another reader:
 #
 #   relation-rows-not-counted     a relation row's write moves no view's key
@@ -113,6 +125,7 @@ plant_control testViewdef 'StoredViews.*'
 plant_control testCondition 'Cond.PathsAndArgumentsAreOnlyAViews'
 plant_control testViewdef 'UncheckedViews.*'
 plant_control testViewdef 'LargeViews.*'
+plant_control testViewdef 'Changeset.*'
 plant_control testViewdef_access '*'
 plant_control testRestore 'Restore.*View*'
 plant_control testRestore 'Restore.ATenantTakenOnMemory*'
@@ -584,5 +597,56 @@ plant operator-table-wrong src/view/viewdef.c testViewdef \
   'ViewDefs.TheOperatorTableIsWhatADefinitionMayCompare' \
   'static const char * const kOpsBool[] = {"=", "!=", "in", NULL};' \
   'static const char * const kOpsBool[] = {"=", "!=", NULL};'
+
+T_RENAME='StoredViews.ARenameIsOneEntityAndNoNameIsTwiceCurrentOrPublished'
+V=src/view/viewdef.c
+
+plant rename-makes-a-new-view "$V" testViewdef "$T_RENAME" \
+  '    /* Onto the entity the view is: its id, history and grants stay. */
+    rc = save_view(changeset, def, tree, id);' \
+  '    rc = gdefcore_entity_create(catalog, kType, sizeof kType - 1, id, NULL);
+    if (rc == GDEFCORE_OK) {
+      rc = save_view(changeset, def, tree, id);
+    }'
+
+plant rename-not-asked "$V" testViewdef "$T_RENAME" \
+  '  /* A rename is asked what a save is, before either name is looked at. */
+  if (changeset->request != NULL &&' \
+  '  if (0 &&'
+
+plant rename-judged-on-a-new-view "$V" testViewdef "$T_RENAME" \
+  '    /* Judged on the view being renamed. */
+    rc = unchecked_allowed(changeset, def, id);' \
+  '    rc = unchecked_allowed(changeset, def, "");'
+
+plant served-name-not-compared "$V" testViewdef "$T_RENAME" \
+  '    if (how == kReplaced) {' \
+  '    if (how != kUnwritten) {'
+
+plant value-cr-accepted "$R" testViewdef 'ViewDefs.ACarriageReturnIsRefused' \
+  "memchr(a->value, '\\r', a->value_len) != NULL) {" \
+  'a->value == NULL) {'
+
+plant constant-cr-accepted "$R" testViewdef 'ViewDefs.ACarriageReturnIsRefused' \
+  "memchr(b->constant, '\\r', b->constant_len) != NULL) {" \
+  'b->constant == NULL) {'
+
+plant cap-too-large-accepted "$R" testViewdef \
+  'ViewDefs.AListCapPastWhatIsReadBackIsRefused' \
+  '    if (l->cap > (uint64_t)INT64_MAX) {' \
+  '    if (0) {'
+
+plant confirmation-without-views src/entity/entity.c testViewdef \
+  'Changeset.TheConfirmationIsWhatApplyAsks' \
+  '  return confirm_text(changeset, out_text, out_len);' \
+  '  {
+    GDEFCORE_Result rc = confirm_text(changeset, out_text, out_len);
+    char * at = rc == GDEFCORE_OK ? strstr(*out_text, "\nView ") : NULL;
+    if (at != NULL) {
+      *at = 0;
+      *out_len = (size_t)(at - *out_text);
+    }
+    return rc;
+  }'
 
 plant_finish

@@ -2014,6 +2014,11 @@ static void resolve_args(R * r, const GDEFCORE_ViewDef * def) {
                memchr(a->value, '\0', a->value_len) != NULL) {
       refuse(r, "Argument `%.*s`: its value holds a zero byte.",
           (int)a->name_len, a->name);
+    } else if (a->value_len > 0 &&
+               memchr(a->value, '\r', a->value_len) != NULL) {
+      /* A browser form cannot send one back. */
+      refuse(r, "Argument `%.*s`: its value holds a carriage return.",
+          (int)a->name_len, a->name);
     } else {
       VdArg * out = &o->args[o->arg_count];
       out->name = vd_dup(r, a->name, a->name_len);
@@ -2298,6 +2303,11 @@ static uint32_t resolve_lists(R * r, const GDEFCORE_ViewDef * def) {
             "sort keys")) {
       break;
     }
+    if (l->cap > (uint64_t)INT64_MAX) {
+      /* More digits than a stored number is read back with. */
+      refuse(r, "List `%s`: its cap is too large.", full);
+      break;
+    }
     out->node = node;
     out->path = vd_dup(r, full, strlen(full));
     out->cap = l->cap;
@@ -2502,6 +2512,10 @@ static void named_filter(R * r, const GDEFCORE_ViewDef_Filter * f,
       } else {
         out->args |= (uint32_t)1 << to->arg;
       }
+    } else if (b->constant_len > 0 &&
+               memchr(b->constant, '\r', b->constant_len) != NULL) {
+      refuse(r, "%s: the constant bound to `%s` holds a carriage return.",
+          what, to->param);
     } else if (b->constant_len == 0 ||
                memchr(b->constant, '\0', b->constant_len) != NULL ||
                !reads_as(q->type, q->scale, b->constant, b->constant_len)) {

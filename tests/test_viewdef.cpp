@@ -428,6 +428,42 @@ TEST_F(ViewDefs, ARequiredFilterWithoutAValueGivesNoRows) {
   gdefcore_viewdef_resolved_destroy(r);
 }
 
+/* A browser form cannot send a carriage return back as it was. */
+TEST_F(ViewDefs, ACarriageReturnIsRefused) {
+  ModDef * m = NewMod("cr");
+  m->Filter("titled", kPost, "(= (path \"title\") $t)",
+      {{"t", GDEFSTOR_FIELD_TEXT}});
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK, Enable(m->name, {})) << last_error_;
+  V v = Example();
+  v.args = {{"q", GDEFCORE_VIEW_SOURCE_URL, "a\nb"}};
+  EXPECT_EQ("", Why(v)) << "a line break alone is a value";
+  v.args = {{"q", GDEFCORE_VIEW_SOURCE_URL, "a\r\nb"}};
+  EXPECT_EQ("Argument `q`: its value holds a carriage return.", Why(v));
+  v.args = {{"q", GDEFCORE_VIEW_SOURCE_FIXED, "a\r"}};
+  EXPECT_EQ("Argument `q`: its value holds a carriage return.", Why(v));
+
+  V c;
+  c.fields = {"title"};
+  c.Named("cr.titled", {{"t", "", "a\nb"}});
+  EXPECT_EQ("", Why(c));
+  c.filters.back().bindings = {{"t", "", "a\rb"}};
+  EXPECT_NE(std::string::npos,
+      Why(c).find("the constant bound to `t` holds a carriage return."))
+      << Why(c);
+}
+
+/* A cap of more digits than a stored number is read back with. */
+TEST_F(ViewDefs, AListCapPastWhatIsReadBackIsRefused) {
+  V v = Example();
+  v.lists[0].cap = (uint64_t)INT64_MAX;
+  EXPECT_EQ("", Why(v));
+  v.lists[0].cap = (uint64_t)INT64_MAX + 1;
+  EXPECT_EQ("List `tags`: its cap is too large.", Why(v));
+  v.lists[0].cap = 10000000000000000000ull;
+  EXPECT_EQ("List `tags`: its cap is too large.", Why(v));
+}
+
 TEST_F(ViewDefs, TwoDefinitionsAreComparedMemberByMember) {
   auto base = []() {
     V v;
@@ -1863,6 +1899,52 @@ TEST_F(StoredViews, TheAdminSeedHoldsThePermissionForChecksOff) {
                    GDEFCORE_VIEW_UNCHECKED, strlen(GDEFCORE_VIEW_UNCHECKED)));
 }
 
+class Changeset : public UncheckedViews {};
+
+TEST_F(Changeset, TheConfirmationIsWhatApplyAsks) {
+  auto text_of = [&](const GDEFCORE_Changeset * cs) {
+    char * text = NULL;
+    size_t len = 99;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_confirmation(cs, &text, &len));
+    std::string out(text == NULL ? "" : text, len);
+    EXPECT_TRUE(text != NULL && strlen(text) == len);
+    gdefcore_text_free(catalog_, text);
+    return out;
+  };
+  const V open = Open();
+  Built built(open);
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  EXPECT_EQ("", text_of(cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &built.def));
+  GDEFCORE_Field field = Typed("title", GDEFSTOR_FIELD_TEXT);
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_define(cs, "site.note", 9,
+      GDEFCORE_TYPE_CONTENT, &field, 1));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_add_confirm_line(cs, "One more thing.", 15));
+  const std::string want = "core.viewdef\nsite.note\nOne more thing.\n"
+      "View `open`: access checks are off for the whole view.";
+  const std::string got = text_of(cs);
+  EXPECT_EQ(want, got);
+  char * none = NULL;
+  size_t n = 0;
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_changeset_confirmation(NULL, &none, &n));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_changeset_confirmation(cs, NULL, &n));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_changeset_confirmation(cs, &none, NULL));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_changeset_apply(cs, "core.viewdef\nsite.note", 22));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_changeset_apply(cs, got.data(), got.size()));
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_changeset_confirmation(cs, &none, &n));
+  gdefcore_changeset_destroy(cs);
+}
+
 /* Unpublishing takes a view down whatever its draft says: the draft goes into
  * the history, and what is current stays as it was. */
 TEST_F(UncheckedViews, UnpublishingIsNeverRefusedForTheDraft) {
@@ -2155,6 +2237,151 @@ TEST_F(StoredViews, TwoViewsDoNotShareAName) {
   EXPECT_EQ("", Apply(cs));
   EXPECT_EQ(3u, Names().size());
   EXPECT_EQ(Explain(second), ExplainStored("c"));
+}
+
+TEST_F(StoredViews, ARenameIsOneEntityAndNoNameIsTwiceCurrentOrPublished) {
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_view_declare_edit(catalog_));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_declare(catalog_));
+  Role("editor");
+  Grant("editor", "Edit views");
+  /* May turn checks off on the view that is stored as `a`, and on no new one:
+   * a condition on a stored value holds for none that is not stored. */
+  Role("judged");
+  Grant("judged", "Edit views");
+  ASSERT_EQ(GDEFCORE_OK, GrantWhen("judged",
+      "Turn off access checks in views", "(= field.name \"a\")"));
+  const std::string editor = Principal("editor");
+  const std::string judged = Principal("judged");
+  ASSERT_EQ("", Store(Named_("a")));
+  ASSERT_EQ("", Store(Named_("taken")));
+  const std::string id = IdOf("a");
+
+  /* "" when it was staged and applied. */
+  auto rename = [&](const std::string & old, const V & v,
+                    const std::string & who, const std::string & confirm) {
+    Built built(v);
+    GDEFCORE_Changeset * cs = Changeset();
+    if (!who.empty()) {
+      gdefcore_changeset_set_request(cs, Req(who));
+    }
+    if (gdefcore_viewdef_rename(cs, old.data(), old.size(), &built.def) !=
+        GDEFCORE_OK) {
+      std::string why = Refusal(cs);
+      gdefcore_changeset_destroy(cs);
+      return why;
+    }
+    return Apply(cs, confirm);
+  };
+
+  /* Who may not edit views is told nothing of either name. */
+  EXPECT_EQ("That edit is not allowed.",
+      rename("nowhere", Named_("taken"), Principal(), kViewDef));
+  EXPECT_EQ("That edit is not allowed.",
+      rename("a", Named_("b"), Principal(), kViewDef));
+  EXPECT_EQ("View `nowhere`: there is no view of that name.",
+      rename("nowhere", Named_("b"), "", kViewDef));
+  EXPECT_EQ("View `taken`: there is already a view of that name.",
+      rename("a", Named_("taken"), "", kViewDef));
+  V bad = Named_("b");
+  bad.fields = {"nothing"};
+  EXPECT_NE(std::string::npos,
+      rename("a", bad, "", kViewDef).find("View `b`:"));
+  EXPECT_EQ((std::vector<std::string>{"a", "taken"}), Names());
+
+  /* What the changeset already writes is not renamed, nor written over. */
+  {
+    const V one = Named_("a");
+    const V two = Named_("b");
+    const V three = Named_("c");
+    Built a(one);
+    Built b(two);
+    Built c(three);
+    GDEFCORE_Changeset * cs = Changeset();
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &a.def));
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_viewdef_rename(cs, "a", 1, &c.def));
+    EXPECT_EQ("View `a`: this changeset already writes it.", Refusal(cs));
+    gdefcore_changeset_destroy(cs);
+    cs = Changeset();
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &b.def));
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_viewdef_rename(cs, "a", 1, &b.def));
+    EXPECT_EQ("View `b`: this changeset already writes it.", Refusal(cs));
+    gdefcore_changeset_destroy(cs);
+    cs = Changeset();
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_rename(cs, "a", 1, &c.def));
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_viewdef_rename(cs, "a", 1, &b.def));
+    gdefcore_changeset_destroy(cs);
+    cs = Changeset();
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_viewdef_rename(cs, NULL, 0, &b.def));
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_viewdef_rename(NULL, "a", 1, &b.def));
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_viewdef_rename(cs, "a", 1, NULL));
+    gdefcore_changeset_destroy(cs);
+  }
+
+  /* One entity, checks off judged on it. */
+  V open = Named_("b");
+  open.unchecked = true;
+  const std::string line = std::string(kViewDef) +
+      "\nView `b`: access checks are off for the whole view.";
+  EXPECT_EQ("View `b`: access checks off take the permission "
+            "core.view.unchecked.",
+      rename("a", open, editor, line));
+  ASSERT_EQ("", rename("a", open, judged, line));
+  EXPECT_EQ((std::vector<std::string>{"b", "taken"}), Names());
+  EXPECT_EQ(id, IdOf("b"));
+  EXPECT_EQ(Explain(open), ExplainStored("b"));
+  /* The same name is a save. */
+  V again = Named_("b");
+  again.page = 7;
+  ASSERT_EQ("", rename("b", again, "", kViewDef));
+  EXPECT_EQ(id, IdOf("b"));
+  EXPECT_EQ(Explain(again), ExplainStored("b"));
+
+  /* A view deleted in the same changeset holds no name. */
+  {
+    const V onto = Named_("taken");
+    Built built(onto);
+    GDEFCORE_Changeset * cs = Changeset();
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_delete(cs, "taken", 5));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_rename(cs, "b", 1, &built.def))
+        << Refusal(cs);
+    ASSERT_EQ("", Apply(cs));
+    EXPECT_EQ(std::vector<std::string>{"taken"}, Names());
+    EXPECT_EQ(id, IdOf("taken"));
+  }
+
+  /* A draft that renames a view leaves it served under its name, which no
+   * other view may take meanwhile. */
+  ASSERT_EQ("", Store(Named_("other")));
+  const std::string other = IdOf("other");
+  {
+    GDEFCORE_Changeset * cs = Changeset();
+    const std::pair<std::string, const char *> writes[] = {
+        {id, "drafted"}, {other, "taken"}};
+    for (const auto & w : writes) {
+      GDEFCORE_Tree * tree = NULL;
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_entity_tree(catalog_, NULL, GDEFCORE_VIEW_CURRENT,
+              w.first.data(), w.first.size(), "en", 2, &tree));
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_set(tree, 0, "name", 4, w.second,
+          strlen(w.second)));
+      ASSERT_EQ(GDEFCORE_OK,
+          (w.first == id ? gdefcore_tree_save_draft : gdefcore_tree_save)(cs,
+              w.first.data(), w.first.size(), "en", 2, tree));
+      gdefcore_tree_free(tree);
+    }
+    EXPECT_EQ("View `taken`: there is already a view of that name.",
+        Apply(cs));
+    EXPECT_EQ((std::vector<std::string>{"other", "taken"}), Names());
+  }
+  /* The draft alone is kept. */
+  EXPECT_EQ("", Rewrite("taken", "name", "drafted", true));
+  EXPECT_EQ((std::vector<std::string>{"other", "taken"}), Names());
 }
 
 /* A deletion and a save of one name in one changeset make a new view; what a

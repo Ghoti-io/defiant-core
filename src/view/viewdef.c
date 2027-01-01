@@ -1053,27 +1053,19 @@ static int cleared_in(const GDEFCORE_Changeset * changeset,
   return 0;
 }
 
-GDEFCORE_Result gdefcore_viewdef_stage(GDEFCORE_Changeset * changeset,
-    const GDEFCORE_ViewDef * def) {
-  static const char kNotAllowed[] = "That edit is not allowed.";
+static const char kNotPermitted[] = "That edit is not allowed.";
+
+/* The stored form of @p def, which has to resolve against the schema and
+ * modules as @p changeset would leave them; a refusal says why. */
+static GDEFCORE_Result def_tree(GDEFCORE_Changeset * changeset,
+    const GDEFCORE_ViewDef * def, GDEFCORE_Tree ** out) {
   GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(changeset);
   GDEFCORE_ViewDef_Resolved * resolved = NULL;
   VdSource source = {changeset, 1, NULL, NULL, NULL, 0, 0};
   char why[kWhy];
-  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
   Put p = {NULL, GDEFCORE_OK};
   GDEFCORE_Result rc;
-  int found = 0;
-  if (catalog == NULL || def == NULL) {
-    return GDEFCORE_ERR_INVALID;
-  }
-  /* Who asks is decided before anything is said about what they sent. */
-  if (changeset->request != NULL &&
-      !gdefcore_view_may_edit(catalog, changeset->request)) {
-    (void)gdefcore_changeset_set_refusal(changeset, kNotAllowed,
-        sizeof kNotAllowed - 1);
-    return GDEFCORE_ERR_INVALID;
-  }
+  *out = NULL;
   why[0] = '\0';
   rc = gdefcore_viewdef_resolve_from(catalog, &source, def, &resolved, why,
       sizeof why);
@@ -1091,6 +1083,63 @@ GDEFCORE_Result gdefcore_viewdef_stage(GDEFCORE_Changeset * changeset,
     rc = p.rc;
   }
   if (rc == GDEFCORE_OK) {
+    *out = p.tree;
+  } else {
+    gdefcore_tree_free(p.tree);
+  }
+  gdefcore_viewdef_resolved_destroy(resolved);
+  return rc;
+}
+
+/* Checks off takes a permission of its own, judged on the view @p id. */
+static GDEFCORE_Result unchecked_allowed(GDEFCORE_Changeset * changeset,
+    const GDEFCORE_ViewDef * def, const char * id) {
+  int allowed = 0;
+  GDEFCORE_Result rc;
+  if (changeset->request == NULL || !gdefcore_viewdef_checks_off(def)) {
+    return GDEFCORE_OK;
+  }
+  rc = gdefcore_viewdef_may_uncheck(gdefcore_changeset_catalog(changeset),
+      changeset->request, id, &allowed);
+  if (rc == GDEFCORE_OK && !allowed) {
+    rc = refuse(changeset, "View ", def->name, def->name_len,
+        "access checks off take the permission " GDEFCORE_VIEW_UNCHECKED ".");
+  }
+  return rc;
+}
+
+/* Stage @p tree, the stored form of @p def, as the view @p id. */
+static GDEFCORE_Result save_view(GDEFCORE_Changeset * changeset,
+    const GDEFCORE_ViewDef * def, const GDEFCORE_Tree * tree,
+    const char * id) {
+  GDEFCORE_Result rc = gdefcore_tree_save(changeset, id,
+      GDEFCORE_PUBLIC_ID_LEN, kLang, 2, tree);
+  if (rc == GDEFCORE_ERR_LIMIT) {
+    (void)refuse(changeset, "View ", def->name, def->name_len,
+        "it is too long to be stored.");
+  }
+  return rc;
+}
+
+GDEFCORE_Result gdefcore_viewdef_stage(GDEFCORE_Changeset * changeset,
+    const GDEFCORE_ViewDef * def) {
+  GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(changeset);
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  GDEFCORE_Tree * tree = NULL;
+  GDEFCORE_Result rc;
+  int found = 0;
+  if (catalog == NULL || def == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  /* Who asks is decided before anything is said about what they sent. */
+  if (changeset->request != NULL &&
+      !gdefcore_view_may_edit(catalog, changeset->request)) {
+    (void)gdefcore_changeset_set_refusal(changeset, kNotPermitted,
+        sizeof kNotPermitted - 1);
+    return GDEFCORE_ERR_INVALID;
+  }
+  rc = def_tree(changeset, def, &tree);
+  if (rc == GDEFCORE_OK) {
     rc = staged_id(catalog, changeset, def->name, def->name_len, id, &found);
   }
   if (rc == GDEFCORE_OK && !found) {
@@ -1101,28 +1150,100 @@ GDEFCORE_Result gdefcore_viewdef_stage(GDEFCORE_Changeset * changeset,
       rc = gdefcore_entity_create(catalog, kType, sizeof kType - 1, id, NULL);
     }
   }
-  /* Checks off takes a permission of its own, judged on this view. */
-  if (rc == GDEFCORE_OK && changeset->request != NULL &&
-      gdefcore_viewdef_checks_off(def)) {
-    int allowed = 0;
-    rc = gdefcore_viewdef_may_uncheck(catalog, changeset->request, id,
-        &allowed);
-    if (rc == GDEFCORE_OK && !allowed) {
-      rc = refuse(changeset, "View ", def->name, def->name_len,
-          "access checks off take the permission " GDEFCORE_VIEW_UNCHECKED
-          ".");
+  if (rc == GDEFCORE_OK) {
+    rc = unchecked_allowed(changeset, def, id);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = save_view(changeset, def, tree, id);
+  }
+  gdefcore_tree_free(tree);
+  return rc;
+}
+
+/* Whether the changeset writes the entity @p id in any way. */
+static int touches(const GDEFCORE_Changeset * changeset, const char * id) {
+  size_t touched = gdefcore_changeset_touched_count(changeset);
+  size_t i;
+  for (i = 0; i < touched; i++) {
+    const char * at = NULL;
+    size_t at_len = 0;
+    if (gdefcore_changeset_touched_at(changeset, i, &at, &at_len, NULL, NULL,
+            NULL) == GDEFCORE_OK &&
+        gdefcore_ent_span_eq(at, at_len, id, strlen(id))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+GDEFCORE_Result gdefcore_viewdef_rename(GDEFCORE_Changeset * changeset,
+    const char * old_name, size_t old_len, const GDEFCORE_ViewDef * def) {
+  static const char kWritten[] = "this changeset already writes it.";
+  GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(changeset);
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char other[GDEFCORE_PUBLIC_ID_LEN + 1];
+  GDEFCORE_Tree * tree = NULL;
+  GDEFCORE_Result rc;
+  int found = 0;
+  if (catalog == NULL || old_name == NULL || old_len == 0 || def == NULL ||
+      def->name == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  /* A rename is asked what a save is, before either name is looked at. */
+  if (changeset->request != NULL &&
+      !gdefcore_view_may_edit(catalog, changeset->request)) {
+    (void)gdefcore_changeset_set_refusal(changeset, kNotPermitted,
+        sizeof kNotPermitted - 1);
+    return GDEFCORE_ERR_INVALID;
+  }
+  if (gdefcore_ent_span_eq(old_name, old_len, def->name, def->name_len)) {
+    return gdefcore_viewdef_stage(changeset, def);
+  }
+  rc = staged_id(catalog, changeset, old_name, old_len, id, &found);
+  if (rc == GDEFCORE_OK && found) {
+    return refuse(changeset, "View ", old_name, old_len, kWritten);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = find(catalog, GDEFCORE_VIEW_CURRENT, old_name, old_len, id);
+    if (rc == GDEFCORE_ERR_INVALID) {
+      return refuse(changeset, "View ", old_name, old_len,
+          "there is no view of that name.");
+    }
+  }
+  if (rc == GDEFCORE_OK && touches(changeset, id)) {
+    return refuse(changeset, "View ", old_name, old_len, kWritten);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = staged_id(catalog, changeset, def->name, def->name_len, other,
+        &found);
+    if (rc == GDEFCORE_OK && found) {
+      return refuse(changeset, "View ", def->name, def->name_len, kWritten);
     }
   }
   if (rc == GDEFCORE_OK) {
-    rc = gdefcore_tree_save(changeset, id, GDEFCORE_PUBLIC_ID_LEN, kLang, 2,
-        p.tree);
-    if (rc == GDEFCORE_ERR_LIMIT) {
-      (void)refuse(changeset, "View ", def->name, def->name_len,
-          "it is too long to be stored.");
+    /* A published revision is the current one, so the current names are all
+     * that are taken. A view this changeset deletes holds none. */
+    rc = find(catalog, GDEFCORE_VIEW_CURRENT, def->name, def->name_len, other);
+    if (rc == GDEFCORE_OK && !cleared_in(changeset, other)) {
+      return refuse(changeset, "View ", def->name, def->name_len,
+          "there is already a view of that name.");
+    }
+    if (rc == GDEFCORE_ERR_INVALID) {
+      rc = GDEFCORE_OK;
     }
   }
-  gdefcore_tree_free(p.tree);
-  gdefcore_viewdef_resolved_destroy(resolved);
+  if (rc == GDEFCORE_OK) {
+    rc = def_tree(changeset, def, &tree);
+  }
+  if (rc == GDEFCORE_OK) {
+    /* Judged on the view being renamed. */
+    rc = unchecked_allowed(changeset, def, id);
+  }
+  if (rc == GDEFCORE_OK) {
+    /* Onto the entity the view is: its id, history and grants stay. */
+    rc = save_view(changeset, def, tree, id);
+  }
+  gdefcore_tree_free(tree);
   return rc;
 }
 
@@ -1172,17 +1293,25 @@ typedef struct Written {
   char * name;
   size_t name_len;
   int cleared;
+  int draft; /* saved without publishing */
 } Written;
 
-static int written_has(const Written * w, size_t count, const char * id,
+/* How a changeset writes one view. */
+enum { kUnwritten, kDrafted, kReplaced };
+
+static int written_how(const Written * w, size_t count, const char * id,
     size_t id_len) {
   size_t i;
+  int how = kUnwritten;
   for (i = 0; i < count; i++) {
     if (gdefcore_ent_span_eq(w[i].id, strlen(w[i].id), id, id_len)) {
-      return 1;
+      if (!w[i].draft) {
+        return kReplaced;
+      }
+      how = kDrafted;
     }
   }
-  return 0;
+  return how;
 }
 
 /* The view a written entity will be must resolve as the site will be. */
@@ -1314,6 +1443,7 @@ GDEFCORE_Result gdefcore_viewdef_vet(GDEFCORE_Changeset * changeset) {
     }
     count += 1;
     w->cleared = op == GDEFCORE_TOUCH_CLEAR;
+    w->draft = op == GDEFCORE_TOUCH_DRAFT;
     if (!w->cleared) {
       rc = vet_written(changeset, op, w);
     }
@@ -1342,14 +1472,18 @@ GDEFCORE_Result gdefcore_viewdef_vet(GDEFCORE_Changeset * changeset) {
   for (i = 0; rc == GDEFCORE_OK && i < nids; i++) {
     char * name = NULL;
     size_t n = 0;
-    if (written_has(written, count, ids[i], strlen(ids[i]))) {
+    int how = written_how(written, count, ids[i], strlen(ids[i]));
+    if (how == kReplaced) {
       continue;
     }
     if (count > 0) {
-      rc = stored_name(catalog, NULL, GDEFCORE_VIEW_CURRENT, ids[i],
-          strlen(ids[i]), &name, &n);
+      /* The name that stays taken: what is current where nothing is written,
+       * and what is served where only a draft is. */
+      rc = stored_name(catalog, NULL,
+          how == kUnwritten ? GDEFCORE_VIEW_CURRENT : GDEFCORE_VIEW_PUBLISHED,
+          ids[i], strlen(ids[i]), &name, &n);
       for (k = 0; rc == GDEFCORE_OK && name != NULL && k < count; k++) {
-        if (written[k].name != NULL &&
+        if (written[k].name != NULL && strcmp(written[k].id, ids[i]) != 0 &&
             gdefcore_ent_span_eq(name, n, written[k].name,
                 written[k].name_len)) {
           rc = refuse(changeset, "View ", name, n,
@@ -1358,7 +1492,7 @@ GDEFCORE_Result gdefcore_viewdef_vet(GDEFCORE_Changeset * changeset) {
       }
       gcu_allocator_free(catalog->alloc, name);
     }
-    if (rc == GDEFCORE_OK && defines) {
+    if (rc == GDEFCORE_OK && defines && how == kUnwritten) {
       rc = vet_stored(changeset, ids[i]);
     }
   }

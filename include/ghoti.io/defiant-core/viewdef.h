@@ -180,7 +180,8 @@ typedef struct GDEFCORE_ViewDef_List {
   size_t size;        ///< `sizeof(GDEFCORE_ViewDef_List)`.
   const char * path;  ///< The path of the list from the base.
   size_t path_len;    ///< Length of @ref path.
-  uint64_t cap;       ///< Most items shown; 0 is the site's default.
+  uint64_t cap;       ///< Most items shown, at most `INT64_MAX`; 0 is the
+                      ///< site's default.
   /** Its items' order, up to ::GDEFCORE_VIEWDEF_MAX_SORT_KEYS keys, each path
    * relative to an item. */
   const GDEFCORE_ViewDef_SortKey * sorts;
@@ -208,7 +209,7 @@ typedef struct GDEFCORE_ViewDef_Binding {
   size_t param_len;      ///< Length of @ref param.
   const char * arg;      ///< A view argument, or NULL.
   size_t arg_len;        ///< Length of @ref arg.
-  const char * constant; ///< Else a constant, not empty.
+  const char * constant; ///< Else a constant: not empty, no carriage return.
   size_t constant_len;   ///< Length of @ref constant.
 } GDEFCORE_ViewDef_Binding;
 
@@ -231,7 +232,7 @@ typedef struct GDEFCORE_ViewDef_Arg {
   size_t name_len;    ///< Length of @ref name.
   int source;         ///< A ::GDEFCORE_View_Source.
   /** A `fixed` argument's value, or the default of a `url` or `exposed` one;
-   * empty for `principal`. */
+   * empty for `principal`. It holds no carriage return. */
   const char * value;
   size_t value_len;   ///< Length of @ref value.
 } GDEFCORE_ViewDef_Arg;
@@ -414,12 +415,34 @@ GDEFCORE_API GDEFCORE_Result gdefcore_viewdef_declare(
  * the reason (gdefcore_changeset_refusal()).
  *
  * An apply checks every stored view a changeset writes the same way, however
- * it was written, refuses two views of one name, and refuses a type change
+ * it was written, refuses two views of one name (a name another view is
+ * served under while only its draft is renamed counts), and refuses a type
+ * change
  * that would break a stored view which resolves now. A changeset that
  * enables, disables or updates a module is not refused for a stored view.
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_viewdef_stage(
     GDEFCORE_Changeset * changeset, const GDEFCORE_ViewDef * def);
+
+/**
+ * @brief Stage @p def as the stored view now called @p old_name, under the
+ * name @p def has: the same entity, so its id, history, grants and schedules
+ * stay. The old name is then free; what placed or linked the view by it is
+ * not rewritten.
+ *
+ * It takes the permissions gdefcore_viewdef_stage() takes, decided before
+ * anything is said about either name, and the one for checks off is decided
+ * on the view being renamed. When the two names are the same it is
+ * gdefcore_viewdef_stage().
+ *
+ * ::GDEFCORE_ERR_INVALID, with the reason in gdefcore_changeset_refusal(),
+ * when there is no view called @p old_name, when another view has the new
+ * name (a view this changeset deletes has none), when the changeset already
+ * writes a view of either name, or when @p def does not resolve.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_viewdef_rename(
+    GDEFCORE_Changeset * changeset, const char * old_name, size_t old_len,
+    const GDEFCORE_ViewDef * def);
 
 /**
  * @brief Stage deleting the stored view called @p name (a clear of its entity:

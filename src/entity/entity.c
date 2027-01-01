@@ -5391,6 +5391,19 @@ static GDEFCORE_Result confirm_text(const GDEFCORE_Changeset * cs, char ** out,
   return GDEFCORE_OK;
 }
 
+GDEFCORE_Result gdefcore_changeset_confirmation(
+    const GDEFCORE_Changeset * changeset, char ** out_text, size_t * out_len) {
+  if (changeset == NULL || out_text == NULL || out_len == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  *out_text = NULL;
+  *out_len = 0;
+  if (changeset->applied) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  return confirm_text(changeset, out_text, out_len);
+}
+
 static GDEFCORE_Result name_list(GDEFCORE_Changeset * cs) {
   Grow g;
   char ** names = NULL;

@@ -28,6 +28,10 @@ or remove. Fill in the name, the base type and at least one field, then:
 - `gdefcore_viewdef_explain()` writes everything it resolves to as text;
 - `gdefcore_viewdef_may_run()` says whether a request's principal may run it.
 
+Beside what does not resolve, an argument's value or a constant bound to a
+filter's parameter that holds a carriage return is refused (a browser form
+cannot send one back), and so is a list cap above `INT64_MAX`.
+
 A filter names an argument as a bare `$name` where a constant may stand. Each
 argument has a source:
 
@@ -68,6 +72,14 @@ Reverse steps are saved in full and conditions canonically.
 `gdefcore_viewdef_explain()` is how two definitions that resolve are compared;
 `gdefcore_viewdef_same()` compares them member by member, and needs no schema,
 for a stored view that no longer resolves.
+
+`gdefcore_viewdef_rename()` stages a definition under a new name onto the view
+of the old one: the same entity, so its id, history, grants and schedules stay.
+It takes the permissions a save takes, checks off judged on that view, and is
+refused when there is no view of the old name, when another view has the new
+one, or when the changeset already writes a view of either. With the names the
+same it is a save. Layouts, menus and links that name the view are not
+rewritten.
 
 `gdefcore_viewdef_delete()` stages deleting one. It takes the permission a save
 takes, decided before anything is said about the name, and the apply checks it
@@ -154,7 +166,8 @@ draft, by an undo or by an import:
 
 - it must be a definition and resolve against the types and modules the
   changeset leaves;
-- no two views may share a name;
+- no two views may share a name, in what is current or what is served: a
+  draft that renames a view does not free the name it is still served under;
 - a type change that would stop a stored view resolving is refused, naming the
   view and the path. A view that does not resolve already blocks nothing, and
   a changeset that enables, disables or updates a module is not refused for a
@@ -404,6 +417,9 @@ and which of those values are personal or governed by a callback:
 core.viewdef
 View `bylines`: access checks are off for `author`.
 ```
+
+`gdefcore_changeset_confirmation()` gives that whole text, which is what an
+editor shows before it applies.
 
 Unpublishing a view is never refused for its draft. A view is configuration, so
 the draft goes into the history and what is current stays; reverting to it, or
