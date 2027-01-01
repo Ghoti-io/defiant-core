@@ -209,6 +209,15 @@ typedef struct GDEFCORE_Access_Matrix_Row {
 /** The most rows one page of a list returns. A larger limit is this. */
 #define GDEFCORE_ACCESS_LIST_MAX_LIMIT 200
 
+/** The most grants one role holds. A grant past it is refused
+ * (::GDEFCORE_ERR_LIMIT), and a stored role that holds more (written by other
+ * means) grants nothing: a decision, a list and a view that need it are refused
+ * and never run on a part of the list. The grant list is a field of the role's
+ * record, and this replaces GDEFCORE_Limits.max_values for that one field. A
+ * principal holds the grants of at most eight assigned roles and of its state,
+ * and those of the enabled modules; there is no other bound on how many. */
+#define GDEFCORE_ACCESS_ROLE_GRANTS_MAX 16384
+
 /** List flag: decide entity by entity, in memory, and not as a storage query.
  * The answer is the same by contract; this is the reference the compiled list
  * is held to, and what a principal can ask for to see the two agree. */

@@ -71,12 +71,8 @@ plant admin-role-cannot-be-revoked $ACCESS testAdmin 'AdminArea.ARevokedGrantOfT
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = load_role_grants(catalog, role_id, existing, kGrantMax, &nexisting);
-  if (rc != GDEFCORE_OK) {
-    return rc;
-  }
-  for (i = 0; i < nexisting; i++) {
-    if (!same(existing[i].label' \
+  rc = load_role_grants(catalog, role_id, &existing);
+  if (rc == GDEFCORE_OK) {' \
   '  if (same(role, role_len, kAdmin, strlen(kAdmin))) {
     return GDEFCORE_ERR_INVALID;
   }
@@ -84,12 +80,8 @@ plant admin-role-cannot-be-revoked $ACCESS testAdmin 'AdminArea.ARevokedGrantOfT
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = load_role_grants(catalog, role_id, existing, kGrantMax, &nexisting);
-  if (rc != GDEFCORE_OK) {
-    return rc;
-  }
-  for (i = 0; i < nexisting; i++) {
-    if (!same(existing[i].label'
+  rc = load_role_grants(catalog, role_id, &existing);
+  if (rc == GDEFCORE_OK) {'
 
 # The undo page asks the action of the area: whoever may use the area may undo.
 plant undo-shares-the-areas-action $ADMIN testAdmin 'AdminArea.AGrantOpensTheOnePageItGovernsAndNoOther' \

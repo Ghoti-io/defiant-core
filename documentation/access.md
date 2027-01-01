@@ -275,7 +275,36 @@ condition (`any` or `own`) its permission was declared with, because the module
 declared both and the matrix shows what the grant does. A grant is inert, not
 widened, when its permission is not declared (yet), is declared by a module
 other than the grant's own or the kernel, or differs from the grant in type or
-field. Role grants and module grants share one limit of 64 grants per decision.
+field.
+
+## How many grants
+
+A role holds at most `GDEFCORE_ACCESS_ROLE_GRANTS_MAX` (16384) grants. A site
+whose administrator holds six permissions for each content type has room for
+more than two thousand types. The bound is on the role's stored list, and it
+replaces the catalog's `max_values` for that field alone. Granting past it is
+`GDEFCORE_ERR_LIMIT` and writes nothing. A role that holds more all the same
+grants nothing: what needs it is refused, never answered from part of the list.
+A principal has at most eight assigned roles beside its state. Permissions,
+field permissions, module grants and the grants of an acting principal have no
+bound of their own.
+
+A decision copies only the grants that can bear on it (those of the type asked
+about, or of the action for `gdefcore_access_permits()`), so a site with
+hundreds of types is decided over the same handful of grants as a small one,
+after one pass over the principal's list. The roles' lists are parsed once for
+each config epoch (see the model below). A view's access rules and the render
+key take every grant the principal holds. Writing a grant rewrites the role's
+whole list, and a revision keeps it.
+
+A query has its own bounds. A list whose access predicate is past the query
+form's is decided entity by entity, with the same rows. A view is refused
+(`GDEFCORE_ERR_LIMIT`, views.md). Neither ever drops a condition to make a
+query fit.
+
+A changeset's patch form is held to `GDEFCORE_Limits.max_patch_files` (128 by
+default), one file for each value. Parsing a patch that writes a long grant
+list needs a larger limit.
 
 ## Access callbacks
 

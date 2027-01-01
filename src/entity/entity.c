@@ -2500,6 +2500,19 @@ static int doc_personal_sealed(const GDEFCORE_Doc * doc,
   return 1;
 }
 
+/* The values one field of a type may be given: the catalog's max_values,
+ * except for the access kernel's list of a role's grants, which has its own
+ * bound (access.h) and holds a site's whole set of permissions. */
+static size_t field_values_max(const GDEFCORE_Catalog * cat, const char * type,
+    size_t type_len, const char * field, size_t field_len) {
+  if (span_eq(type, type_len, "core.role", 9) &&
+      span_eq(field, field_len, "grant", 5) &&
+      cat->limits.max_values < GDEFCORE_ACCESS_ROLE_GRANTS_MAX) {
+    return GDEFCORE_ACCESS_ROLE_GRANTS_MAX;
+  }
+  return cat->limits.max_values;
+}
+
 /* What an op on an entity is staged against: the entity as the store has it
  * now, its type and its current values. */
 typedef struct Staging {
@@ -2812,7 +2825,9 @@ static GDEFCORE_Result stage_values(GDEFCORE_Changeset * changeset,
     const GDEFCORE_Decl * decl;
     size_t v;
     if (values[i].size != sizeof(GDEFCORE_Value) ||
-        values[i].count > cat->limits.max_values ||
+        values[i].count > field_values_max(cat, st.look.type,
+                              st.look.type_len, values[i].field,
+                              values[i].field_len) ||
         (values[i].texts == NULL && values[i].count != 0) ||
         (values[i].text_lens == NULL && values[i].count != 0)) {
       staging_free(cat, &st);
@@ -7737,12 +7752,49 @@ static int marker_file(const GDEFCORE_Patch * file, const char * canon,
 typedef struct Bunch {
   const char * name;
   size_t name_len;
-  const char * texts[32];
-  size_t lens[32];
-  uint64_t ids[32];
+  const char ** texts; /* cap of each, grown as the files name indexes */
+  size_t * lens;
+  uint64_t * ids;
+  size_t cap;
   int has_ids;
   size_t nvals;
 } Bunch;
+
+/* Room in @p b for value @p n: 0 when there is no memory. */
+static int bunch_room(const GDEFCORE_Allocator * alloc, Bunch * b, size_t n) {
+  size_t cap = b->cap == 0 ? 8 : b->cap;
+  const char ** texts;
+  size_t * lens;
+  uint64_t * ids;
+  if (n < b->cap) {
+    return 1;
+  }
+  while (cap <= n) {
+    cap *= 2;
+  }
+  texts = (const char **)mem0(alloc, cap * sizeof *texts);
+  lens = (size_t *)mem0(alloc, cap * sizeof *lens);
+  ids = (uint64_t *)mem0(alloc, cap * sizeof *ids);
+  if (texts == NULL || lens == NULL || ids == NULL) {
+    gcu_allocator_free(alloc, (void *)texts);
+    gcu_allocator_free(alloc, lens);
+    gcu_allocator_free(alloc, ids);
+    return 0;
+  }
+  if (b->cap > 0) {
+    memcpy((void *)texts, b->texts, b->cap * sizeof *texts);
+    memcpy(lens, b->lens, b->cap * sizeof *lens);
+    memcpy(ids, b->ids, b->cap * sizeof *ids);
+  }
+  gcu_allocator_free(alloc, (void *)b->texts);
+  gcu_allocator_free(alloc, b->lens);
+  gcu_allocator_free(alloc, b->ids);
+  b->texts = texts;
+  b->lens = lens;
+  b->ids = ids;
+  b->cap = cap;
+  return 1;
+}
 
 /* Stage language @p lang of the entity @p canon from the patch. */
 static GDEFCORE_Result stage_parsed_lang(GDEFCORE_Changeset * cs,
@@ -7751,7 +7803,7 @@ static GDEFCORE_Result stage_parsed_lang(GDEFCORE_Changeset * cs,
   GDEFCORE_Catalog * cat = cs->catalog;
   Bunch * bunch;
   GDEFCORE_Value values[64];
-  const uint64_t * ids[64];
+  const uint64_t * ids[64] = {0};
   size_t nb = 0;
   size_t g;
   Staging st;
@@ -7765,6 +7817,9 @@ static GDEFCORE_Result stage_parsed_lang(GDEFCORE_Changeset * cs,
   if (bunch == NULL) {
     return GDEFCORE_ERR_OOM;
   }
+  /* The record's type first: it says how many values a field may be given. */
+  rc = staging_load(cat, canon, &st);
+  loaded = rc == GDEFCORE_OK;
   for (g = 0; rc == GDEFCORE_OK && g < count; g++) {
     char other_id[GDEFCORE_PUBLIC_ID_LEN + 1];
     const char * tail;
@@ -7801,10 +7856,23 @@ static GDEFCORE_Result stage_parsed_lang(GDEFCORE_Changeset * cs,
       bunch[nb].name_len = field_len;
       nb += 1;
     }
-    if (!u64_get(index, index_len, &n) || n >= 32 || n >= cap->max_values ||
-        bunch[slot].texts[n] != NULL) {
-      rc = GDEFCORE_ERR_CORRUPT;
-      break;
+    {
+      /* The caller's limit, or the access kernel's own for a role's grants. */
+      size_t most = cap->max_values;
+      if (field_values_max(cat, st.look.type, st.look.type_len, field,
+              field_len) > cat->limits.max_values) {
+        most = field_values_max(cat, st.look.type, st.look.type_len, field,
+            field_len);
+      }
+      if (!u64_get(index, index_len, &n) || n >= most ||
+          (n < bunch[slot].cap && bunch[slot].texts[n] != NULL)) {
+        rc = GDEFCORE_ERR_CORRUPT;
+        break;
+      }
+      if (!bunch_room(cat->alloc, &bunch[slot], (size_t)n)) {
+        rc = GDEFCORE_ERR_OOM;
+        break;
+      }
     }
     bunch[slot].texts[n] = (const char *)files[g].bytes;
     bunch[slot].lens[n] = files[g].len;
@@ -7830,10 +7898,6 @@ static GDEFCORE_Result stage_parsed_lang(GDEFCORE_Changeset * cs,
   }
   /* A per-language list that is empty is a flat value of no texts, or, a
    * group's, a list set on the language once its values are staged. */
-  if (rc == GDEFCORE_OK) {
-    rc = staging_load(cat, canon, &st);
-    loaded = rc == GDEFCORE_OK;
-  }
   for (g = 0; rc == GDEFCORE_OK && g < count; g++) {
     const GDEFCORE_Decl * d;
     const char * other_lang;
@@ -7970,6 +8034,11 @@ static GDEFCORE_Result stage_parsed_lang(GDEFCORE_Changeset * cs,
   }
   if (loaded) {
     staging_free(cat, &st);
+  }
+  for (g = 0; g < 64; g++) {
+    gcu_allocator_free(cat->alloc, (void *)bunch[g].texts);
+    gcu_allocator_free(cat->alloc, bunch[g].lens);
+    gcu_allocator_free(cat->alloc, bunch[g].ids);
   }
   gcu_allocator_free(cat->alloc, bunch);
   return rc;

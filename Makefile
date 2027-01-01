@@ -1674,7 +1674,7 @@ check-manifest: $(APP_DIR)/testModule$(EXE_EXTENSION) ## Manifest tables: routes
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-manifest.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
 check-conditions: $(APP_DIR)/testCondition$(EXE_EXTENSION) ## Conditions as data: the language, the evaluator, grants that carry one; real-source plants
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-conditions.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
-check-grants: $(APP_DIR)/testGrants$(EXE_EXTENSION) $(APP_DIR)/testOracle$(EXE_EXTENSION) ## Grants under conditions, module grants, the matrix and its ratings; real-source plants
+check-grants: $(APP_DIR)/testGrants$(EXE_EXTENSION) $(APP_DIR)/testOracle$(EXE_EXTENSION) $(APP_DIR)/testManygrants$(EXE_EXTENSION) ## Grants under conditions, module grants, the matrix and its ratings; real-source plants
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-grants.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
 check-admin: $(APP_DIR)/testAdmin$(EXE_EXTENSION) ## The admin area's permissions, the first administrator's grants and the matrix; real-source plants
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-admin.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)

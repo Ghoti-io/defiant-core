@@ -209,8 +209,8 @@ plant export-route-ignores-the-condition $ACCESS testSweep \
 # A route that names a permission and no entity lets in whoever asks.
 plant snapshot-route-ignores-the-permission $ACCESS testSweep \
   'SweepOps.SnapshotCarriesNoCanaryToTheUnauthorized' \
-  '  held = permits_in(&ev, grants, ngrants, permission, permission_len, NULL, 0);' \
-  '  held = 1 || permits_in(&ev, grants, ngrants, permission, permission_len, NULL, 0);'
+  '  held = permits_in(&ev, grants.v, grants.n, permission, permission_len, NULL, 0);' \
+  '  held = 1 || permits_in(&ev, grants.v, grants.n, permission, permission_len, NULL, 0);'
 
 # A personal value is stored as it was written: the current tables, the
 # blind index's neighbours and every snapshot of them hold the plaintext.

@@ -509,6 +509,27 @@ TEST_P(ViewRun, AViewLargerThanOneQueryIsSaidToBeTooLarge) {
   EXPECT_EQ("", o.body);
 }
 
+TEST_P(ViewRun, AReaderWithHundredsOfGrantsSeesWhatTheyAllow) {
+  Role("many");
+  Grant("many", "Read blog.tag");
+  for (int i = 0; i < 150; i++) {
+    const std::string label = "One " + std::to_string(i);
+    /* Only one of them, and not among the first, holds on a post. */
+    const std::string text = "(= field.title \"" +
+        (i == 120 ? std::string("first") : "no" + std::to_string(i)) + "\")";
+    Declare(Perm(label.c_str(), "read", 0, "blog.post", NULL, text.c_str()));
+    Grant("many", label.c_str());
+  }
+  V v;
+  v.base = "blog.post";
+  v.filters.clear();
+  v.fields = {"title"};
+  const Out o = RunDef(v, As(Principal("many")));
+  IsDrawn(o);
+  EXPECT_TRUE(Has(o, "first")) << o.body;
+  EXPECT_FALSE(Has(o, "second")) << o.body;
+}
+
 TEST_P(ViewRun, ADrawnPageIsKeptAndFoundUnderItsKey) {
   Store(Posts());
   GDEFCORE_FragmentCache * cache = NULL;

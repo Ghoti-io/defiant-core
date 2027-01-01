@@ -217,18 +217,22 @@ plant new-unreadable-text-grants $ACCESS testCondition 'CondAccess.CanNewFailure
 plant new-failure-reads-as-a-clean-no $ACCESS testCondition 'CondAccess.CanNewFailureNeverGrants' \
   '  failed = ev.failed;
   eval_done(&ev);
+  grants_free(&held);
   if (failed && !allowed) {' \
   '  failed = ev.failed;
   eval_done(&ev);
+  grants_free(&held);
   if (0 && failed && !allowed) {'
 
 # Plant 10f: a source that cannot be decided cancels another one's allow.
 plant new-failure-cancels-an-allow $ACCESS testCondition 'CondAccess.CanNewFailureNeverGrants' \
   '  failed = ev.failed;
   eval_done(&ev);
+  grants_free(&held);
   if (failed && !allowed) {' \
   '  failed = ev.failed;
   eval_done(&ev);
+  grants_free(&held);
   if (failed) {'
 
 # Plant 11: the hash is of the text as written, not of the canonical form.

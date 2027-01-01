@@ -202,7 +202,7 @@ plant route-check-skips-can $ACCESS testCan 'Can.TheDecisionIsTheOperation' \
 
 # Plant 13: the decision never sets up the acting principal's ceiling.
 plant ceiling-not-set-up $ACCESS testCan 'Can.AnAgentIsBoundByItsCeiling' \
-  '  (void)setup_ceiling(&ev);
+  '  (void)setup_ceiling(&ev, &want);
   if (canon == NULL) {' \
   '  if (canon == NULL) {'
 

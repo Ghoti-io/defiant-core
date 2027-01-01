@@ -26,6 +26,7 @@
 #   matrix-visible-to-everyone      Oracle.MatrixIsForAdministrators (testOracle)
 #   module-grant-seen-hidden        Oracle.ModuleGrant (testOracle)
 #   revoke-keeps-the-grant          Grants.ARevokedGrantIsGoneAndTheRoleKeepsTheRest
+#   field-declarations-cut-short    WideType.EveryFieldPermissionKeepsItsFieldClosed (testManygrants)
 #
 # Every test has a control (the same call that must be allowed, enabled or
 # read is made beside the one that must be refused), so a plant turning one
@@ -40,6 +41,7 @@ plant_setup "$@"
 
 plant_control testGrants 'Grants.*'
 plant_control testOracle 'Oracle.*'
+plant_control testManygrants '*'
 
 ACCESS=src/access/access.c
 MODULE=src/module/module.c
@@ -245,11 +247,30 @@ plant module-grant-seen-hidden $ACCESS testOracle 'Oracle.ModuleGrant' \
 
 # A revoke leaves the grant where it was (story A7).
 plant revoke-keeps-the-grant $ACCESS testGrants 'Grants.ARevokedGrantIsGoneAndTheRoleKeepsTheRest' \
-  '    if (!same(existing[i].label, existing[i].label_len, label, label_len)) {
-      kept[nkept++] = existing[i];
-    }' \
-  '    (void)label;
-    (void)label_len;
-    kept[nkept++] = existing[i];'
+  '      if (!same(existing.v[i].label, existing.v[i].label_len, label,
+              label_len)) {
+        existing.v[nkept++] = existing.v[i];
+      }' \
+  '      (void)label;
+      (void)label_len;
+      existing.v[nkept++] = existing.v[i];'
+
+# Declarations past a fixed number are left out, and the fields they limit are
+# read by anyone who may read the entity.
+plant field-declarations-cut-short $ACCESS testManygrants \
+  'WideType.EveryFieldPermissionKeepsItsFieldClosed' \
+  '    slot = grants_add(out);
+    if (slot == NULL) {
+      return GDEFCORE_ERR_OOM;
+    }
+    *slot = decl;' \
+  '    if (out->n >= 64) {
+      break;
+    }
+    slot = grants_add(out);
+    if (slot == NULL) {
+      return GDEFCORE_ERR_OOM;
+    }
+    *slot = decl;'
 
 plant_finish

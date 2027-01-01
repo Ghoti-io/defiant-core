@@ -74,9 +74,9 @@ plant suspension-reported-as-failure $ACCESS testSuspend \
 plant matrix-hides-suspension $ACCESS testSuspend \
   'Suspend.TheMatrixShowsASuspendedGrantAndItHoldsNothing' \
   '      if (slot->suspended) {
-        susp_len = suspended_by_of(ev, slot->cond, grants[i].type_name,' \
+        susp_len = suspended_by_of(ev, slot->cond, grants.v[i].type_name,' \
   '      if (0 && slot->suspended) {
-        susp_len = suspended_by_of(ev, slot->cond, grants[i].type_name,'
+        susp_len = suspended_by_of(ev, slot->cond, grants.v[i].type_name,'
 
 # Plant 4: the enable does not list the grants it would suspend.
 plant_stale stale-object $MODULE testSuspend \

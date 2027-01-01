@@ -60,12 +60,7 @@
 
 enum {
   kStageSlots = 8,
-  kStageMax = 16,
   kPart = 160,
-  kGrantMax = 64,
-  /* Expressions one call may hold parsed: the principal's grants, the
-   * grants of the ceiling an acting principal sets, and module grants. */
-  kSlotMax = 96,
   /* Where a grant came from. */
   kSrcRole = 0,
   kSrcModule = 1,
@@ -117,8 +112,9 @@ typedef struct StagePerm {
 
 typedef struct StageSlot {
   GDEFCORE_Changeset * cs;
-  StagePerm perms[kStageMax];
+  StagePerm * perms; /* alloc_default() */
   size_t n;
+  size_t cap;
 } StageSlot;
 
 typedef struct Grant {
@@ -146,6 +142,22 @@ typedef struct Grant {
   char role_id[GDEFCORE_PUBLIC_ID_LEN + 1];
 } Grant;
 
+/* A list of grants, or of declarations, grown as it is filled. */
+typedef struct Grants {
+  Grant * v; /* alloc_default() */
+  size_t n;
+  size_t cap;
+} Grants;
+
+/* Which grants a question can use: those of one type, or of one action. A
+ * NULL member asks nothing of it. */
+typedef struct Want {
+  const char * type;
+  size_t type_len;
+  const char * action;
+  size_t action_len;
+} Want;
+
 static StageSlot g_stage[kStageSlots];
 static int g_committing = 0;
 
@@ -163,6 +175,31 @@ static int same(const char * a, size_t an, const char * b, size_t bn) {
 static int is_state(const char * name, size_t len) {
   return same(name, len, kAuthenticated, strlen(kAuthenticated)) ||
          same(name, len, kAnonymous, strlen(kAnonymous));
+}
+
+static void grants_free(Grants * list) {
+  gcu_allocator_free(alloc_default(), list->v);
+  list->v = NULL;
+  list->n = 0;
+  list->cap = 0;
+}
+
+/* The next element of @p list, zeroed, or NULL when there is no memory. */
+static Grant * grants_add(Grants * list) {
+  Grant * slot;
+  if (list->n == list->cap) {
+    size_t cap = list->cap == 0 ? 8 : list->cap * 2;
+    Grant * next = (Grant *)gcu_allocator_realloc(alloc_default(), list->v,
+        cap * sizeof *next);
+    if (next == NULL) {
+      return NULL;
+    }
+    list->v = next;
+    list->cap = cap;
+  }
+  slot = &list->v[list->n++];
+  memset(slot, 0, sizeof *slot);
+  return slot;
 }
 
 static int copy_part(char * dst, size_t cap, size_t * out_n, const char * src,
@@ -513,41 +550,48 @@ static int parse_grant(const char * text, size_t len, Grant * grant,
   return 1;
 }
 
-/* The grants a role's stored grant texts make. A text that does not parse
- * is ::GDEFCORE_ERR_CORRUPT and one past @p cap is ::GDEFCORE_ERR_LIMIT. */
+/* The grants a role's stored grant texts make, added to @p out. A text that
+ * does not parse is ::GDEFCORE_ERR_CORRUPT, and a role past
+ * ::GDEFCORE_ACCESS_ROLE_GRANTS_MAX is ::GDEFCORE_ERR_LIMIT: a list is whole
+ * or refused, never cut. */
 static GDEFCORE_Result grants_from_texts(char ** texts, size_t * lens,
-    size_t count, Grant * grants, size_t cap, size_t * out_n) {
+    size_t count, Grants * out) {
   size_t i;
-  *out_n = 0;
+  size_t held = 0;
   for (i = 0; i < count; i++) {
     Grant grant;
+    Grant * slot;
     if (same(texts[i], lens[i], kEmptyMark, strlen(kEmptyMark))) {
       continue;
     }
     if (!parse_grant(texts[i], lens[i], &grant, NULL, 0, NULL)) {
       return GDEFCORE_ERR_CORRUPT;
     }
-    if (*out_n >= cap) {
+    if (held >= GDEFCORE_ACCESS_ROLE_GRANTS_MAX) {
       return GDEFCORE_ERR_LIMIT;
     }
-    grants[*out_n] = grant;
-    *out_n += 1;
+    slot = grants_add(out);
+    if (slot == NULL) {
+      return GDEFCORE_ERR_OOM;
+    }
+    *slot = grant;
+    held += 1;
   }
   return GDEFCORE_OK;
 }
 
+/* One role's grants, as stored, into an empty @p out (grants_free()). */
 static GDEFCORE_Result load_role_grants(GDEFCORE_Catalog * catalog,
-    const char * role_id, Grant * grants, size_t cap, size_t * out_n) {
+    const char * role_id, Grants * out) {
   char ** texts = NULL;
   size_t * lens = NULL;
   size_t count = 0;
   GDEFCORE_Result rc = read_values(catalog, role_id, "grant", &texts, &lens,
       &count);
-  *out_n = 0;
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = grants_from_texts(texts, lens, count, grants, cap, out_n);
+  rc = grants_from_texts(texts, lens, count, out);
   gdefcore_values_free(catalog, texts, lens, count);
   return rc;
 }
@@ -693,20 +737,30 @@ enum {
   kModelPrincipals = 64,
   /* Roles and permissions beyond which a model is used for one decision and
    * not kept. */
-  kModelKept = 4096
+  kModelKept = 65536
 };
 
 typedef struct ModelRole {
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];
   int retired;
   GDEFCORE_Field_Values name;
-  GDEFCORE_Field_Values grant;
+  /* The role's grants, parsed once for the model; parse_rc says why there are
+   * none when the stored list cannot be used. */
+  Grants grants;
+  GDEFCORE_Result parse_rc;
 } ModelRole;
 
 typedef struct ModelPerm {
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];
   GDEFCORE_Field_Values f[kPermFields];
 } ModelPerm;
+
+/* The permissions by label, sorted, for a lookup that does not walk them. */
+typedef struct ModelLabel {
+  const char * label;
+  size_t len;
+  size_t perm;
+} ModelLabel;
 
 typedef struct ModelPrincipal {
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];
@@ -725,6 +779,8 @@ typedef struct Model {
   size_t nroles;
   ModelPerm * perms;
   size_t nperms;
+  ModelLabel * labels; /* the permissions that have a label */
+  size_t nlabels;
   ModelPrincipal principals[kModelPrincipals];
   size_t next_principal;
 } Model;
@@ -803,7 +859,7 @@ static void model_free(Model * m) {
   }
   for (i = 0; i < m->nroles; i++) {
     fv_free(&m->roles[i].name);
-    fv_free(&m->roles[i].grant);
+    grants_free(&m->roles[i].grants);
   }
   gcu_allocator_free(alloc_default(), m->roles);
   for (i = 0; i < m->nperms; i++) {
@@ -812,6 +868,7 @@ static void model_free(Model * m) {
     }
   }
   gcu_allocator_free(alloc_default(), m->perms);
+  gcu_allocator_free(alloc_default(), m->labels);
   for (i = 0; i < kModelPrincipals; i++) {
     fv_free(&m->principals[i].roles);
   }
@@ -901,9 +958,14 @@ static GDEFCORE_Result model_read(GDEFCORE_Catalog * catalog, Model * m) {
           strlen(kRetired));
       rc = fv_copy(&role->name, &f[1]);
       if (rc == GDEFCORE_OK) {
-        rc = fv_copy(&role->grant, &f[2]);
-        if (rc != GDEFCORE_OK) {
+        role->parse_rc = grants_from_texts(f[2].texts, f[2].lens, f[2].count,
+            &role->grants);
+        if (role->parse_rc == GDEFCORE_ERR_OOM) {
+          rc = GDEFCORE_ERR_OOM;
           fv_free(&role->name);
+          grants_free(&role->grants);
+        } else if (role->parse_rc != GDEFCORE_OK) {
+          grants_free(&role->grants);
         }
       }
     }
@@ -960,6 +1022,64 @@ static GDEFCORE_Result model_read(GDEFCORE_Catalog * catalog, Model * m) {
   return GDEFCORE_OK;
 }
 
+static int label_cmp(const char * a, size_t an, const char * b, size_t bn) {
+  size_t n = an < bn ? an : bn;
+  int c = n == 0 ? 0 : memcmp(a, b, n);
+  if (c != 0) {
+    return c;
+  }
+  return an < bn ? -1 : (an > bn ? 1 : 0);
+}
+
+/* By label, and among equal labels in the order the permissions were made. */
+static int model_label_cmp(const void * pa, const void * pb) {
+  const ModelLabel * a = (const ModelLabel *)pa;
+  const ModelLabel * b = (const ModelLabel *)pb;
+  int c = label_cmp(a->label, a->len, b->label, b->len);
+  if (c != 0) {
+    return c;
+  }
+  return a->perm < b->perm ? -1 : (a->perm > b->perm ? 1 : 0);
+}
+
+static GDEFCORE_Result model_index(Model * m) {
+  size_t i;
+  m->labels = (ModelLabel *)gcu_allocator_calloc(alloc_default(),
+      m->nperms > 0 ? m->nperms : 1, sizeof *m->labels);
+  if (m->labels == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  for (i = 0; i < m->nperms; i++) {
+    const GDEFCORE_Field_Values * label = &m->perms[i].f[kPermLabel];
+    if (label->count == 0) {
+      continue;
+    }
+    m->labels[m->nlabels].label = label->texts[0];
+    m->labels[m->nlabels].len = label->lens[0];
+    m->labels[m->nlabels].perm = i;
+    m->nlabels += 1;
+  }
+  qsort(m->labels, m->nlabels, sizeof *m->labels, model_label_cmp);
+  return GDEFCORE_OK;
+}
+
+/* Where the permissions labelled @p label start in the index. */
+static size_t model_label_first(const Model * m, const char * label,
+    size_t label_len) {
+  size_t lo = 0;
+  size_t hi = m->nlabels;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (label_cmp(m->labels[mid].label, m->labels[mid].len, label,
+            label_len) < 0) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
 static GDEFCORE_Result model_build(GDEFCORE_Catalog * catalog, uint64_t epoch,
     uint64_t owner, Model ** out) {
   Model * m = (Model *)gcu_allocator_calloc(alloc_default(), 1, sizeof *m);
@@ -976,6 +1096,9 @@ static GDEFCORE_Result model_build(GDEFCORE_Catalog * catalog, uint64_t epoch,
   m->epoch = epoch;
   m->refs = 1;
   rc = model_read(catalog, m);
+  if (rc == GDEFCORE_OK) {
+    rc = model_index(m);
+  }
   if (rc != GDEFCORE_OK) {
     model_free(m);
     return rc;
@@ -1092,11 +1215,15 @@ static GDEFCORE_Result model_permission_by_label(const Model * m,
     const char * label, size_t label_len, char * out_id, Grant * grant,
     char * module_name, size_t module_cap, size_t * module_len) {
   size_t i;
-  for (i = 0; i < m->nperms; i++) {
-    if (perm_grant(m->perms[i].f, label, label_len, grant, module_name,
-            module_cap, module_len)) {
+  for (i = model_label_first(m, label, label_len);
+       i < m->nlabels &&
+       same(m->labels[i].label, m->labels[i].len, label, label_len);
+       i++) {
+    const ModelPerm * perm = &m->perms[m->labels[i].perm];
+    if (perm_grant(perm->f, label, label_len, grant, module_name, module_cap,
+            module_len)) {
       if (out_id != NULL) {
-        memcpy(out_id, m->perms[i].id, GDEFCORE_PUBLIC_ID_LEN + 1);
+        memcpy(out_id, perm->id, GDEFCORE_PUBLIC_ID_LEN + 1);
       }
       return GDEFCORE_OK;
     }
@@ -1104,22 +1231,30 @@ static GDEFCORE_Result model_permission_by_label(const Model * m,
   return GDEFCORE_ERR_INVALID;
 }
 
-/* The declarations of every permission, as the store's give them. */
-static GDEFCORE_Result model_decls(const Model * m, Grant * decls, size_t cap,
-    size_t * out_n) {
+/* The field permissions declared on @p type, or (NULL) on every type, added to
+ * @p out. Only a permission that names a field restricts one, so only those
+ * are kept; there is no bound to stop at, because a declaration left out is a
+ * field left open. */
+static GDEFCORE_Result model_decls(const Model * m, const char * type,
+    size_t type_len, Grants * out) {
   size_t i;
-  *out_n = 0;
   for (i = 0; i < m->nperms; i++) {
     const GDEFCORE_Field_Values * f = m->perms[i].f;
-    if (!perm_is_declared(f)) {
+    Grant decl;
+    Grant * slot;
+    if (!perm_is_declared(f) || f[kPermField].count == 0 ||
+        (type != NULL && !same(f[kPermType].texts[0], f[kPermType].lens[0],
+                             type, type_len))) {
       continue;
     }
-    if (*out_n >= cap) {
-      return GDEFCORE_ERR_LIMIT;
+    if (!perm_decl(f, &decl)) {
+      continue;
     }
-    if (perm_decl(f, &decls[*out_n])) {
-      *out_n += 1;
+    slot = grants_add(out);
+    if (slot == NULL) {
+      return GDEFCORE_ERR_OOM;
     }
+    *slot = decl;
   }
   return GDEFCORE_OK;
 }
@@ -1301,6 +1436,18 @@ static GDEFCORE_Result permission_by_label(GDEFCORE_Catalog * catalog,
     const char * label, size_t label_len, char * out_id, Grant * grant,
     char * module_name, size_t module_cap, size_t * module_len);
 
+static int wanted_type(const Want * want, const char * type, size_t type_len) {
+  return want == NULL || want->type == NULL ||
+         same(want->type, want->type_len, type, type_len);
+}
+
+static int wanted(const Want * want, const Grant * grant) {
+  return wanted_type(want, grant->type_name, grant->type_len) &&
+         (want == NULL || want->action == NULL ||
+             same(want->action, want->action_len, grant->action,
+                 grant->action_len));
+}
+
 /*
  * The grants of the modules that are enabled, as grants everyone holds who
  * meets their condition. A grant whose permission is not (yet) declared, or
@@ -1310,7 +1457,7 @@ static GDEFCORE_Result permission_by_label(GDEFCORE_Catalog * catalog,
  * that is disabled has no grants here, with no leftover to clean up.
  */
 static GDEFCORE_Result load_module_grants(GDEFCORE_Catalog * catalog,
-    const Model * model, Grant * grants, size_t cap, size_t * out_n) {
+    const Model * model, const Want * want, Grants * out) {
   GDEFCORE_Host * host = gdefcore_catalog_host(catalog);
   const GDEFCORE_Module_Declared_Grant ** items = NULL;
   size_t count = 0;
@@ -1329,9 +1476,13 @@ static GDEFCORE_Result load_module_grants(GDEFCORE_Catalog * catalog,
   for (i = 0; i < count; i++) {
     const GDEFCORE_Module_Declared_Grant * item = items[i];
     Grant info;
+    Grant made;
     Grant * g;
     char owner[kPart];
     size_t owner_len = 0;
+    if (!wanted_type(want, item->type_name, item->type_name_len)) {
+      continue;
+    }
     rc = model_permission_by_label(model, item->permission,
         item->permission_len, NULL, &info, owner, sizeof owner, &owner_len);
     if (rc == GDEFCORE_ERR_INVALID) {
@@ -1348,11 +1499,10 @@ static GDEFCORE_Result load_module_grants(GDEFCORE_Catalog * catalog,
         !same(info.field, info.field_len, item->field, item->field_len)) {
       continue;
     }
-    if (*out_n >= cap) {
-      rc = GDEFCORE_ERR_LIMIT;
-      break;
+    if (!wanted(want, &info)) {
+      continue;
     }
-    g = &grants[*out_n];
+    g = &made;
     memset(g, 0, sizeof *g);
     if (!copy_part(g->label, sizeof g->label, &g->label_len, item->permission,
             item->permission_len) ||
@@ -1370,7 +1520,14 @@ static GDEFCORE_Result load_module_grants(GDEFCORE_Catalog * catalog,
     g->source = kSrcModule;
     g->expr = item->condition;
     g->expr_len = item->condition_len;
-    *out_n += 1;
+    {
+      Grant * slot = grants_add(out);
+      if (slot == NULL) {
+        rc = GDEFCORE_ERR_OOM;
+        break;
+      }
+      *slot = made;
+    }
   }
   gdefcore_module_declared_free(host, items);
   return rc;
@@ -1385,7 +1542,7 @@ static GDEFCORE_Result load_module_grants(GDEFCORE_Catalog * catalog,
  * the field, an operation callback's none), which the enable refuses.
  */
 static GDEFCORE_Result load_module_callbacks(GDEFCORE_Catalog * catalog,
-    const Model * model, Grant * grants, size_t cap, size_t * out_n) {
+    const Model * model, const Want * want, Grants * out) {
   GDEFCORE_Host * host = gdefcore_catalog_host(catalog);
   const GDEFCORE_Module_Declared_Callback ** items = NULL;
   size_t count = 0;
@@ -1405,9 +1562,13 @@ static GDEFCORE_Result load_module_callbacks(GDEFCORE_Catalog * catalog,
   for (i = 0; i < count; i++) {
     const GDEFCORE_Module_Declared_Callback * item = items[i];
     Grant info;
+    Grant made;
     Grant * g;
     char owner[kPart];
     size_t owner_len = 0;
+    if (!wanted_type(want, item->type_name, item->type_name_len)) {
+      continue;
+    }
     rc = model_permission_by_label(model, item->permission,
         item->permission_len, NULL, &info, owner, sizeof owner, &owner_len);
     if (rc == GDEFCORE_ERR_INVALID) {
@@ -1427,11 +1588,10 @@ static GDEFCORE_Result load_module_callbacks(GDEFCORE_Catalog * catalog,
             gdefcore_access_row_action(info.action, info.action_len))) {
       continue;
     }
-    if (*out_n >= cap) {
-      rc = GDEFCORE_ERR_LIMIT;
-      break;
+    if (!wanted(want, &info)) {
+      continue;
     }
-    g = &grants[*out_n];
+    g = &made;
     memset(g, 0, sizeof *g);
     if (!copy_part(g->label, sizeof g->label, &g->label_len, item->permission,
             item->permission_len) ||
@@ -1448,7 +1608,14 @@ static GDEFCORE_Result load_module_callbacks(GDEFCORE_Catalog * catalog,
     g->condition = kCondCallback;
     g->source = kSrcCallback;
     g->cb = item;
-    *out_n += 1;
+    {
+      Grant * slot = grants_add(out);
+      if (slot == NULL) {
+        rc = GDEFCORE_ERR_OOM;
+        break;
+      }
+      *slot = made;
+    }
   }
   gdefcore_module_declared_free(host, items);
   return rc;
@@ -1458,20 +1625,22 @@ static GDEFCORE_Result load_module_callbacks(GDEFCORE_Catalog * catalog,
  * nothing before it in the list grants (the decisions stop at the first
  * grant that holds). */
 static GDEFCORE_Result load_module_all(GDEFCORE_Catalog * catalog,
-    const Model * model, Grant * grants, size_t cap, size_t * out_n) {
-  GDEFCORE_Result rc = load_module_grants(catalog, model, grants, cap, out_n);
+    const Model * model, const Want * want, Grants * out) {
+  GDEFCORE_Result rc = load_module_grants(catalog, model, want, out);
   if (rc == GDEFCORE_OK) {
-    rc = load_module_callbacks(catalog, model, grants, cap, out_n);
+    rc = load_module_callbacks(catalog, model, want, out);
   }
   return rc;
 }
 
-/* The grants a principal holds, from the model: its roles' grants, and (when
- * @p with_modules) those of the enabled modules, which are read from the module
- * host and never from the model. */
+/* The grants a principal holds that @p want asks for (NULL: all), from the
+ * model: its roles' grants, and (when @p with_modules) those of the enabled
+ * modules, which are read from the module host and never from the model.
+ * @p read_principal says whether any role grant held, wanted or not, is an
+ * `own` one. */
 static GDEFCORE_Result load_effective_for(GDEFCORE_Catalog * catalog,
-    Model * model, const char * principal, size_t principal_len, Grant * grants,
-    size_t cap, size_t * out_n, int * read_principal, int with_modules) {
+    Model * model, const char * principal, size_t principal_len,
+    const Want * want, Grants * out, int * read_principal, int with_modules) {
   char principal_id[GDEFCORE_PUBLIC_ID_LEN + 1];
   const char * roles[kAssignedRoles + 1];
   size_t role_lens[kAssignedRoles + 1];
@@ -1480,7 +1649,6 @@ static GDEFCORE_Result load_effective_for(GDEFCORE_Catalog * catalog,
   int anonymous = 0;
   PrincipalView view;
   GDEFCORE_Result rc = GDEFCORE_OK;
-  *out_n = 0;
   *read_principal = 0;
   memset(&view, 0, sizeof view);
   if (principal == NULL || principal_len == 0) {
@@ -1518,71 +1686,79 @@ static GDEFCORE_Result load_effective_for(GDEFCORE_Catalog * catalog,
       nroles += 1;
     }
   }
-  for (i = 0; i < nroles; i++) {
+  for (i = 0; i < nroles && rc == GDEFCORE_OK; i++) {
     char role_id[GDEFCORE_PUBLIC_ID_LEN + 1];
     const ModelRole * role;
-    size_t got = 0;
     size_t g;
     if (model_find_role(model, roles[i], role_lens[i], role_id) !=
         GDEFCORE_OK) {
       continue;
     }
     role = model_role(model, role_id);
-    rc = grants_from_texts(role->grant.texts, role->grant.lens,
-        role->grant.count, grants + *out_n, cap - *out_n, &got);
-    if (rc != GDEFCORE_OK) {
+    if (role->parse_rc != GDEFCORE_OK) {
       /* The anonymous role's grants that cannot be read are a refusal and
        * not the store's error, as they were. */
-      rc = anonymous ? GDEFCORE_ERR_INVALID : rc;
+      rc = anonymous ? GDEFCORE_ERR_INVALID : role->parse_rc;
       break;
     }
-    for (g = 0; g < got; g++) {
-      memcpy(grants[*out_n + g].role_id, role_id, sizeof role_id);
-      if (grants[*out_n + g].condition == GDEFCORE_ACCESS_OWN) {
+    for (g = 0; g < role->grants.n; g++) {
+      const Grant * held = &role->grants.v[g];
+      Grant * slot;
+      if (held->condition == GDEFCORE_ACCESS_OWN) {
         *read_principal = 1;
       }
+      if (!wanted(want, held)) {
+        continue;
+      }
+      slot = grants_add(out);
+      if (slot == NULL) {
+        rc = GDEFCORE_ERR_OOM;
+        break;
+      }
+      *slot = *held;
+      memcpy(slot->role_id, role_id, sizeof role_id);
     }
-    *out_n += got;
   }
   principal_free(&view);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  return with_modules ? load_module_all(catalog, model, grants, cap, out_n)
+  return with_modules ? load_module_all(catalog, model, want, out)
                       : GDEFCORE_OK;
 }
 
+/* The request's principal's grants that @p want asks for, into an empty
+ * @p out, which the caller frees (grants_free()) whatever is returned. */
 static GDEFCORE_Result load_effective(GDEFCORE_Catalog * catalog,
-    GDEFCORE_Request * request, Grant * grants, size_t cap, size_t * out_n,
+    GDEFCORE_Request * request, const Want * want, Grants * out,
     int * read_principal) {
   const char * principal = NULL;
   size_t principal_len = 0;
   Model * model = NULL;
   GDEFCORE_Result rc = model_acquire(catalog, request, &model);
   if (rc != GDEFCORE_OK) {
-    *out_n = 0;
     *read_principal = 0;
     return rc;
   }
   if (request != NULL) {
     principal = gdefcore_request_principal(request, &principal_len);
   }
-  rc = load_effective_for(catalog, model, principal, principal_len, grants, cap,
-      out_n, read_principal, 1);
+  rc = load_effective_for(catalog, model, principal, principal_len, want, out,
+      read_principal, 1);
   model_release(model);
   return rc;
 }
 
-/* The declarations of every permission, from the model. */
+/* The field declarations of @p type (NULL: of every type), from the model. */
 static GDEFCORE_Result load_decls(GDEFCORE_Catalog * catalog,
-    GDEFCORE_Request * request, Grant * decls, size_t cap, size_t * out_n) {
+    GDEFCORE_Request * request, const char * type, size_t type_len,
+    Grants * out) {
   Model * model = NULL;
   GDEFCORE_Result rc = model_acquire(catalog, request, &model);
-  *out_n = 0;
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = model_decls(model, decls, cap, out_n);
+  rc = model_decls(model, type, type_len, out);
   model_release(model);
   return rc;
 }
@@ -1686,8 +1862,12 @@ typedef struct Eval {
    * grant. */
   GDEFCORE_Chain chain;
   const char * id;      /* canonical id of the entity being asked about */
-  ExprSlot slots[kSlotMax];
+  /* One for each expression met, each its own allocation so that a pointer to
+   * one stays good while more are added. */
+  ExprSlot ** slots;
   size_t nslots;
+  size_t slot_cap;
+  Model * model; /* for the conditions of the permissions; NULL until asked */
   int failed;
   /* An opt-in form (a list with GDEFCORE_ACCESS_LIST_UNPUBLISHED, or a
    * `_saved` call): a saved record is there whether or not it is published. */
@@ -1713,7 +1893,10 @@ static void eval_init(Eval * ev, GDEFCORE_Catalog * catalog,
   ev->chain.asked_len = 0;
   ev->chain.n = 0;
   ev->id = NULL;
+  ev->slots = NULL;
   ev->nslots = 0;
+  ev->slot_cap = 0;
+  ev->model = NULL;
   ev->failed = 0;
   ev->saved = 0;
   ev->values = NULL;
@@ -1829,9 +2012,15 @@ static int gov_names(const GDEFCORE_Module_Declared_Callback * const * mods,
 static void eval_done(Eval * ev) {
   size_t i;
   for (i = 0; i < ev->nslots; i++) {
-    gdefcore_condition_free(ev->slots[i].cond);
+    gdefcore_condition_free(ev->slots[i]->cond);
+    gcu_allocator_free(alloc_default(), ev->slots[i]);
   }
+  gcu_allocator_free(alloc_default(), ev->slots);
+  ev->slots = NULL;
   ev->nslots = 0;
+  ev->slot_cap = 0;
+  model_release(ev->model);
+  ev->model = NULL;
   gov_free(ev->catalog, &ev->gov);
   gcu_allocator_free(alloc_default(), ev->ceiling);
   ev->ceiling = NULL;
@@ -1866,38 +2055,55 @@ static void slot_suspend(Eval * ev, ExprSlot * slot, const Grant * grant) {
           mods) > 0;
 }
 
+/* A new, empty slot, or NULL when there is no memory: the grant that asked
+ * for it then holds nothing. */
+static ExprSlot * slot_add(Eval * ev) {
+  ExprSlot * slot;
+  if (ev->nslots == ev->slot_cap) {
+    size_t cap = ev->slot_cap == 0 ? 8 : ev->slot_cap * 2;
+    ExprSlot ** next = (ExprSlot **)gcu_allocator_realloc(alloc_default(),
+        ev->slots, cap * sizeof *next);
+    if (next == NULL) {
+      return NULL;
+    }
+    ev->slots = next;
+    ev->slot_cap = cap;
+  }
+  slot = (ExprSlot *)gcu_allocator_calloc(alloc_default(), 1, sizeof *slot);
+  if (slot != NULL) {
+    ev->slots[ev->nslots++] = slot;
+  }
+  return slot;
+}
+
 static ExprSlot * expr_slot(Eval * ev, const Grant * grant) {
   size_t i;
   ExprSlot * slot;
+  Grant perm;
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];
-  char ** texts = NULL;
-  size_t * lens = NULL;
-  size_t n = 0;
   int by_expr = grant->source == kSrcModule;
   for (i = 0; i < ev->nslots; i++) {
+    ExprSlot * kept = ev->slots[i];
     if (by_expr) {
       /* The label too: the same text on another permission is another type. */
-      if (ev->slots[i].expr != NULL &&
-          same(ev->slots[i].expr, ev->slots[i].expr_len, grant->expr,
-              grant->expr_len) &&
-          same(ev->slots[i].label, ev->slots[i].label_len, grant->label,
+      if (kept->expr != NULL &&
+          same(kept->expr, kept->expr_len, grant->expr, grant->expr_len) &&
+          same(kept->label, kept->label_len, grant->label,
               grant->label_len)) {
-        return &ev->slots[i];
+        return kept;
       }
-    } else if (ev->slots[i].expr == NULL &&
-               same(ev->slots[i].label, ev->slots[i].label_len, grant->label,
+    } else if (kept->expr == NULL &&
+               same(kept->label, kept->label_len, grant->label,
                    grant->label_len)) {
-      return &ev->slots[i];
+      return kept;
     }
   }
-  if (ev->nslots >= kSlotMax) {
+  slot = slot_add(ev);
+  if (slot == NULL) {
     return NULL;
   }
-  slot = &ev->slots[ev->nslots];
-  memset(slot, 0, sizeof *slot);
   memcpy(slot->label, grant->label, grant->label_len);
   slot->label_len = grant->label_len;
-  ev->nslots += 1;
   slot->bad = 1;
   if (by_expr) {
     slot->expr = grant->expr;
@@ -1910,20 +2116,29 @@ static ExprSlot * expr_slot(Eval * ev, const Grant * grant) {
     }
     return slot;
   }
-  if (find_named(ev->catalog, kPermissionType, "label", grant->label,
-          grant->label_len, id) != GDEFCORE_OK) {
+  if (ev->model == NULL &&
+      model_acquire(ev->catalog, ev->request, &ev->model) != GDEFCORE_OK) {
     return slot;
   }
-  if (read_values(ev->catalog, id, "condition", &texts, &lens, &n) ==
-          GDEFCORE_OK &&
-      n == 1) {
-    if (gdefcore_condition_parse(texts[0], lens[0], &slot->cond, NULL) ==
-        GDEFCORE_OK) {
-      slot->bad = 0;
-      slot_suspend(ev, slot, grant);
+  if (model_permission_by_label(ev->model, grant->label, grant->label_len, id,
+          &perm, NULL, 0, NULL) == GDEFCORE_OK) {
+    size_t p;
+    for (p = model_label_first(ev->model, grant->label, grant->label_len);
+         p < ev->model->nlabels; p++) {
+      const ModelPerm * found = &ev->model->perms[ev->model->labels[p].perm];
+      const GDEFCORE_Field_Values * cond = &found->f[kPermCondition];
+      if (memcmp(found->id, id, GDEFCORE_PUBLIC_ID_LEN) != 0) {
+        continue;
+      }
+      if (cond->count == 1 &&
+          gdefcore_condition_parse(cond->texts[0], cond->lens[0], &slot->cond,
+              NULL) == GDEFCORE_OK) {
+        slot->bad = 0;
+        slot_suspend(ev, slot, grant);
+      }
+      break;
     }
   }
-  gdefcore_values_free(ev->catalog, texts, lens, n);
   return slot;
 }
 
@@ -2586,7 +2801,7 @@ static int may_name_field(Eval * ev, const Grant * grants, size_t ngrants,
  * let a module grant lift an agent past what its own roles allow. A ceiling
  * that cannot be read allows nothing, and says so.
  */
-static GDEFCORE_Result setup_ceiling(Eval * ev) {
+static GDEFCORE_Result setup_ceiling(Eval * ev, const Want * want) {
   const char * acting;
   size_t acting_len = 0;
   const char * principal;
@@ -2604,17 +2819,18 @@ static GDEFCORE_Result setup_ceiling(Eval * ev) {
     return GDEFCORE_OK;
   }
   ev->has_ceiling = 1;
-  ev->ceiling = (Grant *)gcu_allocator_calloc(alloc_default(), kGrantMax,
-      sizeof *ev->ceiling);
-  if (ev->ceiling == NULL) {
-    ev->failed = 1;
-    return GDEFCORE_ERR_OOM;
-  }
   rc = model_acquire(ev->catalog, ev->request, &model);
   if (rc == GDEFCORE_OK) {
-    rc = load_effective_for(ev->catalog, model, acting, acting_len, ev->ceiling,
-        kGrantMax, &ev->nceiling, &ignored, 0);
+    Grants held = {0};
+    rc = load_effective_for(ev->catalog, model, acting, acting_len, want,
+        &held, &ignored, 0);
     model_release(model);
+    if (rc == GDEFCORE_OK) {
+      ev->ceiling = held.v;
+      ev->nceiling = held.n;
+    } else {
+      grants_free(&held);
+    }
   }
   if (rc != GDEFCORE_OK) {
     ev->nceiling = 0;
@@ -2820,30 +3036,50 @@ static GDEFCORE_Result declare_grant(GDEFCORE_Catalog * catalog,
 
 static GDEFCORE_Result write_grants(GDEFCORE_Catalog * catalog,
     const char * role_id, const Grant * grants, size_t count) {
-  char encoded[kGrantMax][512];
-  const char * texts[kGrantMax];
-  size_t lens[kGrantMax];
+  char ** texts;
+  size_t * lens;
   GDEFCORE_Value value;
   size_t i;
+  GDEFCORE_Result rc = GDEFCORE_OK;
   if (count == 0) {
-    texts[0] = kEmptyMark;
-    lens[0] = strlen(kEmptyMark);
-    value_set(&value, "grant", texts, lens, 1);
+    const char * mark = kEmptyMark;
+    size_t mark_len = strlen(kEmptyMark);
+    value_set(&value, "grant", &mark, &mark_len, 1);
     return apply_save(catalog, role_id, &value, 1, kRoleConfirm);
   }
-  if (count > kGrantMax) {
+  if (count > GDEFCORE_ACCESS_ROLE_GRANTS_MAX) {
     return GDEFCORE_ERR_LIMIT;
   }
-  for (i = 0; i < count; i++) {
-    int n = encode_grant(encoded[i], sizeof encoded[i], &grants[i]);
+  texts = (char **)gcu_allocator_calloc(alloc_default(), count, sizeof *texts);
+  lens = (size_t *)gcu_allocator_calloc(alloc_default(), count, sizeof *lens);
+  if (texts == NULL || lens == NULL) {
+    rc = GDEFCORE_ERR_OOM;
+  }
+  for (i = 0; rc == GDEFCORE_OK && i < count; i++) {
+    char encoded[512];
+    int n = encode_grant(encoded, sizeof encoded, &grants[i]);
     if (n < 0) {
-      return GDEFCORE_ERR_LIMIT;
+      rc = GDEFCORE_ERR_LIMIT;
+      break;
     }
-    texts[i] = encoded[i];
+    texts[i] = (char *)gcu_allocator_malloc(alloc_default(), (size_t)n + 1);
+    if (texts[i] == NULL) {
+      rc = GDEFCORE_ERR_OOM;
+      break;
+    }
+    memcpy(texts[i], encoded, (size_t)n + 1);
     lens[i] = (size_t)n;
   }
-  value_set(&value, "grant", texts, lens, count);
-  return apply_save(catalog, role_id, &value, 1, kRoleConfirm);
+  if (rc == GDEFCORE_OK) {
+    value_set(&value, "grant", (const char * const *)texts, lens, count);
+    rc = apply_save(catalog, role_id, &value, 1, kRoleConfirm);
+  }
+  for (i = 0; texts != NULL && i < count; i++) {
+    gcu_allocator_free(alloc_default(), texts[i]);
+  }
+  gcu_allocator_free(alloc_default(), texts);
+  gcu_allocator_free(alloc_default(), lens);
+  return rc;
 }
 
 /* Whether @p confirmation is the one granting to @p role asks for. */
@@ -2868,8 +3104,8 @@ static GDEFCORE_Result grant_role(GDEFCORE_Catalog * catalog, const char * role,
     const char * confirmation, size_t confirmation_len) {
   char role_id[GDEFCORE_PUBLIC_ID_LEN + 1];
   Grant grant;
-  Grant existing[kGrantMax];
-  size_t nexisting = 0;
+  Grants existing = {0};
+  Grant * added;
   size_t i;
   char module_name[kPart];
   size_t module_len = 0;
@@ -2890,33 +3126,39 @@ static GDEFCORE_Result grant_role(GDEFCORE_Catalog * catalog, const char * role,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = load_role_grants(catalog, role_id, existing, kGrantMax, &nexisting);
+  rc = load_role_grants(catalog, role_id, &existing);
   if (rc != GDEFCORE_OK) {
+    grants_free(&existing);
     return rc;
   }
-  for (i = 0; i < nexisting; i++) {
-    if (same(existing[i].label, existing[i].label_len, label, label_len)) {
+  for (i = 0; i < existing.n; i++) {
+    if (same(existing.v[i].label, existing.v[i].label_len, label, label_len)) {
+      grants_free(&existing);
       return GDEFCORE_OK;
     }
   }
-  if (nexisting >= kGrantMax) {
+  if (existing.n >= GDEFCORE_ACCESS_ROLE_GRANTS_MAX) {
+    grants_free(&existing);
     return GDEFCORE_ERR_LIMIT;
   }
-  existing[nexisting] = grant;
-  copy_part(existing[nexisting].module_name,
-      sizeof existing[nexisting].module_name,
-      &existing[nexisting].module_len, module_name, module_len);
-  nexisting += 1;
-  return write_grants(catalog, role_id, existing, nexisting);
+  added = grants_add(&existing);
+  if (added == NULL) {
+    grants_free(&existing);
+    return GDEFCORE_ERR_OOM;
+  }
+  *added = grant;
+  copy_part(added->module_name, sizeof added->module_name, &added->module_len,
+      module_name, module_len);
+  rc = write_grants(catalog, role_id, existing.v, existing.n);
+  grants_free(&existing);
+  return rc;
 }
 
 /* Take @p label away from one role (story A7). */
 static GDEFCORE_Result revoke_role(GDEFCORE_Catalog * catalog, const char * role,
     size_t role_len, const char * label, size_t label_len) {
   char role_id[GDEFCORE_PUBLIC_ID_LEN + 1];
-  Grant existing[kGrantMax];
-  Grant kept[kGrantMax];
-  size_t nexisting = 0;
+  Grants existing = {0};
   size_t nkept = 0;
   size_t i;
   GDEFCORE_Result rc = ensure(catalog);
@@ -2927,19 +3169,21 @@ static GDEFCORE_Result revoke_role(GDEFCORE_Catalog * catalog, const char * role
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = load_role_grants(catalog, role_id, existing, kGrantMax, &nexisting);
-  if (rc != GDEFCORE_OK) {
-    return rc;
-  }
-  for (i = 0; i < nexisting; i++) {
-    if (!same(existing[i].label, existing[i].label_len, label, label_len)) {
-      kept[nkept++] = existing[i];
+  rc = load_role_grants(catalog, role_id, &existing);
+  if (rc == GDEFCORE_OK) {
+    for (i = 0; i < existing.n; i++) {
+      if (!same(existing.v[i].label, existing.v[i].label_len, label,
+              label_len)) {
+        existing.v[nkept++] = existing.v[i];
+      }
+    }
+    /* Not held: nothing to take away, nothing written. */
+    if (nkept != existing.n) {
+      rc = write_grants(catalog, role_id, existing.v, nkept);
     }
   }
-  if (nkept == nexisting) {
-    return GDEFCORE_OK; /* not held: nothing to take away, nothing written */
-  }
-  return write_grants(catalog, role_id, kept, nkept);
+  grants_free(&existing);
+  return rc;
 }
 
 static GDEFCORE_Result admin_holders(GDEFCORE_Catalog * catalog, size_t * out) {
@@ -3119,8 +3363,7 @@ GDEFCORE_Result gdefcore_access_role_id(GDEFCORE_Catalog * catalog,
 GDEFCORE_Result gdefcore_access_role_grants(GDEFCORE_Catalog * catalog,
     const char * name, size_t name_len, char *** out_labels, size_t * out_count) {
   char role_id[GDEFCORE_PUBLIC_ID_LEN + 1];
-  Grant grants[kGrantMax];
-  size_t ngrants = 0;
+  Grants grants = {0};
   char ** labels = NULL;
   size_t i;
   GDEFCORE_Result rc;
@@ -3137,25 +3380,29 @@ GDEFCORE_Result gdefcore_access_role_grants(GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = load_role_grants(catalog, role_id, grants, kGrantMax, &ngrants);
+  rc = load_role_grants(catalog, role_id, &grants);
   if (rc != GDEFCORE_OK) {
+    grants_free(&grants);
     return rc;
   }
   labels = (char **)gcu_allocator_calloc(alloc_default(),
-      ngrants > 0 ? ngrants : 1, sizeof *labels);
+      grants.n > 0 ? grants.n : 1, sizeof *labels);
   if (labels == NULL) {
+    grants_free(&grants);
     return GDEFCORE_ERR_OOM;
   }
-  for (i = 0; i < ngrants; i++) {
-    rc = gdefcore_text_dup(catalog, grants[i].label, grants[i].label_len,
+  for (i = 0; i < grants.n; i++) {
+    rc = gdefcore_text_dup(catalog, grants.v[i].label, grants.v[i].label_len,
         &labels[i]);
     if (rc != GDEFCORE_OK) {
       gdefcore_access_free(catalog, labels, i);
+      grants_free(&grants);
       return rc;
     }
   }
   *out_labels = labels;
-  *out_count = ngrants;
+  *out_count = grants.n;
+  grants_free(&grants);
   return GDEFCORE_OK;
 }
 
@@ -3924,8 +4171,10 @@ static GDEFCORE_Result read_impl(GDEFCORE_Catalog * catalog,
   size_t actor_len = 0;
   const char * principal = NULL;
   size_t principal_len = 0;
-  Grant grants[kGrantMax];
-  Grant decls[kGrantMax];
+  Grants held = {0};
+  Grants fields = {0};
+  const Grant * grants = NULL;
+  const Grant * decls = NULL;
   size_t ngrants = 0;
   size_t ndecls = 0;
   int read_principal = 0;
@@ -3969,19 +4218,34 @@ static GDEFCORE_Result read_impl(GDEFCORE_Catalog * catalog,
     return rc;
   }
   principal = gdefcore_request_principal(request, &principal_len);
-  rc = load_effective(catalog, request, grants, kGrantMax, &ngrants,
-      &read_principal);
-  if (rc == GDEFCORE_OK) {
-    rc = load_decls(catalog, request, decls, kGrantMax, &ndecls);
+  {
+    Want want = {0};
+    want.type = type_name;
+    want.type_len = type_len;
+    rc = load_effective(catalog, request, &want, &held, &read_principal);
   }
+  if (rc == GDEFCORE_OK) {
+    rc = load_decls(catalog, request, type_name, type_len, &fields);
+  }
+  grants = held.v;
+  ngrants = held.n;
+  decls = fields.v;
+  ndecls = fields.n;
   if (rc != GDEFCORE_OK) {
     gdefcore_text_free(catalog, type_name);
     gdefcore_text_free(catalog, actor);
+    grants_free(&held);
+    grants_free(&fields);
     return rc;
   }
   eval_init(&ev, catalog, request);
   ev.saved = saved;
-  (void)setup_ceiling(&ev);
+  {
+    Want want = {0};
+    want.type = type_name;
+    want.type_len = type_len;
+    (void)setup_ceiling(&ev, &want);
+  }
   ev.id = canon;
   /* An entity readers may not see answers as one that is not there. */
   visible = reader_sees(catalog, canon, &ev) &&
@@ -3996,6 +4260,8 @@ static GDEFCORE_Result read_impl(GDEFCORE_Catalog * catalog,
   /* A condition that could not be decided has not granted: it reads as the
    * entity being hidden, which is also what a missing one reads as. */
   eval_done(&ev);
+  grants_free(&held);
+  grants_free(&fields);
   if (!visible) {
     gdefcore_text_free(catalog, type_name);
     gdefcore_text_free(catalog, actor);
@@ -4390,8 +4656,10 @@ static GDEFCORE_Result principal_tree(GDEFCORE_Catalog * catalog,
   size_t actor_len = 0;
   const char * principal = NULL;
   size_t principal_len = 0;
-  Grant grants[kGrantMax];
-  Grant decls[kGrantMax];
+  Grants held = {0};
+  Grants fields = {0};
+  const Grant * grants = NULL;
+  const Grant * decls = NULL;
   size_t ngrants = 0;
   size_t ndecls = 0;
   int read_principal = 0;
@@ -4430,18 +4698,33 @@ static GDEFCORE_Result principal_tree(GDEFCORE_Catalog * catalog,
     return rc;
   }
   principal = gdefcore_request_principal(request, &principal_len);
-  rc = load_effective(catalog, request, grants, kGrantMax, &ngrants,
-      &read_principal);
-  if (rc == GDEFCORE_OK) {
-    rc = load_decls(catalog, request, decls, kGrantMax, &ndecls);
+  {
+    Want want = {0};
+    want.type = type_name;
+    want.type_len = type_len;
+    rc = load_effective(catalog, request, &want, &held, &read_principal);
   }
+  if (rc == GDEFCORE_OK) {
+    rc = load_decls(catalog, request, type_name, type_len, &fields);
+  }
+  grants = held.v;
+  ngrants = held.n;
+  decls = fields.v;
+  ndecls = fields.n;
   if (rc != GDEFCORE_OK) {
     gdefcore_text_free(catalog, type_name);
     gdefcore_text_free(catalog, actor);
+    grants_free(&held);
+    grants_free(&fields);
     return rc;
   }
   eval_init(&ev, catalog, request);
-  (void)setup_ceiling(&ev);
+  {
+    Want want = {0};
+    want.type = type_name;
+    want.type_len = type_len;
+    (void)setup_ceiling(&ev, &want);
+  }
   ev.id = canon;
   /* An entity readers may not see answers as one that is not there: the
    * published flag, then a read grant, as gdefcore_access_read() asks. */
@@ -4495,6 +4778,8 @@ static GDEFCORE_Result principal_tree(GDEFCORE_Catalog * catalog,
   gdefcore_tree_free(full);
   gdefcore_text_free(catalog, type_name);
   gdefcore_text_free(catalog, actor);
+  grants_free(&held);
+  grants_free(&fields);
   return rc;
 }
 
@@ -4570,8 +4855,10 @@ GDEFCORE_Result gdefcore_access_revision_values(GDEFCORE_Catalog * catalog,
   size_t actor_len = 0;
   const char * principal = NULL;
   size_t principal_len = 0;
-  Grant grants[kGrantMax];
-  Grant decls[kGrantMax];
+  Grants held = {0};
+  Grants fields = {0};
+  const Grant * grants = NULL;
+  const Grant * decls = NULL;
   size_t ngrants = 0;
   size_t ndecls = 0;
   int read_principal = 0;
@@ -4640,18 +4927,33 @@ GDEFCORE_Result gdefcore_access_revision_values(GDEFCORE_Catalog * catalog,
     return GDEFCORE_ERR_INVALID;
   }
   principal = gdefcore_request_principal(request, &principal_len);
-  rc = load_effective(catalog, request, grants, kGrantMax, &ngrants,
-      &read_principal);
-  if (rc == GDEFCORE_OK) {
-    rc = load_decls(catalog, request, decls, kGrantMax, &ndecls);
+  {
+    Want want = {0};
+    want.type = type_name;
+    want.type_len = type_len;
+    rc = load_effective(catalog, request, &want, &held, &read_principal);
   }
+  if (rc == GDEFCORE_OK) {
+    rc = load_decls(catalog, request, type_name, type_len, &fields);
+  }
+  grants = held.v;
+  ngrants = held.n;
+  decls = fields.v;
+  ndecls = fields.n;
   if (rc != GDEFCORE_OK) {
     gdefcore_text_free(catalog, type_name);
     gdefcore_text_free(catalog, actor);
+    grants_free(&held);
+    grants_free(&fields);
     return rc;
   }
   eval_init(&ev, catalog, request);
-  (void)setup_ceiling(&ev);
+  {
+    Want want = {0};
+    want.type = type_name;
+    want.type_len = type_len;
+    (void)setup_ceiling(&ev, &want);
+  }
   ev.id = canon;
   /* The same field-by-field filter as a live read. */
   if (field_restricted(decls, ndecls, type_name, type_len, field, field_len)) {
@@ -4659,6 +4961,8 @@ GDEFCORE_Result gdefcore_access_revision_values(GDEFCORE_Catalog * catalog,
         field_len, actor, actor_len, principal, principal_len);
   }
   eval_done(&ev);
+  grants_free(&held);
+  grants_free(&fields);
   gdefcore_text_free(catalog, actor);
   if (!granted) {
     gdefcore_text_free(catalog, type_name);
@@ -5038,8 +5342,8 @@ typedef struct ViewState {
 struct GDEFCORE_View_Access {
   GDEFCORE_Plan * plan; /* owns the two lists */
   Eval ev;
-  Grant grants[kGrantMax];
-  Grant decls[kGrantMax];
+  Grant * grants; /* every grant held; a view reads several types */
+  Grant * decls;
   size_t ngrants;
   size_t ndecls;
   int principal; /* a rule used reads the principal */
@@ -5085,14 +5389,21 @@ GDEFCORE_Result gdefcore_view_access_create(GDEFCORE_Catalog * catalog,
   }
   va->plan = plan;
   eval_init(&va->ev, catalog, request);
-  rc = load_effective(catalog, request, va->grants, kGrantMax, &va->ngrants,
-      &read_principal);
-  if (rc == GDEFCORE_OK) {
-    rc = load_decls(catalog, request, va->decls, kGrantMax, &va->ndecls);
+  {
+    Grants held = {0};
+    Grants fields = {0};
+    rc = load_effective(catalog, request, NULL, &held, &read_principal);
+    if (rc == GDEFCORE_OK) {
+      rc = load_decls(catalog, request, NULL, 0, &fields);
+    }
+    va->grants = held.v;
+    va->ngrants = held.n;
+    va->decls = fields.v;
+    va->ndecls = fields.n;
   }
   if (rc == GDEFCORE_OK) {
     /* A ceiling that cannot be read allows nothing, and says so. */
-    if (setup_ceiling(&va->ev) == GDEFCORE_ERR_OOM) {
+    if (setup_ceiling(&va->ev, NULL) == GDEFCORE_ERR_OOM) {
       rc = GDEFCORE_ERR_OOM;
     }
   }
@@ -5102,6 +5413,8 @@ GDEFCORE_Result gdefcore_view_access_create(GDEFCORE_Catalog * catalog,
   }
   if (rc != GDEFCORE_OK) {
     eval_done(&va->ev);
+    gcu_allocator_free(alloc_default(), va->grants);
+    gcu_allocator_free(alloc_default(), va->decls);
     gcu_allocator_free(alloc_default(), va);
     return rc;
   }
@@ -5114,6 +5427,8 @@ GDEFCORE_Result gdefcore_view_access_create(GDEFCORE_Catalog * catalog,
 void gdefcore_view_access_free(GDEFCORE_View_Access * access) {
   if (access != NULL) {
     eval_done(&access->ev);
+    gcu_allocator_free(alloc_default(), access->grants);
+    gcu_allocator_free(alloc_default(), access->decls);
     gcu_allocator_free(alloc_default(), access);
   }
 }
@@ -5139,9 +5454,15 @@ static const GDEFSTOR_QueryNode * view_any(GDEFCORE_View_Access * va,
     const Grant * grants, size_t ngrants, const char * type, size_t type_len,
     const char * action, size_t action_len, const char * field,
     size_t field_len) {
-  const GDEFSTOR_QueryNode * terms[kGrantMax];
+  const GDEFSTOR_QueryNode ** terms;
+  const GDEFSTOR_QueryNode * out;
   size_t n = 0;
   size_t i;
+  terms = (const GDEFSTOR_QueryNode **)gcu_allocator_calloc(alloc_default(),
+      ngrants > 0 ? ngrants : 1, sizeof *terms);
+  if (terms == NULL) {
+    return NULL;
+  }
   for (i = 0; i < ngrants; i++) {
     const Grant * g = &grants[i];
     if (g->source == kSrcCallback ||
@@ -5154,11 +5475,14 @@ static const GDEFSTOR_QueryNode * view_any(GDEFCORE_View_Access * va,
     view_reads_principal(va, g);
     terms[n] = grant_base(&va->ev, va->plan, g);
     if (terms[n] == NULL) {
+      gcu_allocator_free(alloc_default(), terms);
       return NULL;
     }
     n += 1;
   }
-  return gdefcore_plan_or(va->plan, terms, n);
+  out = gdefcore_plan_or(va->plan, terms, n);
+  gcu_allocator_free(alloc_default(), terms);
+  return out;
 }
 
 /* The held and ceiling predicates of one permission, over @p type. */
@@ -5914,17 +6238,19 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
     uint64_t * out_total) {
   GDEFCORE_Access_List local;
   ListSpec spec;
-  Grant grants[kGrantMax];
-  Grant decls[kGrantMax];
+  Grants held = {0};
+  Grants fields = {0};
+  const Grant * grants = NULL;
+  const Grant * decls = NULL;
   size_t ngrants = 0;
   size_t ndecls = 0;
   int read_principal = 0;
   const char * principal = NULL;
   size_t principal_len = 0;
   GDEFCORE_Condition * cond = NULL;
-  const char * cond_fields[64];
-  size_t cond_field_lens[64];
-  char * cond_names[64];
+  const char ** cond_fields = NULL; /* one for each field of the type */
+  size_t * cond_field_lens = NULL;
+  char ** cond_names = NULL;
   size_t ncond = 0;
   size_t i;
   int restricted = 0;
@@ -5950,21 +6276,36 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
     return rc;
   }
   principal = gdefcore_request_principal(request, &principal_len);
-  rc = load_effective(catalog, request, grants, kGrantMax, &ngrants,
-      &read_principal);
-  if (rc == GDEFCORE_OK) {
-    rc = load_decls(catalog, request, decls, kGrantMax, &ndecls);
+  {
+    Want want = {0};
+    want.type = local.type_name;
+    want.type_len = local.type_name_len;
+    rc = load_effective(catalog, request, &want, &held, &read_principal);
   }
+  if (rc == GDEFCORE_OK) {
+    rc = load_decls(catalog, request, local.type_name, local.type_name_len, &fields);
+  }
+  grants = held.v;
+  ngrants = held.n;
+  decls = fields.v;
+  ndecls = fields.n;
   if (rc != GDEFCORE_OK) {
+    grants_free(&held);
+    grants_free(&fields);
     return rc;
   }
   eval_init(ev, catalog, request);
   ev->saved = (local.flags & GDEFCORE_ACCESS_LIST_UNPUBLISHED) != 0;
-  (void)setup_ceiling(ev);
+  {
+    Want want = {0};
+    want.type = local.type_name;
+    want.type_len = local.type_name_len;
+    (void)setup_ceiling(ev, &want);
+  }
   rc = gdefcore_lang_read_chain(catalog, request, local.lang, local.lang_len,
       &ev->chain);
   if (rc != GDEFCORE_OK) {
-    return rc;
+    goto done;
   }
   /* A field an access callback governs is not filtered or sorted on by
    * anyone, whoever may read it (story A6): a list would probe it. A
@@ -5977,7 +6318,8 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
         !grant_names_field(grants, ngrants, decls, ndecls, local.type_name,
             local.type_name_len, local.filter_field, local.filter_field_len,
             principal, principal_len)) {
-      return GDEFCORE_ERR_INVALID;
+      rc = GDEFCORE_ERR_INVALID;
+      goto done;
     }
     restricted |= field_restricted(decls, ndecls, local.type_name,
         local.type_name_len, local.filter_field, local.filter_field_len);
@@ -5992,7 +6334,8 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
         !grant_names_field(grants, ngrants, decls, ndecls, local.type_name,
             local.type_name_len, local.sort_field, local.sort_field_len,
             principal, principal_len)) {
-      return GDEFCORE_ERR_INVALID;
+      rc = GDEFCORE_ERR_INVALID;
+      goto done;
     }
     restricted |= field_restricted(decls, ndecls, local.type_name,
         local.type_name_len, local.sort_field, local.sort_field_len);
@@ -6007,7 +6350,8 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
         !grant_names_field(grants, ngrants, decls, ndecls, local.type_name,
             local.type_name_len, local.sort2_field, local.sort2_field_len,
             principal, principal_len)) {
-      return GDEFCORE_ERR_INVALID;
+      rc = GDEFCORE_ERR_INVALID;
+      goto done;
     }
     restricted |= field_restricted(decls, ndecls, local.type_name,
         local.type_name_len, local.sort2_field, local.sort2_field_len);
@@ -6027,14 +6371,27 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
         gdefcore_condition_validate(catalog, cond, local.type_name,
             local.type_name_len, &err) != GDEFCORE_OK) {
       gdefcore_condition_free(cond);
-      return GDEFCORE_ERR_INVALID;
+      rc = GDEFCORE_ERR_INVALID;
+      goto done;
     }
     if (gdefcore_type_field_count(catalog, local.type_name, local.type_name_len,
             &nfields) != GDEFCORE_OK) {
       gdefcore_condition_free(cond);
-      return GDEFCORE_ERR_INVALID;
+      rc = GDEFCORE_ERR_INVALID;
+      goto done;
     }
-    for (i = 0; i < nfields && ncond < 64; i++) {
+    cond_names = (char **)gcu_allocator_calloc(alloc_default(),
+        nfields > 0 ? nfields : 1, sizeof *cond_names);
+    cond_fields = (const char **)gcu_allocator_calloc(alloc_default(),
+        nfields > 0 ? nfields : 1, sizeof *cond_fields);
+    cond_field_lens = (size_t *)gcu_allocator_calloc(alloc_default(),
+        nfields > 0 ? nfields : 1, sizeof *cond_field_lens);
+    if (cond_names == NULL || cond_fields == NULL || cond_field_lens == NULL) {
+      rc = GDEFCORE_ERR_OOM;
+      gdefcore_condition_free(cond);
+      goto done;
+    }
+    for (i = 0; i < nfields; i++) {
       char * name = NULL;
       size_t name_len = 0;
       int required = 0;
@@ -6052,7 +6409,9 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
             gdefcore_text_free(catalog, cond_names[i]);
           }
           gdefcore_condition_free(cond);
-          return GDEFCORE_ERR_INVALID;
+          ncond = 0;
+          rc = GDEFCORE_ERR_INVALID;
+          goto done;
         }
         if (field_restricted(decls, ndecls, local.type_name,
                 local.type_name_len, name, name_len)) {
@@ -6098,7 +6457,7 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
   }
   gdefcore_condition_free(cond);
   if (rc != GDEFCORE_OK) {
-    return rc;
+    goto done;
   }
   /* How this list was answered, for a test or an explain trace to read. */
   (void)gdefcore_request_set_note(request, kListNote, strlen(kListNote),
@@ -6115,7 +6474,14 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
   if (out_total != NULL) {
     *out_total = total;
   }
-  return GDEFCORE_OK;
+  rc = GDEFCORE_OK;
+done:
+  gcu_allocator_free(alloc_default(), (void *)cond_names);
+  gcu_allocator_free(alloc_default(), (void *)cond_fields);
+  gcu_allocator_free(alloc_default(), cond_field_lens);
+  grants_free(&held);
+  grants_free(&fields);
+  return rc;
 }
 
 GDEFCORE_Result gdefcore_access_list(GDEFCORE_Catalog * catalog,
@@ -6304,7 +6670,8 @@ GDEFCORE_Result gdefcore_access_render_key(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * overlay, size_t overlay_len,
     const uint8_t * module_bytes, size_t module_len, char ** out_key,
     size_t * out_len) {
-  Grant grants[kGrantMax];
+  Grants held = {0};
+  const Grant * grants = NULL;
   size_t ngrants = 0;
   int read_principal = 0;
   const char * principal = NULL;
@@ -6317,7 +6684,7 @@ GDEFCORE_Result gdefcore_access_render_key(GDEFCORE_Catalog * catalog,
   char module_hex[65];
   char deps_hex[80];
   char validity_hex[80];
-  char * lines[kGrantMax];
+  char ** lines = NULL;
   size_t nlines = 0;
   char * blob = NULL;
   size_t blob_n = 0;
@@ -6354,31 +6721,38 @@ GDEFCORE_Result gdefcore_access_render_key(GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = load_effective(catalog, request, grants, kGrantMax, &ngrants,
-      &read_principal);
+  rc = load_effective(catalog, request, NULL, &held, &read_principal);
+  grants = held.v;
+  ngrants = held.n;
   if (rc != GDEFCORE_OK) {
-    return rc;
+    goto done;
   }
   rc = gdefcore_epoch(catalog, &epoch);
   if (rc != GDEFCORE_OK) {
-    return rc;
+    goto done;
   }
   rc = gdefcore_ent_rewrite_mark(catalog, rewritten);
   if (rc != GDEFCORE_OK) {
-    return rc;
+    goto done;
   }
   rc = gdefcore_lang_chain(catalog, request, NULL, 0, &chain);
   if (rc != GDEFCORE_OK) {
-    return rc;
+    goto done;
   }
   rc = gdefcore_lang_links_key(request, links, &links_len);
   if (rc != GDEFCORE_OK) {
-    return rc;
+    goto done;
   }
   tenant = gdefcore_catalog_tenant(catalog, &tenant_len);
   principal = gdefcore_request_principal(request, &principal_len);
   eval_init(&ev, catalog, request);
-  (void)setup_ceiling(&ev);
+  (void)setup_ceiling(&ev, NULL);
+  lines = (char **)gcu_allocator_calloc(alloc_default(),
+      ngrants > 0 ? ngrants : 1, sizeof *lines);
+  if (lines == NULL) {
+    rc = GDEFCORE_ERR_OOM;
+    goto done;
+  }
   for (i = 0; i < ngrants; i++) {
     if (grants[i].condition == kCondExpr) {
       /* An expression that reads the principal, or that cannot be read at
@@ -6624,8 +6998,10 @@ done:
   for (i = 0; i < nlines; i++) {
     gcu_allocator_free(alloc_default(), lines[i]);
   }
+  gcu_allocator_free(alloc_default(), lines);
   gcu_allocator_free(alloc_default(), blob);
   gcu_allocator_free(alloc_default(), key);
+  grants_free(&held);
   return rc;
 }
 
@@ -6690,8 +7066,8 @@ static int permits_in(Eval * ev, const Grant * grants, size_t ngrants,
 
 int gdefcore_access_permits(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * permission, size_t permission_len) {
-  Grant grants[kGrantMax];
-  size_t ngrants = 0;
+  Grants grants = {0};
+  Want want = {0};
   int read_principal = 0;
   int held = 0;
   Eval ev;
@@ -6702,19 +7078,23 @@ int gdefcore_access_permits(GDEFCORE_Catalog * catalog,
   if (ensure(catalog) != GDEFCORE_OK) {
     return 0;
   }
-  if (load_effective(catalog, request, grants, kGrantMax, &ngrants,
-          &read_principal) != GDEFCORE_OK) {
+  want.action = permission;
+  want.action_len = permission_len;
+  if (load_effective(catalog, request, &want, &grants, &read_principal) !=
+      GDEFCORE_OK) {
+    grants_free(&grants);
     return 0;
   }
   eval_init(&ev, catalog, request);
-  (void)setup_ceiling(&ev);
-  held = permits_in(&ev, grants, ngrants, permission, permission_len, NULL, 0);
+  (void)setup_ceiling(&ev, &want);
+  held = permits_in(&ev, grants.v, grants.n, permission, permission_len, NULL, 0);
   if (held && ev.has_ceiling) {
     /* The intersection: the acting principal must hold it too. */
     held = permits_in(&ev, ev.ceiling, ev.nceiling, permission, permission_len,
         NULL, 0);
   }
   eval_done(&ev);
+  grants_free(&grants);
   return held;
 }
 
@@ -6744,8 +7124,18 @@ GDEFCORE_Result gdefcore_access_stage_module_permission(
     return GDEFCORE_ERR_INVALID;
   }
   slot = find_slot(changeset, 1);
-  if (slot == NULL || slot->n >= kStageMax) {
+  if (slot == NULL || slot->n >= GDEFCORE_ACCESS_ROLE_GRANTS_MAX) {
     return GDEFCORE_ERR_LIMIT;
+  }
+  if (slot->n == slot->cap) {
+    size_t cap = slot->cap == 0 ? 8 : slot->cap * 2;
+    StagePerm * next = (StagePerm *)gcu_allocator_realloc(alloc_default(),
+        slot->perms, cap * sizeof *next);
+    if (next == NULL) {
+      return GDEFCORE_ERR_OOM;
+    }
+    slot->perms = next;
+    slot->cap = cap;
   }
   perm = &slot->perms[slot->n];
   memset(perm, 0, sizeof *perm);
@@ -6778,13 +7168,14 @@ void gdefcore_access_clear_staged(GDEFCORE_Changeset * changeset) {
   }
   slot = find_slot(changeset, 0);
   if (slot != NULL) {
+    gcu_allocator_free(alloc_default(), slot->perms);
     memset(slot, 0, sizeof *slot);
   }
 }
 
 GDEFCORE_Result gdefcore_access_commit_staged(GDEFCORE_Changeset * changeset) {
   StageSlot * slot;
-  StagePerm local[kStageMax];
+  StagePerm * local;
   size_t n = 0;
   size_t i;
   GDEFCORE_Catalog * catalog;
@@ -6817,12 +7208,13 @@ GDEFCORE_Result gdefcore_access_commit_staged(GDEFCORE_Changeset * changeset) {
       return rc;
     }
     if (risk != GDEFCORE_RISK_HIGH) {
+      gcu_allocator_free(alloc_default(), slot->perms);
       memset(slot, 0, sizeof *slot);
       return GDEFCORE_OK;
     }
   }
   n = slot->n;
-  memcpy(local, slot->perms, n * sizeof *local);
+  local = slot->perms; /* ours now, freed below */
   memset(slot, 0, sizeof *slot);
   g_committing = 1;
   for (i = 0; i < n; i++) {
@@ -6852,6 +7244,7 @@ GDEFCORE_Result gdefcore_access_commit_staged(GDEFCORE_Changeset * changeset) {
     }
   }
   g_committing = 0;
+  gcu_allocator_free(alloc_default(), local);
   return rc;
 }
 
@@ -7480,8 +7873,7 @@ GDEFCORE_Result gdefcore_access_stage_module_suspensions(
     count = 0;
   }
   for (i = 0; rc == GDEFCORE_OK && i < count; i++) {
-    Grant grants[kGrantMax];
-    size_t ngrants = 0;
+    Grants grants = {0};
     char ** names = NULL;
     size_t * name_lens = NULL;
     size_t nnames = 0;
@@ -7493,15 +7885,15 @@ GDEFCORE_Result gdefcore_access_stage_module_suspensions(
     }
     rc = read_values(catalog, ids[i], "name", &names, &name_lens, &nnames);
     if (rc == GDEFCORE_OK && nnames > 0) {
-      rc = load_role_grants(catalog, ids[i], grants, kGrantMax, &ngrants);
-      for (g = 0; rc == GDEFCORE_OK && g < ngrants; g++) {
+      rc = load_role_grants(catalog, ids[i], &grants);
+      for (g = 0; rc == GDEFCORE_OK && g < grants.n; g++) {
         ExprSlot * slot;
         char holder[kPart + 16];
         int hn;
-        if (grants[g].condition != kCondExpr) {
+        if (grants.v[g].condition != kCondExpr) {
           continue;
         }
-        slot = expr_slot(&ev, &grants[g]);
+        slot = expr_slot(&ev, &grants.v[g]);
         if (slot == NULL || slot->bad || slot->cond == NULL) {
           continue;
         }
@@ -7512,10 +7904,11 @@ GDEFCORE_Result gdefcore_access_stage_module_suspensions(
           break;
         }
         rc = suspension_lines_for(changeset, &gov, module_name, module_name_len,
-            holder, (size_t)hn, grants[g].label, grants[g].label_len,
-            grants[g].type_name, grants[g].type_len, slot->cond);
+            holder, (size_t)hn, grants.v[g].label, grants.v[g].label_len,
+            grants.v[g].type_name, grants.v[g].type_len, slot->cond);
       }
     }
+    grants_free(&grants);
     gdefcore_values_free(catalog, names, name_lens, nnames);
   }
   gdefcore_ids_free(catalog, ids, count);
@@ -7866,8 +8259,7 @@ static int mx_cmp(const void * pa, const void * pb) {
 
 /* One role's grants as rows. */
 static GDEFCORE_Result mx_role(MatrixBuild * b, Eval * ev, const char * role_id) {
-  Grant grants[kGrantMax];
-  size_t ngrants = 0;
+  Grants grants = {0};
   char ** names = NULL;
   size_t * name_lens = NULL;
   size_t nnames = 0;
@@ -7889,8 +8281,8 @@ static GDEFCORE_Result mx_role(MatrixBuild * b, Eval * ev, const char * role_id)
   source_len = 5 + name_lens[0];
   anonymous = same(names[0], name_lens[0], kAnonymous, strlen(kAnonymous));
   gdefcore_values_free(b->catalog, names, name_lens, nnames);
-  rc = load_role_grants(b->catalog, role_id, grants, kGrantMax, &ngrants);
-  for (i = 0; rc == GDEFCORE_OK && i < ngrants; i++) {
+  rc = load_role_grants(b->catalog, role_id, &grants);
+  for (i = 0; rc == GDEFCORE_OK && i < grants.n; i++) {
     char text[kCondBuf];
     size_t text_len = 0;
     const char * cond = text;
@@ -7899,38 +8291,41 @@ static GDEFCORE_Result mx_role(MatrixBuild * b, Eval * ev, const char * role_id)
     char susp[kSuspBuf];
     size_t susp_len = 0;
     susp[0] = '\0';
-    if (grants[i].condition == kCondExpr) {
-      ExprSlot * slot = expr_slot(ev, &grants[i]);
+    if (grants.v[i].condition == kCondExpr) {
+      ExprSlot * slot = expr_slot(ev, &grants.v[i]);
       if (slot == NULL || slot->bad) {
-        return GDEFCORE_ERR_CORRUPT;
+        rc = GDEFCORE_ERR_CORRUPT;
+        break;
       }
       rc = gdefcore_condition_canonical(slot->cond, &canon, &canon_len);
       if (slot->suspended) {
-        susp_len = suspended_by_of(ev, slot->cond, grants[i].type_name,
-            grants[i].type_len, susp, sizeof susp);
+        susp_len = suspended_by_of(ev, slot->cond, grants.v[i].type_name,
+            grants.v[i].type_len, susp, sizeof susp);
       }
     } else {
       rc = gdefcore_condition_builtin(
-          grants[i].condition == GDEFCORE_ACCESS_ANY
+          grants.v[i].condition == GDEFCORE_ACCESS_ANY
               ? GDEFCORE_CONDITION_BUILTIN_ANY
               : GDEFCORE_CONDITION_BUILTIN_OWN,
-          grants[i].type_name, grants[i].type_len, &canon, &canon_len);
+          grants.v[i].type_name, grants.v[i].type_len, &canon, &canon_len);
     }
     if (rc != GDEFCORE_OK) {
       break;
     }
     if (canon_len >= sizeof text) {
       gdefcore_condition_text_free(canon);
-      return GDEFCORE_ERR_LIMIT;
+      rc = GDEFCORE_ERR_LIMIT;
+      break;
     }
     memcpy(text, canon, canon_len);
     text_len = canon_len;
     gdefcore_condition_text_free(canon);
-    rc = mx_add(b, source, source_len, 0, grants[i].label, grants[i].label_len,
-        grants[i].action, grants[i].action_len, grants[i].type_name,
-        grants[i].type_len, grants[i].field, grants[i].field_len, cond,
+    rc = mx_add(b, source, source_len, 0, grants.v[i].label, grants.v[i].label_len,
+        grants.v[i].action, grants.v[i].action_len, grants.v[i].type_name,
+        grants.v[i].type_len, grants.v[i].field, grants.v[i].field_len, cond,
         text_len, anonymous, susp, susp_len);
   }
+  grants_free(&grants);
   return rc;
 }
 
@@ -8176,11 +8571,11 @@ typedef struct HeldGrant {
 static GDEFCORE_Result hold_role(GDEFCORE_Catalog * catalog, Eval * ev,
     const char * role_id, const char * name, size_t name_len,
     int suspended_only, GDEFCORE_Access_Held_Fn fn, void * ctx) {
-  Grant grants[kGrantMax];
-  Grant kept[kGrantMax];
+  Grants held_grants = {0};
+  Grants kept = {0};
+  const Grant * grants;
   HeldGrant * held = NULL;
-  size_t ngrants = 0;
-  size_t nkept = 0;
+  size_t ngrants;
   size_t nheld = 0;
   size_t i;
   int anonymous = same(name, name_len, kAnonymous, strlen(kAnonymous));
@@ -8189,14 +8584,17 @@ static GDEFCORE_Result hold_role(GDEFCORE_Catalog * catalog, Eval * ev,
                                   : (anonymous
                                             ? GDEFCORE_ACCESS_CONFIRM_ANONYMOUS
                                             : GDEFCORE_ACCESS_CONFIRM_AUTHENTICATED);
-  GDEFCORE_Result rc = load_role_grants(catalog, role_id, grants, kGrantMax,
-      &ngrants);
+  GDEFCORE_Result rc = load_role_grants(catalog, role_id, &held_grants);
+  grants = held_grants.v;
+  ngrants = held_grants.n;
   if (rc != GDEFCORE_OK || ngrants == 0) {
+    grants_free(&held_grants);
     return rc;
   }
   held = (HeldGrant *)gcu_allocator_calloc(alloc_default(), ngrants,
       sizeof *held);
   if (held == NULL) {
+    grants_free(&held_grants);
     return GDEFCORE_ERR_OOM;
   }
   /* Each rated as the matrix rates it (AD-11, AD-37): the same function,
@@ -8240,7 +8638,12 @@ static GDEFCORE_Result hold_role(GDEFCORE_Catalog * catalog, Eval * ev,
     }
     held[i].keep = suspended_only && held[i].by == NULL;
     if (held[i].keep) {
-      kept[nkept++] = grants[i];
+      Grant * slot = grants_add(&kept);
+      if (slot == NULL) {
+        rc = GDEFCORE_ERR_OOM;
+      } else {
+        *slot = grants[i];
+      }
     } else {
       nheld += 1;
     }
@@ -8248,7 +8651,7 @@ static GDEFCORE_Result hold_role(GDEFCORE_Catalog * catalog, Eval * ev,
   if (rc == GDEFCORE_OK && nheld > 0) {
     /* None of the held is applied: the role keeps its history, and its newest
      * revision grants only what was left. */
-    rc = write_grants(catalog, role_id, kept, nkept);
+    rc = write_grants(catalog, role_id, kept.v, kept.n);
   }
   for (i = 0; rc == GDEFCORE_OK && nheld > 0 && i < ngrants; i++) {
     GDEFCORE_Access_Held out;
@@ -8284,6 +8687,8 @@ static GDEFCORE_Result hold_role(GDEFCORE_Catalog * catalog, Eval * ev,
     gcu_allocator_free(alloc_default(), held[i].by);
   }
   gcu_allocator_free(alloc_default(), held);
+  grants_free(&held_grants);
+  grants_free(&kept);
   return rc;
 }
 
@@ -8407,8 +8812,10 @@ static GDEFCORE_Result can_decide(GDEFCORE_Catalog * catalog,
     const char * type, size_t type_len, const char * canon, int * out_allowed,
     GDEFCORE_Access_Decision * dec, const GDEFCORE_Condition_Value * values,
     size_t nvalues, int saved) {
-  Grant grants[kGrantMax];
-  size_t ngrants = 0;
+  Grants held = {0};
+  Want want = {0};
+  const Grant * grants;
+  size_t ngrants;
   int read_principal = 0;
   Eval ev;
   size_t i;
@@ -8421,17 +8828,21 @@ static GDEFCORE_Result can_decide(GDEFCORE_Catalog * catalog,
   size_t principal_len = 0;
   GDEFCORE_Result rc;
   *out_allowed = 0;
-  rc = load_effective(catalog, request, grants, kGrantMax, &ngrants,
-      &read_principal);
+  want.type = type;
+  want.type_len = type_len;
+  rc = load_effective(catalog, request, &want, &held, &read_principal);
   if (rc != GDEFCORE_OK) {
+    grants_free(&held);
     return rc;
   }
+  grants = held.v;
+  ngrants = held.n;
   principal = gdefcore_request_principal(request, &principal_len);
   eval_init(&ev, catalog, request);
   ev.saved = saved;
   ev.values = values;
   ev.nvalues = nvalues;
-  (void)setup_ceiling(&ev);
+  (void)setup_ceiling(&ev, &want);
   if (canon == NULL) {
     win = permits_at(&ev, grants, ngrants, permission, permission_len, type,
         type_len);
@@ -8445,6 +8856,7 @@ static GDEFCORE_Result can_decide(GDEFCORE_Catalog * catalog,
         &actor_len);
     if (rc != GDEFCORE_OK) {
       eval_done(&ev);
+      grants_free(&held);
       /* The entity went between the question above and this: a no, as for one
        * that was never there. */
       return rc == GDEFCORE_ERR_INVALID ? GDEFCORE_OK : rc;
@@ -8475,6 +8887,7 @@ static GDEFCORE_Result can_decide(GDEFCORE_Catalog * catalog,
     source_fill(catalog, &grants[win], dec);
   }
   eval_done(&ev);
+  grants_free(&held);
   if (failed && !allowed) {
     /* A condition that could not be decided is not a no that can be
      * remembered, and not a yes. One that failed beside a grant that holds
@@ -8675,10 +9088,9 @@ static GDEFCORE_Result can_field_impl(GDEFCORE_Catalog * catalog,
     const char * field, size_t field_len, int * out_allowed,
     GDEFCORE_Access_Decision * dec) {
   char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
-  Grant grants[kGrantMax];
-  Grant decls[kGrantMax];
-  size_t ngrants = 0;
-  size_t ndecls = 0;
+  Grants held = {0};
+  Grants fields = {0};
+  Want want = {0};
   int read_principal = 0;
   int restricted = 0;
   int allowed = 0;
@@ -8701,16 +9113,16 @@ static GDEFCORE_Result can_field_impl(GDEFCORE_Catalog * catalog,
   gdefcore_request_mark_principal_dependent(request);
   rc = ensure(catalog);
   if (rc == GDEFCORE_OK) {
-    rc = load_decls(catalog, request, decls, kGrantMax, &ndecls);
+    rc = load_decls(catalog, request, type, type_len, &fields);
   }
+  for (i = 0; rc == GDEFCORE_OK && i < fields.n && !restricted; i++) {
+    const Grant * d = &fields.v[i];
+    restricted = same(d->action, d->action_len, action, action_len) &&
+                 same(d->field, d->field_len, field, field_len);
+  }
+  grants_free(&fields);
   if (rc != GDEFCORE_OK) {
     return rc;
-  }
-  for (i = 0; i < ndecls && !restricted; i++) {
-    restricted = decls[i].field_len != 0 &&
-                 same(decls[i].action, decls[i].action_len, action, action_len) &&
-                 same(decls[i].type_name, decls[i].type_len, type, type_len) &&
-                 same(decls[i].field, decls[i].field_len, field, field_len);
   }
   if (!restricted) {
     /* No permission limits this field for this action: the question the
@@ -8747,17 +9159,19 @@ static GDEFCORE_Result can_field_impl(GDEFCORE_Catalog * catalog,
       return rc == GDEFCORE_ERR_INVALID ? GDEFCORE_OK : rc;
     }
   }
-  rc = load_effective(catalog, request, grants, kGrantMax, &ngrants,
-      &read_principal);
+  want.type = type;
+  want.type_len = type_len;
+  rc = load_effective(catalog, request, &want, &held, &read_principal);
   if (rc != GDEFCORE_OK) {
+    grants_free(&held);
     gdefcore_text_free(catalog, actor);
     return rc;
   }
   principal = gdefcore_request_principal(request, &principal_len);
   eval_init(&ev, catalog, request);
-  (void)setup_ceiling(&ev);
+  (void)setup_ceiling(&ev, &want);
   ev.id = entity_id == NULL ? NULL : canon;
-  win = field_grant_at(&ev, grants, ngrants, action, action_len, type,
+  win = field_grant_at(&ev, held.v, held.n, action, action_len, type,
       type_len, field, field_len, actor, actor_len, principal, principal_len,
       entity_id == NULL);
   allowed = win >= 0;
@@ -8770,12 +9184,13 @@ static GDEFCORE_Result can_field_impl(GDEFCORE_Catalog * catalog,
   }
   gdefcore_text_free(catalog, actor);
   if (allowed && dec != NULL) {
-    source_fill(catalog, &grants[win], dec);
+    source_fill(catalog, &held.v[win], dec);
   }
   /* A condition that could not be decided is neither a yes nor a no; one that
    * failed beside a grant that holds is a yes (story A7). */
   rc = ev.failed && !allowed ? GDEFCORE_ERR_INTERNAL : GDEFCORE_OK;
   eval_done(&ev);
+  grants_free(&held);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
@@ -8875,8 +9290,8 @@ static int new_record_granted(Eval * ev, const Grant * grants, size_t ngrants,
 GDEFCORE_Result gdefcore_access_can_new(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * action, size_t action_len,
     const char * type, size_t type_len, int * out_allowed) {
-  Grant grants[kGrantMax];
-  size_t ngrants = 0;
+  Grants held = {0};
+  Want want = {0};
   int read_principal = 0;
   const char * principal;
   size_t principal_len = 0;
@@ -8903,15 +9318,17 @@ GDEFCORE_Result gdefcore_access_can_new(GDEFCORE_Catalog * catalog,
   if (rc != GDEFCORE_OK) {
     return rc;
   }
-  rc = load_effective(catalog, request, grants, kGrantMax, &ngrants,
-      &read_principal);
+  want.type = type;
+  want.type_len = type_len;
+  rc = load_effective(catalog, request, &want, &held, &read_principal);
   if (rc != GDEFCORE_OK) {
+    grants_free(&held);
     return rc;
   }
   principal = gdefcore_request_principal(request, &principal_len);
   eval_init(&ev, catalog, request);
-  (void)setup_ceiling(&ev);
-  allowed = new_record_granted(&ev, grants, ngrants, action, action_len, type,
+  (void)setup_ceiling(&ev, &want);
+  allowed = new_record_granted(&ev, held.v, held.n, action, action_len, type,
       type_len, principal, principal_len);
   if (allowed && ev.has_ceiling) {
     /* The intersection: the acting principal must hold it too. */
@@ -8920,6 +9337,7 @@ GDEFCORE_Result gdefcore_access_can_new(GDEFCORE_Catalog * catalog,
   }
   failed = ev.failed;
   eval_done(&ev);
+  grants_free(&held);
   if (failed && !allowed) {
     return GDEFCORE_ERR_INTERNAL;
   }
