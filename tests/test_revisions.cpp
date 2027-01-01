@@ -1480,6 +1480,51 @@ TEST_F(Schedule, AScheduledPublishOnAMovedHeadIsAConflict) {
  * a field made required since is refused, the draft kept, the job ended. */
 TEST_F(Schedule, AScheduledDraftIsValidatedWhenItIsApplied) {
   const int64_t kT = 9000;
+  /* A draft that changed a field the type no longer has. Only the check of
+   * the draft against its type can see this one: the store keeps a retired
+   * field's data. */
+  std::string retired = Create();
+  Save(alice_, retired, "first");
+  Draft(bob_, retired, "second");
+  At(carol_, retired, kT - 1);
+  {
+    GDEFCORE_Field tags;
+    memset(&tags, 0, sizeof tags);
+    tags.size = sizeof tags;
+    tags.name = "tags";
+    tags.name_len = 4;
+    tags.many = 1;
+    GDEFCORE_Changeset * cs = Prepare(alice_);
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_define(cs, "site.note", 9,
+        GDEFCORE_TYPE_CONTENT, &tags, 1));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "site.note", 9));
+    gdefcore_changeset_destroy(cs);
+  }
+  size_t refused = 0;
+  EXPECT_EQ(0u, Run(kT - 1, &refused));
+  EXPECT_EQ(1u, refused);
+  EXPECT_EQ(GDEFCORE_SCHEDULE_REFUSED, State(retired));
+  EXPECT_EQ(1u, Count(retired));
+  EXPECT_NE(-1, DraftBase(retired));
+  {
+    /* The field is back, so that the next record can be written. */
+    GDEFCORE_Field fields[2];
+    memset(fields, 0, sizeof fields);
+    fields[0].size = sizeof fields[0];
+    fields[0].name = "title";
+    fields[0].name_len = 5;
+    fields[0].required = 1;
+    fields[1].size = sizeof fields[1];
+    fields[1].name = "tags";
+    fields[1].name_len = 4;
+    fields[1].many = 1;
+    GDEFCORE_Changeset * cs = Prepare(alice_);
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_define(cs, "site.note", 9,
+        GDEFCORE_TYPE_CONTENT, fields, 2));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "site.note", 9));
+    gdefcore_changeset_destroy(cs);
+  }
+  /* A draft without a field the type has required since. */
   std::string id = Create();
   Save(alice_, id, "first");
   Draft(bob_, id, "second");

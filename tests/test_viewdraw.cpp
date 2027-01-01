@@ -47,8 +47,9 @@ extern "C" {
 
 #include <algorithm>
 #include <functional>
-#include <regex>
 #include <set>
+#include <string.h>
+#include <string>
 
 namespace {
 
@@ -824,11 +825,49 @@ TEST_P(ViewDraw, HostileTextIsInert) {
 
 /* What is left of a default template's output once its own tags are out: the
  * text of the data, which must hold nothing that could end it. */
-std::string Text(std::string html) {
-  static const std::regex tag(
-      "</?(table|thead|tbody|tr|th|td|ul|li|dl|dt|dd|span|p)"
-      "( (class|lang)=\"[a-z-]*\")?>");
-  return std::regex_replace(html, tag, " ");
+std::string Text(const std::string & html) {
+  static const char * const names[] = {"table", "thead", "tbody", "tr", "th",
+      "td", "ul", "li", "dl", "dt", "dd", "span", "p"};
+  /* Without std::regex, whose headers GCC warns about under a sanitizer. */
+  std::string out;
+  size_t at = 0;
+  while (at < html.size()) {
+    size_t end = 0;
+    if (html[at] == '<') {
+      const size_t slash = at + 1 < html.size() && html[at + 1] == '/' ? 1 : 0;
+      for (const char * name : names) {
+        size_t i = at + 1 + slash;
+        if (html.compare(i, strlen(name), name) != 0) {
+          continue;
+        }
+        i += strlen(name);
+        for (const char * attribute : {" class=\"", " lang=\""}) {
+          if (html.compare(i, strlen(attribute), attribute) == 0) {
+            size_t j = i + strlen(attribute);
+            while (j < html.size() &&
+                   ((html[j] >= 'a' && html[j] <= 'z') || html[j] == '-')) {
+              ++j;
+            }
+            if (j < html.size() && html[j] == '"') {
+              i = j + 1;
+            }
+          }
+        }
+        if (i < html.size() && html[i] == '>') {
+          end = i + 1;
+          break;
+        }
+      }
+    }
+    if (end != 0) {
+      out += ' ';
+      at = end;
+    }
+    else {
+      out += html[at++];
+    }
+  }
+  return out;
 }
 
 /* The defaults, exactly: a flat table and list, with a boolean, a followed

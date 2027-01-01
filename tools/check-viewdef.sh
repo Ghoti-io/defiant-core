@@ -452,9 +452,11 @@ plant joined-type-not-a-dependency "$K" testViewdraw \
   '    for (t = 0; i == 0 && t < out->query.nodes[i].target_count; t++) {
       const GDEFSTOR_NestedTarget * target'
 
-plant counters-read-late "$D" testViewdraw \
+plantm counters-read-late testViewdraw \
   "$DRAW.TheCountersAreInTheKeyItself/0," \
-  '    put_number(&h, query->type_writes[i]);' \
+  "$D" '#include "../entity/entity_view.h"' \
+  '#include "../entity/entity_internal.h"' \
+  "$D" '    put_number(&h, query->type_writes[i]);' \
   '    {
       char mark[1][GDEFCORE_PUBLIC_ID_LEN + 1];
       uint64_t late = 0;

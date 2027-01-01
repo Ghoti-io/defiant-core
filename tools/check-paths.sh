@@ -114,9 +114,9 @@ plant path-decides-on-the-requests-id $FORM testEntrypaths \
 # ---- the attacks (SPEC decision 8): a body cannot steer the check ------------
 
 # The ambient changeset: the three edits that give the entity layer a notion
-# of "the changeset being built", which a reader that was handed none then
-# falls back on. The evaluator passes NULL for the changeset on purpose
-# (condition_eval.c); with this, NULL no longer means "the stored entity".
+# of "the changeset being built", which the read behind a condition then falls
+# back on. The evaluator's read takes no changeset on purpose
+# (condition_eval.c); with this, it no longer means "the stored entity".
 AMBIENT_DECL='void gdefcore_changeset_destroy(GDEFCORE_Changeset * changeset) {
   if (changeset == NULL) {
     return;
@@ -140,17 +140,22 @@ AMBIENT_SET_NEW='  *out_changeset = cs;
 }
 
 static GDEFCORE_Op * find_op_id('
-AMBIENT_USE='  if (changeset != NULL) {
-    size_t i;
-    for (i = 0; i < changeset->nops; i++) {
-      op = &changeset->ops[i];'
-AMBIENT_USE_NEW='  if (changeset == NULL) {
-    changeset = g_ambient;
-  }
-  if (changeset != NULL) {
-    size_t i;
-    for (i = 0; i < changeset->nops; i++) {
-      op = &changeset->ops[i];'
+AMBIENT_USE='    rc = view_doc(catalog, canon, view, &look, &doc);
+  } else {
+    rc = gdefcore_ent_lookup(catalog, canon, &look);'
+AMBIENT_USE_NEW='    rc = view_doc(catalog, canon, view, &look, &doc);
+    if (rc == GDEFCORE_OK && g_ambient != NULL) {
+      size_t a;
+      for (a = 0; a < g_ambient->nops; a++) {
+        if (memcmp(g_ambient->ops[a].id.p, canon, GDEFCORE_PUBLIC_ID_LEN) == 0) {
+          doc_free(catalog->alloc, &doc);
+          rc = doc_clone(catalog->alloc, &g_ambient->ops[a].staged, &doc);
+          break;
+        }
+      }
+    }
+  } else {
+    rc = gdefcore_ent_lookup(catalog, canon, &look);'
 
 # The guard block, as it stands before anything is staged.
 GUARD_BLOCK='  if (guard != NULL) {
