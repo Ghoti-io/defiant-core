@@ -145,11 +145,11 @@ plant ceiling-ignored src/access/access.c testListplan \
 # A personal field read like any other: its ciphertext is compared.
 plant personal-field-accepted src/condition/condition_plan.c testListplan \
   'ListPlan.APersonalFieldIsNeverComparedAndNeverGrants' \
-  '  if (cond_field_info(p->catalog, p->type, p->type_len, name, name_len, info) !=
-          0 ||
+  '  if (cond_field_info_in(p->catalog, p->projection, p->type, p->type_len,
+          name, name_len, info) != 0 ||
       !info->found || info->personal || info->governed) {' \
-  '  if (cond_field_info(p->catalog, p->type, p->type_len, name, name_len, info) !=
-          0 ||
+  '  if (cond_field_info_in(p->catalog, p->projection, p->type, p->type_len,
+          name, name_len, info) != 0 ||
       !info->found || info->governed) {'
 
 # A failure that cannot be decided carried into no predicate: the evaluator
@@ -175,7 +175,7 @@ plant le-as-lt src/condition/condition_plan.c testListplan \
 
 # state compared with the wrong value of the flag.
 plant state-flag-swapped src/condition/condition_plan.c testListplan \
-  'ListPlan.ConditionsAgreeWithTheEvaluator' \
+  'ListPlan.StateComparedWithAFieldAgreesWithTheEvaluator' \
   '  return mk_or2(p, mk_and2(p, pub_node(p, 1, outer), a),
       mk_and2(p, pub_node(p, 0, outer), b));' \
   '  return mk_or2(p, mk_and2(p, pub_node(p, 0, outer), a),
@@ -185,22 +185,27 @@ plant state-flag-swapped src/condition/condition_plan.c testListplan \
 # entity's first revision for its filter and its sort (story S6b).
 plant list-reads-old-revision src/access/access.c testListplan \
   'ListPlan.AListReadsOnlyTheCurrentRevision' \
-  '  rc = gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, id,
-      GDEFCORE_PUBLIC_ID_LEN, lang, lang_len, field, strlen(field), out_texts,
-      out_lens, out_count);' \
-  '  rc = gdefcore_entity_revision_values(catalog, id, GDEFCORE_PUBLIC_ID_LEN, 1,
-      lang, lang_len, field, strlen(field), out_texts, out_lens, out_count);'
+  '  GDEFCORE_Result rc = gdefcore_ent_values_resolved(catalog, view, id,
+      GDEFCORE_PUBLIC_ID_LEN, chain, field,
+      strlen(field), out_texts, out_lens, out_count);' \
+  '  (void)chain;
+  (void)view;
+  GDEFCORE_Result rc = gdefcore_entity_revision_values(catalog, id,
+      GDEFCORE_PUBLIC_ID_LEN, 1, "en", 2, field, strlen(field), out_texts,
+      out_lens, out_count);'
 
 # Draft content in a list: the entity-by-entity list reads the draft over an
 # entity for its filter and its sort (story S6b).
 plant draft-content-listed src/access/access.c testListplan \
   'ListPlan.ADraftIsNeverInAList' \
-  '  rc = gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, id,
-      GDEFCORE_PUBLIC_ID_LEN, lang, lang_len, field, strlen(field), out_texts,
-      out_lens, out_count);' \
-  '  rc = gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_DRAFT, id,
-      GDEFCORE_PUBLIC_ID_LEN, lang, lang_len, field, strlen(field), out_texts,
-      out_lens, out_count);'
+  '  GDEFCORE_Result rc = gdefcore_ent_values_resolved(catalog, view, id,
+      GDEFCORE_PUBLIC_ID_LEN, chain, field,
+      strlen(field), out_texts, out_lens, out_count);' \
+  '  (void)chain;
+  (void)view;
+  GDEFCORE_Result rc = gdefcore_entity_values(catalog, NULL,
+      GDEFCORE_VIEW_DRAFT, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, field,
+      strlen(field), out_texts, out_lens, out_count);'
 
 # Fallback reads: the source stops the chain, and a resolved tree is never
 # saved back.

@@ -42,7 +42,7 @@
 #include <ghoti.io/defiant-core/relation.h>
 
 #include "condition_internal.h"
-#include "../entity/entity_internal.h"
+#include "../entity/entity_view.h"
 #include "../language/language_internal.h"
 
 #include <stddef.h>
@@ -112,7 +112,7 @@ static void vals_free(Ctx * ctx, Vals * vals) {
   vals->ntexts = 0;
   vals->n = 0;
   if (vals->v != &vals->one) {
-    gcu_allocator_free(ctx->catalog != NULL ? ctx->catalog->alloc : NULL,
+    gcu_allocator_free(ctx->catalog != NULL ? gdefcore_ent_catalog_allocator(ctx->catalog) : NULL,
         vals->v);
   }
   vals->v = NULL;
@@ -185,7 +185,7 @@ static int read_field(Ctx * ctx, const CNode * node, Vals * vals) {
      * fails rather than comparing some. */
     vals->v = n <= SIZE_MAX / sizeof *vals->v
                   ? (Span *)gcu_allocator_calloc(
-                        ctx->catalog != NULL ? ctx->catalog->alloc : NULL, n,
+                        ctx->catalog != NULL ? gdefcore_ent_catalog_allocator(ctx->catalog) : NULL, n,
                         sizeof *vals->v)
                   : NULL;
     if (vals->v == NULL) {
@@ -474,7 +474,7 @@ static int eval_cmp(Ctx * ctx, const CNode * node) {
     size_t i;
     size_t j;
     const GDEFSTOR_Allocator * alloc =
-        ctx->catalog != NULL ? ctx->catalog->alloc : NULL;
+        ctx->catalog != NULL ? gdefcore_ent_catalog_allocator(ctx->catalog) : NULL;
     /* Each needle is folded once, for every text it is looked for in. */
     for (j = 0; j < b.n && r == 0; j++) {
       uint8_t * needle = NULL;
@@ -625,7 +625,7 @@ static int eval_related(Ctx * ctx, const CNode * node) {
   }
   if (!bad) {
     const GDEFSTOR_Allocator * alloc =
-        ctx->catalog != NULL ? ctx->catalog->alloc : NULL;
+        ctx->catalog != NULL ? gdefcore_ent_catalog_allocator(ctx->catalog) : NULL;
     for (i = 0; i < arity; i++) {
       if (!any[i]) {
         cap_values += vals[i].n;
@@ -764,7 +764,7 @@ static int eval_related(Ctx * ctx, const CNode * node) {
   }
   {
     const GDEFSTOR_Allocator * alloc =
-        ctx->catalog != NULL ? ctx->catalog->alloc : NULL;
+        ctx->catalog != NULL ? gdefcore_ent_catalog_allocator(ctx->catalog) : NULL;
     gcu_allocator_free(alloc, values);
     gcu_allocator_free(alloc, leaves);
     gcu_allocator_free(alloc, (void *)parts);

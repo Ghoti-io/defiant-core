@@ -1179,12 +1179,10 @@ TEST_F(Restore, ARestoredGrantToAStateIsHeldForItsTypedConfirmation) {
  * holds nothing (access-conditions story A7). What a restore brings in is
  * not applied silently: it is taken out of its role, reported in words and
  * applied only when someone grants it again; the role keeps the rest. */
-/* A stored view with access checks off comes back with them on: nobody
- * confirmed it here. */
-TEST_F(Restore, ARestoredViewWithChecksOffIsHeldWithThemOn) {
-  Populate();
-  ASSERT_FALSE(HasFatalFailure());
-  vdfx::StoreViewTemplates(catalog_, {"view-table", "view-list"});
+/* Stores and publishes a view named `open` of the posts, with access checks
+ * off. */
+static void StoreOpenView(GDEFCORE_Catalog * catalog) {
+  vdfx::StoreViewTemplates(catalog, {"view-table", "view-list"});
   GDEFCORE_ViewDef_Field field = {sizeof field, "title", 5, NULL, 0};
   GDEFCORE_ViewDef def;
   gdefcore_viewdef_init(&def);
@@ -1203,11 +1201,20 @@ TEST_F(Restore, ARestoredViewWithChecksOffIsHeldWithThemOn) {
   GDEFCORE_Changeset * cs = NULL;
   const char * confirm =
       "core.viewdef\nView `open`: access checks are off for the whole view.";
-  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
   ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &def));
   ASSERT_EQ(GDEFCORE_OK,
       gdefcore_changeset_apply(cs, confirm, strlen(confirm)));
   gdefcore_changeset_destroy(cs);
+}
+
+/* A stored view with access checks off comes back with them on: nobody
+ * confirmed it here. */
+TEST_F(Restore, ARestoredViewWithChecksOffIsHeldWithThemOn) {
+  Populate();
+  ASSERT_FALSE(HasFatalFailure());
+  StoreOpenView(catalog_);
+  ASSERT_FALSE(HasFatalFailure());
   Bytes data = Snapshot();
   Bytes keys = Keyset();
   for (int backend : Backends()) {
@@ -2271,8 +2278,8 @@ GDEFCORE_Result OnHeldSize(void * ctx, const GDEFCORE_Access_Held * held) {
 }
 
 /* AD-34: a struct with a size member is accepted at exactly its own size. The
- * two here are the restore's: the held grants it reports (size_structs.h lists
- * every struct). */
+ * here are the restore's: the held grants and views it reports
+ * (size_structs.h lists every struct). */
 TEST_F(Restore, TheStructsHereAreAcceptedAtOnlyTheirOwnSize) {
   Populate();
   ASSERT_FALSE(HasFatalFailure());
@@ -2282,6 +2289,8 @@ TEST_F(Restore, TheStructsHereAreAcceptedAtOnlyTheirOwnSize) {
         "Read posts", 10, confirm, strlen(confirm)));
   };
   grant();
+  StoreOpenView(catalog_);
+  ASSERT_FALSE(HasFatalFailure());
   Bytes data = Snapshot();
   Bytes keys = Keyset();
   Dest d(Backends()[0]);
@@ -2295,6 +2304,12 @@ TEST_F(Restore, TheStructsHereAreAcceptedAtOnlyTheirOwnSize) {
         memset(&h, 0, sizeof h);
         h.size = size;
         return gdefcore_restore_held(report, 0, &h) == GDEFCORE_OK;
+      }),
+      GDEFCORE_SIZE_PROBE(GDEFCORE_Restore_Held_View, {
+        GDEFCORE_Restore_Held_View h;
+        memset(&h, 0, sizeof h);
+        h.size = size;
+        return gdefcore_restore_held_view(report, 0, &h) == GDEFCORE_OK;
       }),
       /* The core fills it: whether it filled the size asked about. */
       GDEFCORE_SIZE_PROBE(GDEFCORE_Access_Held, {

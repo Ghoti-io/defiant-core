@@ -43,7 +43,7 @@
 #include <ghoti.io/defiant-core/subject.h>
 
 #include "subject_internal.h"
-#include "../entity/entity_internal.h"
+#include "../entity/entity_view.h"
 #include "../entity/layers.h"
 #include "../language/language_internal.h"
 #include "../view/viewdef_internal.h"

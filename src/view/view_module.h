@@ -29,6 +29,7 @@
 #ifndef GHOTI_IO_GDEFCORE_SRC_VIEW_VIEW_MODULE_H
 #define GHOTI_IO_GDEFCORE_SRC_VIEW_VIEW_MODULE_H
 
+#include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/module.h>
 #include <ghoti.io/defiant-core/viewrun.h>

@@ -34,13 +34,14 @@
 #ifndef GHOTI_IO_GDEFCORE_SRC_VIEW_VIEWDEF_QUERY_H
 #define GHOTI_IO_GDEFCORE_SRC_VIEW_VIEWDEF_QUERY_H
 
+#include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/plan.h>
 #include <ghoti.io/defiant-core/request.h>
 #include <ghoti.io/defiant-core/subject.h>
 #include <ghoti.io/defiant-storage/nested_query.h>
 
 #include "../access/access_view.h"
-#include "../entity/entity_internal.h"
+#include "../entity/entity_view.h"
 #include "viewdef_internal.h"
 
 #ifdef __cplusplus

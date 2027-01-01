@@ -32,6 +32,7 @@
 
 #include "size_structs.h"
 
+#include "../src/entity/entity_internal.h"
 #include "../src/view/viewdef_query.h"
 
 #include <ghoti.io/cutil/allocator.h>

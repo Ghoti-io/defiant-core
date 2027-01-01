@@ -89,6 +89,32 @@ int gdefcore_ent_span_eq(const char * a, size_t an, const char * b, size_t bn) {
   return an == bn && (an == 0 || memcmp(a, b, an) == 0);
 }
 
+const GDEFCORE_Allocator * gdefcore_ent_catalog_allocator(
+    const GDEFCORE_Catalog * cat) {
+  return cat->alloc;
+}
+
+int gdefcore_ent_staged_type(const GDEFCORE_Changeset * changeset,
+    const char * type, size_t type_len, int * out_kind,
+    const GDEFCORE_Decl ** out_decls, size_t * out_count) {
+  const GDEFCORE_Op * def = NULL;
+  size_t i;
+  for (i = 0; changeset != NULL && i < changeset->nops; i++) {
+    const GDEFCORE_Op * op = &changeset->ops[i];
+    if (op->kind == GDEFCORE_OP_DEFINE &&
+        gdefcore_ent_span_eq(op->machine.p, op->machine.n, type, type_len)) {
+      def = op;
+    }
+  }
+  if (def == NULL) {
+    return 0;
+  }
+  *out_kind = def->type_kind;
+  *out_decls = def->decls;
+  *out_count = def->ndecls;
+  return 1;
+}
+
 char * gdefcore_ent_dup(const GDEFCORE_Allocator * alloc, const char * p,
     size_t n) {
   char * out = (char *)gcu_allocator_malloc(alloc, n + 1);

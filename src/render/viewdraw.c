@@ -31,7 +31,7 @@
 
 #include <ghoti.io/defiant-core/macros.h>
 
-#include "../entity/entity_internal.h"
+#include "../entity/entity_view.h"
 #include "render_internal.h"
 #include "viewdraw.h"
 
@@ -218,7 +218,7 @@ static size_t under(Draw * b, size_t at, const VdPathStep * step, int kind,
 }
 
 static void shape_of(Draw * b) {
-  const GDEFCORE_Allocator * alloc = b->catalog->alloc;
+  const GDEFCORE_Allocator * alloc = gdefcore_ent_catalog_allocator(b->catalog);
   size_t count = 1;
   size_t f;
   size_t i;
@@ -249,7 +249,7 @@ static void shape_of(Draw * b) {
 /* The rows are depth first: each one's holder is the last row one level up,
  * which must be of the list it names. */
 static void tree_of(Draw * b) {
-  const GDEFCORE_Allocator * alloc = b->catalog->alloc;
+  const GDEFCORE_Allocator * alloc = gdefcore_ent_catalog_allocator(b->catalog);
   size_t n = b->rows->count;
   size_t stack[GDEFSTOR_NESTED_MAX_DEPTH + 1];
   size_t depth = 0;
@@ -361,7 +361,7 @@ static GLTANG_ValueRef cell_value(Draw * b, const VdCell * cell, int scale) {
   default:
     break;
   }
-  rc = gdefcore_ent_value_text(b->catalog->alloc, &cell->value, scale, &text);
+  rc = gdefcore_ent_value_text(gdefcore_ent_catalog_allocator(b->catalog), &cell->value, scale, &text);
   if (rc != GDEFCORE_OK) {
     b->rc = rc;
     return null_of(b);
@@ -369,7 +369,7 @@ static GLTANG_ValueRef cell_value(Draw * b, const VdCell * cell, int scale) {
   out = text_of(b, text.p, text.n);
   /* It may be a person's plaintext. */
   gsec_wipe(text.p, text.n);
-  gcu_allocator_free(b->catalog->alloc, text.p);
+  gcu_allocator_free(gdefcore_ent_catalog_allocator(b->catalog), text.p);
   return out;
 }
 
@@ -542,7 +542,7 @@ static char * pair_of(char * to, char * from, const char * name,
  * first) and page @p page (1: none). It is not localized: a template writes it
  * through url(). */
 static GLTANG_ValueRef href_of(Draw * b, const char * sort, uint64_t page) {
-  const GDEFCORE_Allocator * alloc = b->catalog->alloc;
+  const GDEFCORE_Allocator * alloc = gdefcore_ent_catalog_allocator(b->catalog);
   const VdQuery * q = b->q;
   GLTANG_ValueRef out = {0, 0};
   char number[24];
@@ -774,7 +774,7 @@ static void view_value(Draw * b) {
 static GDEFCORE_Result describe(GDEFCORE_Catalog * catalog,
     const VdQuery * query, const VdRows * rows,
     GLTANG_ValueDescription ** out) {
-  const GDEFCORE_Allocator * alloc = catalog->alloc;
+  const GDEFCORE_Allocator * alloc = gdefcore_ent_catalog_allocator(catalog);
   GLTANG_ValueLimits limits = {sizeof limits, GLTANG_VALUE_MAX_NODES,
       GLTANG_VALUE_MAX_BYTES, GLTANG_VALUE_MAX_DEPTH};
   Draw b;
@@ -957,7 +957,7 @@ GDEFCORE_Result gdefcore_viewdraw_key(GDEFCORE_Catalog * catalog,
     return rc;
   }
   len = base_len + sizeof kLine - 1 + 2 * sizeof digest;
-  joined = (char *)gcu_allocator_malloc(catalog->alloc, len);
+  joined = (char *)gcu_allocator_malloc(gdefcore_ent_catalog_allocator(catalog), len);
   if (joined == NULL) {
     rc = GDEFCORE_ERR_OOM;
   } else {
@@ -972,7 +972,7 @@ GDEFCORE_Result gdefcore_viewdraw_key(GDEFCORE_Catalog * catalog,
     }
     rc = gdefcore_text_dup(catalog, joined, len, &key);
   }
-  gcu_allocator_free(catalog->alloc, joined);
+  gcu_allocator_free(gdefcore_ent_catalog_allocator(catalog), joined);
   gdefcore_text_free(catalog, base);
   if (rc == GDEFCORE_OK) {
     *out_key = key;

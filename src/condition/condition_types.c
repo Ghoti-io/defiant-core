@@ -32,7 +32,7 @@
 #include <ghoti.io/defiant-core/entity.h>
 
 #include "condition_internal.h"
-#include "../entity/entity_internal.h"
+#include "../entity/entity_view.h"
 
 #include <ghoti.io/defiant-core/module.h>
 
@@ -83,21 +83,6 @@ int cond_field_info(GDEFCORE_Catalog * catalog, const char * type,
   return 0;
 }
 
-/* The last op of @p projection that defines the type, or NULL. */
-static const GDEFCORE_Op * type_op(const GDEFCORE_Changeset * projection,
-    const char * type, size_t type_len) {
-  const GDEFCORE_Op * def = NULL;
-  size_t i;
-  for (i = 0; projection != NULL && i < projection->nops; i++) {
-    const GDEFCORE_Op * op = &projection->ops[i];
-    if (op->kind == GDEFCORE_OP_DEFINE &&
-        gdefcore_ent_span_eq(op->machine.p, op->machine.n, type, type_len)) {
-      def = op;
-    }
-  }
-  return def;
-}
-
 /* Whether a field callback of the modules @p projection would leave enabled
  * decides the field. Unknown is governed. */
 static int governed_in(GDEFCORE_Catalog * catalog,
@@ -132,19 +117,23 @@ static int governed_in(GDEFCORE_Catalog * catalog,
 int cond_field_info_in(GDEFCORE_Catalog * catalog,
     const GDEFCORE_Changeset * projection, const char * type, size_t type_len,
     const char * name, size_t name_len, CondField * out) {
-  const GDEFCORE_Op * def = type_op(projection, type, type_len);
+  const GDEFCORE_Decl * decls = NULL;
+  size_t ndecls = 0;
+  int kind = 0;
+  const int staged = gdefcore_ent_staged_type(projection, type, type_len,
+      &kind, &decls, &ndecls);
   size_t i;
   if (projection == NULL) {
     return cond_field_info(catalog, type, type_len, name, name_len, out);
   }
-  if (def == NULL) {
+  if (!staged) {
     if (cond_field_info(catalog, type, type_len, name, name_len, out) != 0) {
       return 1;
     }
   } else {
     memset(out, 0, sizeof *out);
-    for (i = 0; i < def->ndecls && !out->found; i++) {
-      const GDEFCORE_Decl * d = &def->decls[i];
+    for (i = 0; i < ndecls && !out->found; i++) {
+      const GDEFCORE_Decl * d = &decls[i];
       if (gdefcore_ent_span_eq(d->name.p, d->name.n, name, name_len)) {
         out->found = 1;
         out->many = d->many != 0;
@@ -164,9 +153,12 @@ int cond_field_info_in(GDEFCORE_Catalog * catalog,
 GDEFCORE_Result cond_type_kind(GDEFCORE_Catalog * catalog,
     const GDEFCORE_Changeset * projection, const char * type, size_t type_len,
     int * out_kind) {
-  const GDEFCORE_Op * def = type_op(projection, type, type_len);
-  if (def != NULL) {
-    *out_kind = def->type_kind;
+  const GDEFCORE_Decl * decls = NULL;
+  size_t ndecls = 0;
+  int kind = 0;
+  if (gdefcore_ent_staged_type(projection, type, type_len, &kind, &decls,
+          &ndecls)) {
+    *out_kind = kind;
     return GDEFCORE_OK;
   }
   return gdefcore_type_kind(catalog, type, type_len, out_kind);

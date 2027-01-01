@@ -33,7 +33,7 @@
 
 #include "../core/size.h"
 #include "module_internal.h"
-#include "../entity/entity_internal.h"
+#include "../entity/entity_view.h"
 
 #include <ghoti.io/defiant-core/region.h>
 #include <ghoti.io/defiant-core/settings.h>

@@ -27,6 +27,7 @@
 #ifndef GHOTI_IO_GDEFCORE_SRC_ACCESS_ACCESS_VIEW_H
 #define GHOTI_IO_GDEFCORE_SRC_ACCESS_ACCESS_VIEW_H
 
+#include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/core.h>
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/plan.h>

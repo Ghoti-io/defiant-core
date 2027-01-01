@@ -108,6 +108,7 @@
   X(GDEFCORE_Module_Declared_Callback, "tests/test_callbacks.cpp") \
   X(GDEFCORE_Module_Declared_Relation, "tests/test_relations.cpp") \
   X(GDEFCORE_Restore_Held, "tests/test_restore.cpp") \
+  X(GDEFCORE_Restore_Held_View, "tests/test_restore.cpp") \
   X(GDEFCORE_Contract_Var, "tests/test_templates.cpp") \
   X(GDEFCORE_Contract_Fn, "tests/test_templates.cpp") \
   X(GDEFCORE_Template_Issue, "tests/test_templates.cpp") \
@@ -136,6 +137,8 @@
   X(GDEFCORE_ViewDef_Binding, "tests/test_viewdef.cpp") \
   X(GDEFCORE_ViewDef_Filter, "tests/test_viewdef.cpp") \
   X(GDEFCORE_ViewDef_Arg, "tests/test_viewdef.cpp") \
+  X(GDEFCORE_ViewDef_PathRule, "tests/test_viewdef.cpp") \
+  X(GDEFCORE_ViewDef_Action, "tests/test_viewdef.cpp") \
   X(GDEFCORE_Module_Language_Method, "tests/test_negotiate.cpp") \
   X(GDEFCORE_Module_Contributor_Handler, "tests/test_layout.cpp") \
   X(GDEFCORE_Module_Widget, "tests/test_layout.cpp") \

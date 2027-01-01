@@ -31,7 +31,7 @@
 
 #include "render_internal.h"
 #include "viewdraw.h"
-#include "../entity/entity_internal.h"
+#include "../entity/entity_view.h"
 #include "../language/language_internal.h"
 
 #include <ghoti.io/defiant-core/access.h>

@@ -158,28 +158,4 @@ int cond_text_holds(const GDEFSTOR_Allocator * alloc, int op,
 /* `now` (seconds) as a value of a field of @p type: 0 when it is none. */
 int cond_now_as(int type, int scale, int64_t now, GDEFSTOR_Value * out);
 
-/* Whether the field operands @p plan builds from now on read each record's
- * source (a grant's conditions) or follow the query's fallback order (a list's
- * own filter, sort and condition). A plan begins following the order. */
-void gdefcore_plan_read_source(GDEFCORE_Plan * plan, int source);
-
-/* The `GDEFCORE_CONDITION_USES_` bits of @p condition that can narrow what
- * it matches: as gdefcore_condition_uses(), but a `contains` or `starts-with`
- * of an empty constant holds for every text, so what it reads does not
- * count. */
-unsigned gdefcore_condition_narrowing_uses(
-    const GDEFCORE_Condition * condition);
-
-/* Whether @p condition reads something only a stored record has: a field, the
- * state, the revision's author or the creation time. `creator` is not one: it
- * is known for a record about to be made. */
-int gdefcore_condition_reads_record(const GDEFCORE_Condition * condition);
-
-/* Whether @p condition holds for a record of @p type_name the request's
- * principal is creating, with the principal as its creator. Ask it only of a
- * condition that reads nothing else of the record. */
-int gdefcore_condition_eval_new(GDEFCORE_Catalog * catalog,
-    GDEFCORE_Request * request, const GDEFCORE_Condition * condition,
-    const char * type_name, size_t type_name_len, int * out_failed);
-
 #endif /* GHOTI_IO_GDEFCORE_SRC_CONDITION_CONDITION_INTERNAL_H */

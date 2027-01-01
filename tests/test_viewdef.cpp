@@ -1238,6 +1238,8 @@ TEST_F(ViewModules, AStructOfAnotherSizeIsRefused) {
   V v = Example();
   v.lists = {{"tags", 5, {{"label", 0}}, "", 0}};
   v.Named("billing.none", {{"p", "q", ""}});
+  v.actions = {"update"};
+  v.rules = {{"title", 1, 0}};
   auto probe = [&](const std::function<size_t &(Built &)> & at) {
     return [this, v, at](size_t size) {
       V w = v;
@@ -1283,6 +1285,10 @@ TEST_F(ViewModules, AStructOfAnotherSizeIsRefused) {
           probe([](Built & b) -> size_t & { return b.filters[0].size; })},
       {"GDEFCORE_ViewDef_Arg",
           probe([](Built & b) -> size_t & { return b.args[0].size; })},
+      {"GDEFCORE_ViewDef_PathRule",
+          probe([](Built & b) -> size_t & { return b.rules[0].size; })},
+      {"GDEFCORE_ViewDef_Action",
+          probe([](Built & b) -> size_t & { return b.actions[0].size; })},
       {"GDEFCORE_ViewDef_Binding", [&](size_t size) {
          /* The size is read before the filter it names is looked for. */
          V w = v;

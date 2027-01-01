@@ -28,6 +28,7 @@
 #ifndef GHOTI_IO_GDEFCORE_SRC_ENTITY_LAYERS_H
 #define GHOTI_IO_GDEFCORE_SRC_ENTITY_LAYERS_H
 
+#include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/request.h>
 

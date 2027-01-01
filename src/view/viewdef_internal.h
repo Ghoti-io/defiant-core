@@ -35,6 +35,7 @@
 #ifndef GHOTI_IO_GDEFCORE_SRC_VIEW_VIEWDEF_INTERNAL_H
 #define GHOTI_IO_GDEFCORE_SRC_VIEW_VIEWDEF_INTERNAL_H
 
+#include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/condition.h>
 #include <ghoti.io/defiant-core/viewdef.h>
 #include <ghoti.io/defiant-storage/model.h>

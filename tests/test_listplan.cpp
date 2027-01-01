@@ -800,6 +800,37 @@ TEST(ListPlan, ConditionsAgreeWithTheEvaluator) {
   EXPECT_GE(with_failure, 8u * nb);
 }
 
+/* `state` beside a field is a text neither side knows until the row is read,
+ * which the random sweep seldom pairs with a record that holds a state's name. */
+TEST(ListPlan, StateComparedWithAFieldAgreesWithTheEvaluator) {
+  for (int backend : Backends()) {
+    Site site(backend);
+    std::string published = site.Make(kBlog, "",
+        V({{"title", "p"}, {"group", "published"}}));
+    std::string never = site.Make(kBlog, "",
+        V({{"title", "d"}, {"group", "draft"}}), 1);
+    std::string other = site.Make(kBlog, "",
+        V({{"title", "o"}, {"group", "published"}}), 1);
+    const std::vector<std::string> ids = {published, never, other};
+    GDEFCORE_Request * req = site.Req("");
+    for (const char * text : {"(= state field.group)", "(= field.group state)"}) {
+      GDEFCORE_Condition * cond = NULL;
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_condition_parse(text, strlen(text), &cond, NULL));
+      bool unsupported = false;
+      bool plan_failed = false;
+      bool eval_failed = false;
+      std::set<std::string> got =
+          Compiled(site, cond, "", 5000, kBlog, "en", &unsupported, &plan_failed);
+      std::set<std::string> want =
+          Evaluated(site, cond, req, ids, "en", &eval_failed);
+      EXPECT_EQ((std::set<std::string>{published, never}), want) << text;
+      EXPECT_EQ(want, got) << "backend " << backend << " " << text;
+      gdefcore_condition_free(cond);
+    }
+  }
+}
+
 TEST(ListPlan, FailureNeverGrantsWhenCompiled) {
   for (int backend : Backends()) {
     Site site(backend);

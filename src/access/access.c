@@ -43,9 +43,8 @@
 #include "access_internal.h"
 #include "access_view.h"
 #include "../entity/layers.h"
-#include "../condition/condition_internal.h"
 #include "../condition/condition_view.h"
-#include "../entity/entity_internal.h"
+#include "../entity/entity_view.h"
 #include "../language/language_internal.h"
 
 #include <ghoti.io/cutil/allocator.h>
