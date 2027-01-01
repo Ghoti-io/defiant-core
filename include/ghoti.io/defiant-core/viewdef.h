@@ -338,6 +338,19 @@ GDEFCORE_API GDEFCORE_Result gdefcore_viewdef_explain(
     char ** out_text, size_t * out_len, char * why, size_t why_cap);
 
 /**
+ * @brief Whether @p a and @p b say the same, member by member: every text
+ * byte for byte and every array in order. A NULL text and an empty one are the
+ * same.
+ *
+ * It asks nothing of the schema, so it compares definitions that no longer
+ * resolve, which gdefcore_viewdef_explain() cannot. Where both resolve, that
+ * is the wider sense of "the same": it writes a condition canonically. 0 for a
+ * NULL argument or a `size` that is not the struct's.
+ */
+GDEFCORE_API int gdefcore_viewdef_same(const GDEFCORE_ViewDef * a,
+    const GDEFCORE_ViewDef * b);
+
+/**
  * @brief Whether the request's principal may run @p def: no permission is
  * named, or it is the action of a declared permission the principal holds
  * (gdefcore_access_permits(): a permission held under a condition on some

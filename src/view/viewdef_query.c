@@ -840,6 +840,7 @@ static void keep_args(Lower * l) {
   l->out->arg_lens = (size_t *)mem(l, count * sizeof *l->out->arg_lens);
   for (i = 0; l->rc == GDEFCORE_OK && i < count; i++) {
     size_t len = l->bound.value[i] == NULL ? 0 : l->bound.len[i];
+    const char * source;
     char * copy;
     size_t k;
     int given = 0;
@@ -853,12 +854,29 @@ static void keep_args(Lower * l) {
     l->out->given |= (uint32_t)given << i;
     l->out->arg_values[i] = NULL;
     l->out->arg_lens[i] = 0;
-    if (l->bound.value[i] == NULL) {
+    source = l->bound.value[i];
+    if ((l->bound.bad >> i & 1u) != 0) {
+      if (l->out->bad_arg == 0) {
+        l->out->bad_arg = i + 1;
+      }
+      /* The form gives an exposed value back to be put right; a link does not
+       * carry a value nobody can edit. */
+      if (l->v->args[i].source == GDEFCORE_VIEW_SOURCE_EXPOSED) {
+        for (k = 0; k < l->q->value_count; k++) {
+          if (same_span(l->v->args[i].name, l->q->values[k].name,
+                  l->q->values[k].name_len)) {
+            source = l->q->values[k].value;
+            len = l->q->values[k].value_len;
+          }
+        }
+      }
+    }
+    if (source == NULL) {
       continue;
     }
     copy = (char *)mem(l, len + 1);
     if (copy != NULL) {
-      memcpy(copy, l->bound.value[i], len);
+      memcpy(copy, source, len);
       copy[len] = '\0';
       l->out->arg_values[i] = copy;
       l->out->arg_lens[i] = len;
@@ -1193,6 +1211,9 @@ static GDEFCORE_Result lower_over(GDEFCORE_Catalog * catalog,
   l.access = access;
   rc = gdefcore_viewdef_bind(resolved, request->values, request->value_count,
       request->principal, request->principal_len, &l.bound);
+  if (rc == GDEFCORE_ERR_INVALID && request->keep_bad && l.bound.bad != 0) {
+    rc = GDEFCORE_OK;
+  }
   if (rc != GDEFCORE_OK) {
     return rc;
   }
@@ -1572,6 +1593,7 @@ GDEFCORE_Result gdefcore_viewdef_prepare(GDEFCORE_Catalog * catalog,
   uint64_t epoch = 0;
   char rewritten[GDEFCORE_ENT_REWRITE_LEN + 1] = "";
   GDEFCORE_Result rc = GDEFCORE_OK;
+  int too_many = 0;
   say(why, why_cap, "");
   if (catalog == NULL || def == NULL || request == NULL ||
       request->request == NULL || out == NULL) {
@@ -1639,8 +1661,11 @@ GDEFCORE_Result gdefcore_viewdef_prepare(GDEFCORE_Catalog * catalog,
     } else {
       size_t count = join_actions(&q, resolved, actions);
       if (count == SIZE_MAX) {
+        /* The definition's and the caller's are more than one run holds,
+         * which is not a view that is not there. */
+        too_many = 1;
         say(why, why_cap, "A run asks about at most 8 actions.");
-        rc = GDEFCORE_ERR_INVALID;
+        rc = GDEFCORE_ERR_LIMIT;
       } else {
         q.actions = actions;
         q.action_count = count;
@@ -1654,7 +1679,7 @@ GDEFCORE_Result gdefcore_viewdef_prepare(GDEFCORE_Catalog * catalog,
     gdefcore_viewdef_resolved_destroy(resolved);
     gdefcore_view_access_free(access);
     gdefcore_plan_free(plan);
-    if (rc == GDEFCORE_ERR_LIMIT) {
+    if (rc == GDEFCORE_ERR_LIMIT && !too_many) {
       say(why, why_cap, gdefcore_viewdef_limit_reason(catalog, def, request));
     }
     return rc;

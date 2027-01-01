@@ -56,12 +56,18 @@
  *
  * - ::GDEFCORE_VIEWRUN_NOT_FOUND (::GDEFCORE_ERR_INVALID, no text): there is
  *   no such view, it is unpublished, the reader may not run it, it filters or
- *   sorts by a field the reader may read on no row, an argument or the sort is
- *   not one the view takes, it no longer resolves, or its template is gone or
- *   of another kind. These are the same answer in every byte;
+ *   sorts by a field the reader may read on no row, the sort is not one the
+ *   view offers, it no longer resolves, or its template is gone or of another
+ *   kind. These are the same answer in every byte. A value given under a name
+ *   that is no argument of the view is ignored;
+ * - ::GDEFCORE_VIEWRUN_BAD_ARGUMENT (::GDEFCORE_ERR_INVALID): a value that
+ *   does not read as its argument's type, said only to a reader the view is
+ *   not otherwise refused to. A page is drawn with no row and with its
+ *   controls, so the value can be put right; a file has no body;
  * - ::GDEFCORE_VIEWRUN_OVER_BUDGET (::GDEFCORE_ERR_LIMIT): a row budget;
- * - ::GDEFCORE_VIEWRUN_TOO_LARGE (::GDEFCORE_ERR_LIMIT): the query, or the
- *   result, is more than one run holds.
+ * - ::GDEFCORE_VIEWRUN_TOO_LARGE (::GDEFCORE_ERR_LIMIT): the query, the
+ *   result, or the page is more than one run holds: a page its template's
+ *   budget stops is not given in part.
  *
  * Nothing is cut to fit and nothing is read row by row. The view's permission
  * is decided before anything that can answer ::GDEFCORE_ERR_LIMIT.
@@ -131,6 +137,9 @@ extern "C" {
 /** The query or the result is more than one run holds. */
 #define GDEFCORE_VIEWRUN_TOO_LARGE 3
 
+/** An argument's value does not read as its type. */
+#define GDEFCORE_VIEWRUN_BAD_ARGUMENT 4
+
 /** Room for a refusal's text, its NUL included. */
 #define GDEFCORE_VIEWRUN_REFUSAL_MAX 256
 /** Most budgets a host adds. */
@@ -170,6 +179,9 @@ typedef struct GDEFCORE_ViewRun_Options {
   size_t base_path_len; ///< Length of @ref base_path.
   GDEFCORE_FragmentCache * cache; ///< Where drawn pages are kept, or NULL.
   int as_page; ///< Non-zero: a page whatever the definition's format.
+  /** The template's budget for its own work; copying the result into the
+   * template is paid for beside it. 0 is the library's default. */
+  uint64_t fuel;
 } GDEFCORE_ViewRun_Options;
 
 /** What a run gave. Set @ref size; the call sets the rest. Release what it
@@ -177,11 +189,12 @@ typedef struct GDEFCORE_ViewRun_Options {
 typedef struct GDEFCORE_ViewRun_Result {
   size_t size;     ///< `sizeof(GDEFCORE_ViewRun_Result)`.
   int format;      ///< A GDEFCORE_VIEWRUN_PAGE, _CSV or _JSON.
-  char * body;     ///< The output, or NULL on a refusal or a failure.
+  /** The output, or NULL on a refusal or a failure; the page of a
+   * ::GDEFCORE_VIEWRUN_BAD_ARGUMENT is the exception. */
+  char * body;
   size_t body_len; ///< Length of @ref body.
   uint64_t rows;   ///< Base rows in the output.
   uint64_t total;  ///< Base rows that match, on every page.
-  int truncated;   ///< The template's budget cut the page short.
   char * key;      ///< The page's render key (access.h), or NULL.
   size_t key_len;  ///< Length of @ref key.
   int refusal;     ///< A GDEFCORE_VIEWRUN_* refusal.
@@ -228,7 +241,8 @@ GDEFCORE_API GDEFCORE_Result gdefcore_viewrun_add_budget(GDEFCORE_Host * host,
  * request's language.
  *
  * @p options may be NULL for none. On ::GDEFCORE_OK @p out holds the output;
- * on a refusal it says which; on any other result it holds nothing.
+ * on a refusal it says which, and holds no output except the page of a
+ * ::GDEFCORE_VIEWRUN_BAD_ARGUMENT; on any other result it holds nothing.
  * ::GDEFCORE_ERR_INVALID with GDEFCORE_ViewRun_Result::refusal
  * ::GDEFCORE_VIEWRUN_REFUSED_NONE is a wrong argument of the call.
  */

@@ -545,6 +545,7 @@ static const Surface kSurface[] = {
     {"gdefcore_viewdef_init", "P"},
     {"gdefcore_viewdef_validate", "RA"},
     {"gdefcore_viewdef_explain", "RA"},
+    {"gdefcore_viewdef_same", "P"},
     {"gdefcore_viewdef_may_run", "RF"},
     {"gdefcore_viewrun", "RF"},
     {"gdefcore_viewrun_def", "RF"},

@@ -52,6 +52,12 @@
 #   delete-by-anybody             a view is deleted without the permission
 #   apply-forgets-view-edit       nor does the apply ask for it
 #   principal-argument-from-caller  a caller names the principal argument
+#   cut-page-served               a page the template's budget stopped is given
+#   bad-value-widens              a value that does not read leaves rows
+#   bad-value-page-kept           or leaves the request cacheable
+#   one-column-blank-line         an empty value alone is a blank line
+#   widget-refusal-cacheable      the page around a refused widget is kept
+#   widget-ignores-the-fuel       a widget's template has not the layout's budget
 #
 # Usage: check-viewrun.sh <make> <build-dir> [make args]
 
@@ -235,7 +241,7 @@ plant formula-guard-misses-lf "$W" testViewexport "$GUARD" \
   "s[0] == '\0';"
 
 plant formula-guard-misses-headers "$W" testViewexport "$GUARD" \
-  'csv_field(&w, name, strlen(name));' \
+  'csv_field(&w, name, strlen(name), fields == 1);' \
   'put(&w, &w.out, name);'
 
 plant formula-guard-misses-inside-a-field "$W" testViewexport "$GUARD" \
@@ -323,5 +329,41 @@ plant principal-argument-from-caller src/view/viewdef_resolve.c testViewrun \
       value = principal;' \
   '    if (a->source == GDEFCORE_VIEW_SOURCE_PRINCIPAL && count == 0) {
       value = principal;'
+
+plant cut-page-served "$R" testViewrun \
+  "$T.APageItsTemplateCannotFinishIsRefusedAndNotKept/0," \
+  '  if (cut) {' \
+  '  if (cut && out == NULL) {'
+
+BADVALUE="$T.AValueThatIsNotTheArgumentsKindIsSaidAndGivesNoRow/0,"
+
+plant bad-value-widens src/view/viewdef_resolve.c testViewrun "$BADVALUE" \
+  '    out->no_rows = 1;
+    return GDEFCORE_ERR_INVALID;' \
+  '    return GDEFCORE_ERR_INVALID;'
+
+plant bad-value-page-kept "$R" testViewrun "$BADVALUE" \
+  '      if (query->bad_arg != 0) {
+        gdefcore_request_mark_uncacheable(request);' \
+  '      if (query->bad_arg == SIZE_MAX) {
+        gdefcore_request_mark_uncacheable(request);'
+
+plant one-column-blank-line src/view/viewexport.c testViewexport \
+  "Backends/ViewExport.AnEmptyValueAloneOnItsRowIsStillARow/0," \
+  'int quote = formula || (alone && n == 0);' \
+  'int quote = formula || (alone && n == SIZE_MAX);'
+
+# The view as a layout widget.
+plant_control testLayout 'Layouts.AViewPlacedInARegion*'
+WIDGET="Layouts.AViewPlacedInARegionIsDrawnForWhoMaySeeItsRowsAndForNoOneElse"
+
+plant widget-refusal-cacheable src/render/render.c testLayout "$WIDGET" \
+  '    gdefcore_request_mark_uncacheable(request);
+    if (refusal == GDEFCORE_VIEWRUN_OVER_BUDGET ||' \
+  '    if (refusal == GDEFCORE_VIEWRUN_OVER_BUDGET ||'
+
+plant widget-ignores-the-fuel src/render/render.c testLayout "$WIDGET" \
+  '  options.fuel = fuel;' \
+  '  (void)fuel;'
 
 plant_finish

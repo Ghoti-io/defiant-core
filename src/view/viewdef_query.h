@@ -73,6 +73,9 @@ typedef struct VdRequest {
   uint64_t row_budget; /* 0 is none */
   /* A page is wanted whatever the definition's format. */
   int as_page;
+  /* A value that does not read as its argument's type gives a query of no
+   * rows that says which (VdQuery::bad_arg), not a refusal. */
+  int keep_bad;
   /* Set by gdefcore_viewdef_prepare(): the run writes a file, so every
    * match is read and the base rows are those the reader may export. */
   int exporting;
@@ -176,6 +179,11 @@ typedef struct VdQuery {
    * sort used (NULL: the view offers none), and for each argument of the view
    * the value it had (NULL: none). */
   uint64_t page;
+  /* 1 + the first argument whose value did not read (VdRequest::keep_bad);
+   * 0: all did. */
+  size_t bad_arg;
+  /* The template's budget for its own work (viewrun.h); 0: the default. */
+  uint64_t fuel;
   const char * sort_name;
   const char ** arg_values;
   size_t * arg_lens;

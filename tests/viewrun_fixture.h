@@ -45,7 +45,7 @@ typedef std::map<std::string, std::vector<std::string>> Content;
 /* What a run gave, as values. */
 struct Out {
   GDEFCORE_Result rc = GDEFCORE_OK;
-  int refusal = -1, truncated = -1, format = -1;
+  int refusal = -1, format = -1;
   std::string text, body, key;
   uint64_t rows = 0, total = 0;
 };
@@ -59,6 +59,7 @@ struct Ask {
   GDEFCORE_Request * request = NULL; /* else one is made for who */
   std::vector<const char *> actions;
   std::string base; /* the path a page's links are under */
+  uint64_t fuel = 0;
 };
 
 class ViewRun : public vdfx::ViewDefFixture,
@@ -246,13 +247,13 @@ class ViewRun : public vdfx::ViewDefFixture,
     out->o.action_count = a.actions.size();
     out->o.base_path = a.base.data();
     out->o.base_path_len = a.base.size();
+    out->o.fuel = a.fuel;
   }
 
   Out Take(GDEFCORE_Result rc, GDEFCORE_ViewRun_Result * r) {
     Out o;
     o.rc = rc;
     o.refusal = r->refusal;
-    o.truncated = r->truncated;
     o.format = r->format;
     o.text = r->refusal_text;
     o.body.assign(r->body == NULL ? "" : r->body, r->body_len);

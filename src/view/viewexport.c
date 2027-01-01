@@ -138,9 +138,11 @@ static int breaks(char c) {
   return c == ';' || c == '\t' || c == '\r' || c == '\n';
 }
 
-static void csv_field(Writer * w, const char * s, size_t n) {
+/* @p alone: the row's only field, which is quoted when empty: a line with
+ * nothing on it is read as no row. */
+static void csv_field(Writer * w, const char * s, size_t n, int alone) {
   const int formula = guarded_start(s, n);
-  int quote = formula;
+  int quote = formula || (alone && n == 0);
   size_t i;
   for (i = 0; i < n && !quote; i++) {
     quote = s[i] == ',' || s[i] == '"' || breaks(s[i]);
@@ -238,7 +240,7 @@ static void column(Writer * w, const VdQuery * q, const VdRows * rows,
     if (json) {
       json_string(w, text.p, text.n);
     } else {
-      csv_field(w, text.p, text.n);
+      csv_field(w, text.p, text.n, q->view->field_count == 1);
     }
     text_done(w, &text);
     return;
@@ -266,7 +268,7 @@ static void column(Writer * w, const VdQuery * q, const VdRows * rows,
     put(w, &w->out, "]");
   } else {
     /* The whole cell is what a spreadsheet reads. */
-    csv_field(w, w->cell.p, w->cell.n);
+    csv_field(w, w->cell.p, w->cell.n, q->view->field_count == 1);
   }
 }
 
@@ -305,7 +307,7 @@ GDEFCORE_Result gdefcore_viewexport(GDEFCORE_Catalog * catalog,
     for (f = 0; f < fields; f++) {
       const char * name = heading(query, f);
       put(&w, &w.out, f > 0 ? "," : "");
-      csv_field(&w, name, strlen(name));
+      csv_field(&w, name, strlen(name), fields == 1);
     }
     put(&w, &w.out, "\r\n");
   }

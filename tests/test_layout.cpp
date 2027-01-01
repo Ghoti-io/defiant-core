@@ -1998,15 +1998,28 @@ TEST_F(Layouts, AViewPlacedInARegionIsDrawnForWhoMaySeeItsRowsAndForNoOneElse) {
   ASSERT_EQ(GDEFCORE_OK, PutLayout("front", "layout", {"main sitename", "side view notes"}))
       << refusal_;
   GDEFCORE_Routes * routes = Table();
-  /* Whether the page drawn for @p who said a view was refused. */
-  std::string page;
-  auto show = [&](const std::string & who) {
+  /* Whether the page drawn for @p who said a view was refused, whether it
+   * failed, and whether the page may be kept. */
+  std::string page, failed;
+  int kept = -1;
+  auto show = [&](const std::string & who,
+                  uint64_t fuel = GDEFCORE_RENDER_PAGE_FUEL) {
     GDEFCORE_Request * request = Req(who);
-    page = Show(who, "/", routes, NULL, request);
-    size_t n = 0;
-    const char * note =
-        gdefcore_request_note(request, "defiant.view.refused", 20, &n);
-    return std::string(note == NULL ? "" : note, note == NULL ? 0 : n);
+    char * bytes = NULL;
+    size_t len = 0;
+    GDEFCORE_Result rc = gdefcore_render_page(catalog_, routes, request, "/",
+        1, fuel, &bytes, &len);
+    page = rc == GDEFCORE_OK ? std::string(bytes, len) : "<error>";
+    gdefcore_text_free(catalog_, bytes);
+    kept = gdefcore_request_cacheable(request);
+    auto noted = [&](const char * name) {
+      size_t n = 0;
+      const char * note =
+          gdefcore_request_note(request, name, strlen(name), &n);
+      return std::string(note == NULL ? "" : note, note == NULL ? 0 : n);
+    };
+    failed = noted("defiant.view.failed");
+    return noted("defiant.view.refused");
   };
   const std::string kTable =
       "<table class=\"view\"><thead><tr><th>Note</th></tr></thead>";
@@ -2023,6 +2036,8 @@ TEST_F(Layouts, AViewPlacedInARegionIsDrawnForWhoMaySeeItsRowsAndForNoOneElse) {
   EXPECT_EQ(std::string::npos, page.find("class=\"view\"")) << page;
   EXPECT_EQ(std::string::npos, page.find("First note")) << page;
   EXPECT_EQ(std::string::npos, page.find("Note")) << page;
+  /* No row to show is not a failure. */
+  EXPECT_EQ("", failed);
   EXPECT_NE(std::string::npos, page.find("class=\"site-name\"")) << "the rest of the page is there";
   /* Nothing is cached: a row added is on the next render. */
   note("Third note");
@@ -2041,12 +2056,54 @@ TEST_F(Layouts, AViewPlacedInARegionIsDrawnForWhoMaySeeItsRowsAndForNoOneElse) {
     ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.setting", 12));
     gdefcore_changeset_destroy(cs);
   };
+  show(viewer);
+  EXPECT_EQ(1, kept) << "CONTROL: a view that is drawn leaves the page as it was";
   budget("2");
   EXPECT_EQ("notes", show(viewer));
+  EXPECT_EQ(0, kept);
+  EXPECT_EQ("", failed);
   EXPECT_EQ(std::string::npos, page.find("class=\"view\"")) << page;
   EXPECT_EQ(std::string::npos, page.find("First note")) << page;
   EXPECT_NE(std::string::npos, page.find("class=\"site-name\"")) << page;
   budget("10000");
+
+  /* The template's own work has the layout's budget, and a view it stops is
+   * not shown in part. */
+  ASSERT_EQ(GDEFCORE_OK,
+      PutTemplate("spin", "core.viewresult",
+          "<% i = 0; while (i < 20000) { i = i + 1; } %>spun"))
+      << refusal_;
+  def.template_name = "spin";
+  def.template_name_len = 4;
+  save();
+  EXPECT_EQ("", show(viewer));
+  EXPECT_NE(std::string::npos, page.find("spun")) << "CONTROL: " << page;
+  EXPECT_EQ("notes", show(viewer, 50000));
+  EXPECT_EQ(std::string::npos, page.find("spun")) << page;
+  EXPECT_NE(std::string::npos, page.find("class=\"site-name\"")) << page;
+  EXPECT_EQ(0, kept);
+  def.template_name = NULL;
+  def.template_name_len = 0;
+  save();
+
+  /* A view that fails is said apart from one that is refused. */
+  GDEFCORE_ViewRun_Budget broken = {sizeof broken,
+      [](void * user, GDEFCORE_Request *, const char *, size_t, uint64_t,
+          char *, size_t) {
+        return *static_cast<GDEFCORE_Result *>(user);
+      },
+      NULL, NULL};
+  static GDEFCORE_Result answer;
+  answer = GDEFCORE_OK;
+  broken.user = &answer;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewrun_add_budget(host_, &broken));
+  answer = GDEFCORE_ERR_IO;
+  EXPECT_EQ("", show(viewer));
+  EXPECT_EQ("notes", failed);
+  EXPECT_EQ(0, kept);
+  EXPECT_EQ(std::string::npos, page.find("First note")) << page;
+  EXPECT_NE(std::string::npos, page.find("class=\"site-name\"")) << page;
+  answer = GDEFCORE_OK;
 
   /* The definition names the template. */
   def.template_name = "view-list";

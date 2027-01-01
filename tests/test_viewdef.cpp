@@ -423,7 +423,77 @@ TEST_F(ViewDefs, ARequiredFilterWithoutAValueGivesNoRows) {
   EXPECT_EQ("3", std::string(b.value[0], b.len[0]));
   EXPECT_EQ(GDEFCORE_ERR_INVALID,
       gdefcore_viewdef_bind(r, some, 1, NULL, 0, &b));
+  EXPECT_EQ(1u, b.bad) << "it says which";
+  EXPECT_EQ(1, b.no_rows) << "and gives no row";
   gdefcore_viewdef_resolved_destroy(r);
+}
+
+TEST_F(ViewDefs, TwoDefinitionsAreComparedMemberByMember) {
+  auto base = []() {
+    V v;
+    v.fields = {"title", "tags.label"};
+    v.labels = {"Title"};
+    v.lists = {{"tags", 3, {{"label", 0}}, "(= label \"x\")", 0}};
+    v.sorts = {{"title", "By title", {{"title", 0}}}};
+    v.args = {{"q", GDEFCORE_VIEW_SOURCE_URL, "1"}};
+    v.Named("named", {{"p", "q", ""}});
+    v.rules = {{"title", 1, 0}};
+    v.actions = {"own"};
+    v.permission = "see";
+    v.template_name = "view-list";
+    return v;
+  };
+  const V a = base();
+  const vdfx::Built left(a);
+  {
+    const V b = base();
+    const vdfx::Built right(b);
+    EXPECT_EQ(1, gdefcore_viewdef_same(&left.def, &right.def));
+  }
+  const std::vector<std::function<void(V &)>> changes = {
+      [](V & v) { v.name = "other"; },
+      [](V & v) { v.base = "site.page"; },
+      [](V & v) { v.fields[1] = "title"; },
+      [](V & v) { v.fields.pop_back(); },
+      [](V & v) { v.labels[0] = "T"; },
+      [](V & v) { v.lists[0].path = "other"; },
+      [](V & v) { v.lists[0].cap = 4; },
+      [](V & v) { v.lists[0].keys[0].descending = 1; },
+      [](V & v) { v.lists[0].keys[0].path = "name"; },
+      [](V & v) { v.lists[0].trim = ""; },
+      [](V & v) { v.lists[0].optional = 1; },
+      [](V & v) { v.filters[0].condition = "(= state \"draft\")"; },
+      [](V & v) { v.filters[0].optional = 1; },
+      [](V & v) { v.filters[1].named = "else"; },
+      [](V & v) { v.filters[1].bindings[0].param = "r"; },
+      [](V & v) { v.filters[1].bindings[0].arg = "r"; },
+      [](V & v) { v.filters[1].bindings[0].constant = "c"; },
+      [](V & v) { v.sorts[0].name = "n"; },
+      [](V & v) { v.sorts[0].label = "L"; },
+      [](V & v) { v.sorts[0].keys[0].descending = 1; },
+      [](V & v) { v.sorts.push_back({"two", "", {{"title", 0}}}); },
+      [](V & v) { v.args[0].name = "r"; },
+      [](V & v) { v.args[0].source = GDEFCORE_VIEW_SOURCE_EXPOSED; },
+      [](V & v) { v.args[0].value = "2"; },
+      [](V & v) { v.rules[0].path = "name"; },
+      [](V & v) { v.rules[0].unchecked = 0; },
+      [](V & v) { v.rules[0].unpublished = 1; },
+      [](V & v) { v.actions[0] = "read"; },
+      [](V & v) { v.permission = ""; },
+      [](V & v) { v.template_name = ""; },
+      [](V & v) { v.page = 7; },
+      [](V & v) { v.unchecked = true; },
+      [](V & v) { v.format = GDEFCORE_VIEWDEF_CSV; },
+  };
+  for (size_t i = 0; i < changes.size(); i++) {
+    V b = base();
+    changes[i](b);
+    const vdfx::Built right(b);
+    EXPECT_EQ(0, gdefcore_viewdef_same(&left.def, &right.def)) << i;
+    EXPECT_EQ(0, gdefcore_viewdef_same(&right.def, &left.def)) << i;
+  }
+  EXPECT_EQ(0, gdefcore_viewdef_same(NULL, &left.def));
+  EXPECT_EQ(0, gdefcore_viewdef_same(&left.def, NULL));
 }
 
 TEST_F(ViewDefs, TheCapsAreRefusedOnePast) {

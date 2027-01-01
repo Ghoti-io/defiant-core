@@ -51,13 +51,17 @@ static const char kResultTooLarge[] =
     "The view's result is more than a template can be given.";
 static const char kRunTooLarge[] =
     "The view needs more than one run holds.";
+static const char kPageCut[] =
+    "The view's page is more than its template has the budget to draw.";
 
 static GDEFCORE_Result refuse(GDEFCORE_ViewRun_Result * out, int kind,
     const char * text) {
   out->refusal = kind;
   (void)snprintf(out->refusal_text, sizeof out->refusal_text, "%s", text);
-  return kind == GDEFCORE_VIEWRUN_NOT_FOUND ? GDEFCORE_ERR_INVALID
-                                            : GDEFCORE_ERR_LIMIT;
+  return kind == GDEFCORE_VIEWRUN_NOT_FOUND ||
+                 kind == GDEFCORE_VIEWRUN_BAD_ARGUMENT
+             ? GDEFCORE_ERR_INVALID
+             : GDEFCORE_ERR_LIMIT;
 }
 
 /* Every reason a reader is shown nothing gives this one answer. */
@@ -193,6 +197,7 @@ static GDEFCORE_Result page(GDEFCORE_Catalog * catalog,
     GDEFCORE_FragmentCache * cache, GDEFCORE_ViewRun_Result * out) {
   GDEFCORE_Request * request = query->request;
   int found = 0;
+  int cut = 0;
   GDEFCORE_Result rc = gdefcore_viewdraw_key(catalog, query, &out->key,
       &out->key_len);
   if (rc != GDEFCORE_OK) {
@@ -211,7 +216,7 @@ static GDEFCORE_Result page(GDEFCORE_Catalog * catalog,
     return rc;
   }
   rc = gdefcore_viewdraw(catalog, query, rows, 0, &out->body, &out->body_len,
-      &out->truncated);
+      &cut);
   if (rc == GDEFCORE_ERR_INVALID) {
     return not_found(out);
   }
@@ -220,6 +225,10 @@ static GDEFCORE_Result page(GDEFCORE_Catalog * catalog,
   }
   if (rc != GDEFCORE_OK) {
     return rc;
+  }
+  /* A page its template could not finish is not given in part. */
+  if (cut) {
+    return refuse(out, GDEFCORE_VIEWRUN_TOO_LARGE, kPageCut);
   }
   /* The draw can find that the page depends on who asks. */
   gdefcore_text_free(catalog, out->key);
@@ -272,8 +281,14 @@ static int options_ok(const GDEFCORE_ViewRun_Options * o) {
       (o->sort == NULL && o->sort_len != 0) ||
       (o->actions == NULL && o->action_count != 0) ||
       (o->base_path == NULL && o->base_path_len != 0) ||
-      o->value_count > GDEFCORE_VIEWDEF_MAX_ARGS * 4) {
+      o->value_count > GDEFCORE_VIEWDEF_MAX_ARGS * 4 ||
+      o->action_count > GDEFCORE_VIEWDEF_MAX_ACTIONS) {
     return 0;
+  }
+  for (i = 0; i < o->action_count; i++) {
+    if (o->actions[i] == NULL || o->actions[i][0] == '\0') {
+      return 0;
+    }
   }
   /* A page's links add their own query to it. */
   if (o->base_path_len != 0 &&
@@ -331,6 +346,7 @@ static GDEFCORE_Result run(GDEFCORE_Catalog * catalog,
   q.actions = options->actions;
   q.action_count = options->action_count;
   q.as_page = options->as_page;
+  q.keep_bad = 1;
 
   /* The first budget is the site's, which the store holds the query to. */
   rc = site_budget(catalog, &budget);
@@ -360,6 +376,7 @@ static GDEFCORE_Result run(GDEFCORE_Catalog * catalog,
     return rc;
   }
 
+  query->fuel = options->fuel;
   query->base_path = options->base_path;
   query->base_path_len = options->base_path_len;
   query->query.row_budget = budget;
@@ -392,11 +409,29 @@ static GDEFCORE_Result run(GDEFCORE_Catalog * catalog,
     out->total = rows->has_total ? rows->total : out->rows;
     if (query->exporting) {
       out->format = query->view->format;
-      rc = file(catalog, query, rows, out);
+      if (query->bad_arg == 0) {
+        rc = file(catalog, query, rows, out);
+      }
     } else {
       out->format = GDEFCORE_VIEWRUN_PAGE;
-      rc = page(catalog, query, rows, options->cache, out);
+      /* A page that says a value is wrong is not one to keep. */
+      if (query->bad_arg != 0) {
+        gdefcore_request_mark_uncacheable(request);
+      }
+      rc = page(catalog, query, rows,
+          query->bad_arg != 0 ? NULL : options->cache, out);
     }
+  }
+  if (rc == GDEFCORE_OK && query->bad_arg != 0) {
+    char text[GDEFCORE_VIEWRUN_REFUSAL_MAX];
+    (void)snprintf(text, sizeof text,
+        "The value given for `%s` cannot be used.",
+        query->view->args[query->bad_arg - 1].name);
+    /* The page is given to be shown, never to be kept. */
+    gdefcore_text_free(catalog, out->key);
+    out->key = NULL;
+    out->key_len = 0;
+    rc = refuse(out, GDEFCORE_VIEWRUN_BAD_ARGUMENT, text);
   }
   /* A limit found past the permission is the run's, whoever found it. */
   if (rc == GDEFCORE_ERR_LIMIT &&
@@ -405,7 +440,7 @@ static GDEFCORE_Result run(GDEFCORE_Catalog * catalog,
   }
   gdefcore_viewdef_rows_free(catalog, rows);
   gdefcore_viewdef_query_free(query);
-  if (rc != GDEFCORE_OK) {
+  if (rc != GDEFCORE_OK && out->refusal != GDEFCORE_VIEWRUN_BAD_ARGUMENT) {
     const int refusal = out->refusal;
     char text[GDEFCORE_VIEWRUN_REFUSAL_MAX];
     memcpy(text, out->refusal_text, sizeof text);
@@ -418,7 +453,7 @@ static GDEFCORE_Result run(GDEFCORE_Catalog * catalog,
 
 static const GDEFCORE_ViewRun_Options kNoOptions = {
     sizeof(GDEFCORE_ViewRun_Options), NULL, 0, NULL, 0, 0, 0, 0, NULL, 0,
-    NULL, 0, NULL, 0};
+    NULL, 0, NULL, 0, 0};
 
 GDEFCORE_Result gdefcore_viewrun_def(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const GDEFCORE_ViewDef * def,

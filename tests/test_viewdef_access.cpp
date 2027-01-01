@@ -2253,7 +2253,7 @@ TEST_P(CarriedRuns, TheDefinitionsActionsAndTheCallersAreBothAsked) {
   Drop(&full);
   Carried over;
   Carry(v, author_, {"f", "g", "h", "i"}, &over);
-  EXPECT_EQ(GDEFCORE_ERR_INVALID, over.prepared);
+  EXPECT_EQ(GDEFCORE_ERR_LIMIT, over.prepared);
   EXPECT_EQ("A run asks about at most 8 actions.", over.why);
   Drop(&over);
 }

@@ -1073,6 +1073,7 @@
   GHOTIIO_DEFCORE(gdefcore_viewdef_vet)
 #define gdefcore_viewdef_templates_lost \
   GHOTIIO_DEFCORE(gdefcore_viewdef_templates_lost)
+#define gdefcore_viewdef_same GHOTIIO_DEFCORE(gdefcore_viewdef_same)
 #define gdefcore_viewdef_may_run \
   GHOTIIO_DEFCORE(gdefcore_viewdef_may_run)
 #define gdefcore_viewdef_path_parse \

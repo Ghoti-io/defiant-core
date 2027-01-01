@@ -82,7 +82,6 @@ class ViewExport : public ViewRun {
     EXPECT_EQ(GDEFCORE_VIEWRUN_REFUSED_NONE, o.refusal);
     EXPECT_EQ(format, o.format);
     EXPECT_EQ("", o.key);
-    EXPECT_EQ(0, o.truncated);
   }
 
   static size_t Count(const std::string & body, const std::string & text) {
@@ -119,6 +118,29 @@ TEST_P(ViewExport, ACsvAndAJsonFileHoldTheRowsAndTheirLists) {
   EXPECT_EQ("title,tags.label\r\n", RunDef(none, As(exporter_)).body);
   none.format = GDEFCORE_VIEWDEF_JSON;
   EXPECT_EQ("[]", RunDef(none, As(exporter_)).body);
+}
+
+TEST_P(ViewExport, AnEmptyValueAloneOnItsRowIsStillARow) {
+  Make("blog.post", {{"title", {"third"}}, {"hidden", {"h"}}});
+  V one = File();
+  one.fields = {"hidden"};
+  one.lists.clear();
+  one.sorts = {{"title", "", {{"title", 0}}}};
+  Ask a = As(exporter_);
+  const Out bare = RunDef(one, a);
+  IsFile(bare, GDEFCORE_VIEWRUN_CSV);
+  /* The exporter may not read `hidden`, so each of the three is empty. */
+  EXPECT_EQ("hidden\r\n\"\"\r\n\"\"\r\n\"\"\r\n", bare.body);
+  /* A list with no item, alone. */
+  one.fields = {"tags.label"};
+  one.lists = {{"tags", 0, {{"label", 0}}, "", 0}};
+  EXPECT_EQ("tags.label\r\n\"blue, red\"\r\nred\r\n\"\"\r\n",
+      RunDef(one, a).body);
+  /* With a second column the comma says it, and nothing is quoted. */
+  one.fields = {"title", "hidden"};
+  one.lists.clear();
+  EXPECT_EQ("title,hidden\r\nfirst,\r\nsecond,\r\nthird,\r\n",
+      RunDef(one, a).body);
 }
 
 TEST_P(ViewExport, EveryMatchIsWrittenOnceAndTheFormulaGuardHolds) {

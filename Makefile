@@ -1566,7 +1566,7 @@ check-upload: $(APP_DIR)/testUpload$(EXE_EXTENSION) ## Staged files: policy befo
 check-viewdef: $(APP_DIR)/testViewdef$(EXE_EXTENSION) $(APP_DIR)/testSubject$(EXE_EXTENSION) $(APP_DIR)/testRender$(EXE_EXTENSION) $(APP_DIR)/testCondition$(EXE_EXTENSION) $(APP_DIR)/testViewdef_access$(EXE_EXTENSION) $(APP_DIR)/testRestore$(EXE_EXTENSION) $(APP_DIR)/testViewdraw$(EXE_EXTENSION) ## View definitions: what is closed stays closed, every write is checked, and a result is drawn and keyed as its reader has it; real-source plants
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-viewdef.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
 
-check-viewrun: $(APP_DIR)/testViewrun$(EXE_EXTENSION) $(APP_DIR)/testViewexport$(EXE_EXTENSION) ## A view run serves the published view, refuses and never cuts, and keeps no page it should not, and a file holds only what may leave; real-source plants
+check-viewrun: $(APP_DIR)/testViewrun$(EXE_EXTENSION) $(APP_DIR)/testViewexport$(EXE_EXTENSION) $(APP_DIR)/testLayout$(EXE_EXTENSION) ## A view run serves the published view, refuses and never cuts, and keeps no page it should not, and a file holds only what may leave; real-source plants
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-viewrun.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
 
 check-structure: $(APP_DIR)/testStructure$(EXE_EXTENSION) ## A page template's structure: the document's rules, deterministic output, one changeset, custom templates; real-source plants
@@ -1618,12 +1618,13 @@ endif
 # The access rules of a view run on Postgres: the sweeps against the one at a
 # time reads, and the matrix rows. A server again.
 .PHONY: test-view-postgres
-test-view-postgres: $(APP_DIR)/testViewdef_access$(EXE_EXTENSION) $(APP_DIR)/testViewrun$(EXE_EXTENSION) ## The view access and view run suites with the store on Postgres (a server: defiant-storage-postgres's tools/pg-test.sh)
+test-view-postgres: $(APP_DIR)/testViewdef_access$(EXE_EXTENSION) $(APP_DIR)/testViewrun$(EXE_EXTENSION) $(APP_DIR)/testViewexport$(EXE_EXTENSION) ## The view access, view run and view file suites with the store on Postgres (a server: defiant-storage-postgres's tools/pg-test.sh)
 ifeq ($(strip $(PG_LIBS)),)
 	@printf '%s\n' "test-view-postgres: ghoti.io-defiant-storage-postgres was not found by pkg-config. It builds only in its derived image (ghoti-build:gcc16 plus libpq-dev, from defiant-storage-postgres's Containerfile): install it into PREFIX there and run this target through that library's tools/pg-test.sh." >&2; exit 1
 else
 	@GDEFCORE_TEST_VIEW=postgres LD_LIBRARY_PATH="$(TEST_LD_PATH)" $(APP_DIR)/testViewdef_access$(EXE_EXTENSION) --gtest_brief=1
 	@GDEFCORE_TEST_VIEW=postgres LD_LIBRARY_PATH="$(TEST_LD_PATH)" $(APP_DIR)/testViewrun$(EXE_EXTENSION) --gtest_brief=1
+	@GDEFCORE_TEST_VIEW=postgres LD_LIBRARY_PATH="$(TEST_LD_PATH)" $(APP_DIR)/testViewexport$(EXE_EXTENSION) --gtest_brief=1
 endif
 # The scale test on Postgres (story S10, CAP-S7): list, count and create at
 # 10,000 entities against 1,000, by the rows the server's plans read, then the

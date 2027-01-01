@@ -81,7 +81,6 @@ TEST_P(ViewRun, ARunByNameAndByDefinitionDrawTheSamePage) {
   IsDrawn(by_name);
   EXPECT_EQ(2u, by_name.rows);
   EXPECT_EQ(2u, by_name.total);
-  EXPECT_EQ(0, by_name.truncated);
   EXPECT_TRUE(Has(by_name, "first") && Has(by_name, "second") &&
               Has(by_name, "blue"))
       << by_name.body;
@@ -170,10 +169,11 @@ TEST_P(ViewRun, EveryNotFoundIsTheSameAnswer) {
     const Out one = RunDef(v, good);
     IsDrawn(one);
     EXPECT_EQ(1u, one.rows);
+    /* A name that is no argument is not read. */
+    Ask other = good;
+    other.args = {{"n", "2"}, {"m", "two"}};
+    EXPECT_EQ(one.body, RunDef(v, other).body);
     Ask bad = good;
-    bad.args = {{"n", "two"}};
-    IsNotFound(RunDef(v, bad));
-    bad = good;
     bad.sort = "rank";
     IsNotFound(RunDef(v, bad));
     good.sort = "title";
@@ -195,6 +195,110 @@ TEST_P(ViewRun, EveryNotFoundIsTheSameAnswer) {
     v.template_name = "view-list";
     IsDrawn(RunDef(v, As(reader_)));
   }
+}
+
+TEST_P(ViewRun, AValueThatIsNotTheArgumentsKindIsSaidAndGivesNoRow) {
+  Store(Posts());
+  /* Optional, and negated: a value taken as absent would widen the result, and
+   * one taken as matching nothing would too. */
+  V v = Posts();
+  v.args = {{"n", GDEFCORE_VIEW_SOURCE_EXPOSED, ""}};
+  v.filters.clear();
+  v.Filter("(not (>= field.rank $n))", true);
+  Ask a = As(reader_);
+  a.base = "/posts";
+  const Out all = RunDef(v, a);
+  IsDrawn(all);
+  ASSERT_EQ(2u, all.total) << "CONTROL: with no value the filter is left off";
+  GDEFCORE_FragmentCache * cache = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_fragment_cache_create(NULL, 0, &cache));
+  Ask bad = a;
+  bad.cache = cache;
+  bad.args = {{"n", "two\"><b>"}};
+  bad.request = Req(reader_);
+  const Out o = RunDef(v, bad);
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, o.rc);
+  EXPECT_EQ(GDEFCORE_VIEWRUN_BAD_ARGUMENT, o.refusal);
+  EXPECT_EQ("The value given for `n` cannot be used.", o.text);
+  EXPECT_EQ(0u, o.rows);
+  EXPECT_EQ(0u, o.total);
+  EXPECT_EQ("", o.key);
+  EXPECT_FALSE(Has(o, "first")) << o.body;
+  EXPECT_FALSE(Has(o, "second")) << o.body;
+  /* The form gives the value back, as data, to be put right. */
+  EXPECT_TRUE(Has(o, "class=\"view-args\"")) << o.body;
+  EXPECT_TRUE(Has(o, "name=\"n\" value=\"two&quot;&gt;&lt;b&gt;\"")) << o.body;
+  EXPECT_FALSE(Has(o, "<b>")) << o.body;
+  EXPECT_EQ(0u, gdefcore_fragment_count(cache));
+  EXPECT_EQ(0, gdefcore_request_cacheable(bad.request));
+  gdefcore_fragment_cache_destroy(cache);
+  /* Who may not run the view is not told that it has such an argument. */
+  v.permission = "see.special";
+  bad = a;
+  bad.args = {{"n", "two"}};
+  IsNotFound(RunDef(v, bad));
+  bad.who = boss_;
+  EXPECT_EQ(GDEFCORE_VIEWRUN_BAD_ARGUMENT, RunDef(v, bad).refusal);
+}
+
+TEST_P(ViewRun, APageItsTemplateCannotFinishIsRefusedAndNotKept) {
+  Template("spin",
+      "<% i = 0; while (i < 5000) { i = i + 1; } %>done",
+      "core.viewresult");
+  V v = Posts();
+  v.template_name = "spin";
+  GDEFCORE_FragmentCache * cache = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_fragment_cache_create(NULL, 0, &cache));
+  Ask a = As(reader_);
+  a.cache = cache;
+  const Out whole = RunDef(v, a);
+  IsDrawn(whole);
+  EXPECT_EQ("done", whole.body) << "CONTROL: the default budget finishes it";
+  ASSERT_EQ(1u, gdefcore_fragment_count(cache));
+  GDEFCORE_FragmentCache * empty = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_fragment_cache_create(NULL, 0, &empty));
+  a.cache = empty;
+  a.fuel = 1000;
+  a.request = Req(reader_);
+  const Out cut = RunDef(v, a);
+  EXPECT_EQ(GDEFCORE_ERR_LIMIT, cut.rc);
+  EXPECT_EQ(GDEFCORE_VIEWRUN_TOO_LARGE, cut.refusal);
+  EXPECT_EQ("The view's page is more than its template has the budget to draw.",
+      cut.text);
+  EXPECT_EQ("", cut.body);
+  EXPECT_EQ("", cut.key);
+  EXPECT_EQ(0u, gdefcore_fragment_count(empty));
+  gdefcore_fragment_cache_destroy(empty);
+  gdefcore_fragment_cache_destroy(cache);
+}
+
+TEST_P(ViewRun, MoreActionsThanARunHoldsIsNotAViewThatIsMissing) {
+  Store(Posts());
+  static const char * const names[] = {
+      "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"};
+  Ask a = As(reader_);
+  a.actions.assign(names, names + 8);
+  IsDrawn(Run("posts", a));
+  /* More than a run takes is a wrong call, not an answer about the view. */
+  a.actions.assign(names, names + 9);
+  Out o = Run("posts", a);
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, o.rc);
+  EXPECT_EQ(GDEFCORE_VIEWRUN_REFUSED_NONE, o.refusal);
+  a.actions = {NULL};
+  o = Run("posts", a);
+  EXPECT_EQ(GDEFCORE_ERR_INVALID, o.rc);
+  EXPECT_EQ(GDEFCORE_VIEWRUN_REFUSED_NONE, o.refusal);
+  /* The definition's and the caller's together are over. */
+  V v = Posts();
+  v.actions = {"own"};
+  a.actions.assign(names, names + 8);
+  o = RunDef(v, a);
+  EXPECT_EQ(GDEFCORE_ERR_LIMIT, o.rc);
+  EXPECT_EQ(GDEFCORE_VIEWRUN_TOO_LARGE, o.refusal);
+  EXPECT_EQ("A run asks about at most 8 actions.", o.text);
+  /* Who may not run it is told nothing of that. */
+  v.permission = "see.special";
+  IsNotFound(RunDef(v, a));
 }
 
 TEST_P(ViewRun, AnArgumentValueIsAValueAndNeverPartOfAFilter) {

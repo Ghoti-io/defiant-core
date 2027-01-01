@@ -374,6 +374,18 @@ TEST(Oracle, Control) {
       EXPECT_TRUE(HasKey(diffs, "g:list.notes.title=Hidden Note One"))
           << Join(diffs);
       EXPECT_TRUE(HasKey(diffs, "g:list.notes.sort-title")) << Join(diffs);
+      /* The view run sees the hidden note, by name and by definition: its
+       * probe is one that can see. */
+      EXPECT_TRUE(HasKey(diffs, "g:viewrun.notes")) << Join(diffs);
+      const std::string & run = a.kv["g:viewrun.notes"];
+      EXPECT_EQ(std::string::npos, run.find("rc=Invalid")) << run;
+      const size_t by_name = run.find("Hidden Note One");
+      ASSERT_NE(std::string::npos, by_name) << run;
+      EXPECT_NE(std::string::npos, run.find("Hidden Note One", by_name + 1))
+          << run;
+      EXPECT_EQ(std::string::npos,
+          b.kv["g:viewrun.notes"].find("Hidden Note One"))
+          << b.kv["g:viewrun.notes"];
       EXPECT_FALSE(HiddenVsMissing(hidden, a).empty());
     }
     {

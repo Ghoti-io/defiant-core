@@ -2986,7 +2986,8 @@ GDEFCORE_Result gdefcore_viewdef_bind(
         len = strlen(a->value);
       }
       if (len > 0 && !reads_as(a->type, a->scale, value, len)) {
-        return GDEFCORE_ERR_INVALID;
+        out->bad |= (uint32_t)1 << i;
+        len = 0;
       }
     }
     if (len == 0) {
@@ -3008,6 +3009,10 @@ GDEFCORE_Result gdefcore_viewdef_bind(
     if (l->trim != NULL && (l->trim->args & missing) != 0) {
       out->list[i] = l->optional ? kEntrySkip : kEntryEmpty;
     }
+  }
+  if (out->bad != 0) {
+    out->no_rows = 1;
+    return GDEFCORE_ERR_INVALID;
   }
   return GDEFCORE_OK;
 }

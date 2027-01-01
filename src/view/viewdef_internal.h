@@ -442,12 +442,16 @@ typedef struct VdBound {
   int filter[GDEFCORE_VIEWDEF_MAX_FILTERS];
   int list[GDEFCORE_VIEWDEF_MAX_LISTS]; /* each list's trim */
   int no_rows;
+  /* Bit i: argument i's value does not read as its type. */
+  uint32_t bad;
 } VdBound;
 
 /* The value of each argument for one request: the caller's @p values for url
  * and exposed ones, else the default, and @p principal (may be NULL). An
  * empty text is no value. ::GDEFCORE_ERR_INVALID for a value that does not
- * read as its argument's type. @p out borrows from @p resolved and
+ * read as its argument's type, with @p out bound all the same: that argument
+ * has no value, its bit of VdBound::bad is set and there are no rows.
+ * @p out borrows from @p resolved and
  * @p values. */
 GDEFCORE_Result gdefcore_viewdef_bind(
     const GDEFCORE_ViewDef_Resolved * resolved, const VdValue * values,

@@ -416,19 +416,16 @@ plant view-widget-failure-refuses-page src/render/render.c testLayout \
   '  if (rc == GDEFCORE_ERR_OOM) {
     return rc;
   }
-  if (refusal == GDEFCORE_VIEWRUN_OVER_BUDGET ||' \
+  if (rc != GDEFCORE_OK) {' \
   '  if (rc != GDEFCORE_OK) {
     return rc;
   }
-  if (refusal == GDEFCORE_VIEWRUN_OVER_BUDGET ||'
+  if (rc != GDEFCORE_OK) {'
 
-# A view too large to draw leaves no word on the request.
 plant view-widget-drops-the-refusal-note src/render/render.c testLayout \
   'Layouts.AViewPlacedInARegionIsDrawnForWhoMaySeeItsRowsAndForNoOneElse' \
-  '    rc = gdefcore_request_set_note(request, kRefused, sizeof kRefused - 1,
-        view, view_len);' \
-  '    rc = GDEFCORE_OK;
-    (void)kRefused;'
+  '      note_view(request, note, view, view_len) == GDEFCORE_ERR_OOM) {' \
+  '      view_len == 0) {'
 
 # A view that is a file is not drawn as a page.
 plant view-widget-not-as-a-page src/render/render.c testLayout \

@@ -65,6 +65,9 @@ A stored definition is an entity of the configuration type `core.viewdef`.
 replacing a view of that name; `gdefcore_viewdef_get()`,
 `gdefcore_viewdef_names()` and `gdefcore_viewdef_resolve()` read them back.
 Reverse steps are saved in full and conditions canonically.
+`gdefcore_viewdef_explain()` is how two definitions that resolve are compared;
+`gdefcore_viewdef_same()` compares them member by member, and needs no schema,
+for a stored view that no longer resolves.
 
 `gdefcore_viewdef_delete()` stages deleting one. It takes the permission a save
 takes, decided before anything is said about the name, and the apply checks it
@@ -74,10 +77,13 @@ this: it shows nothing, and a run by that name is not found.
 
 The `view` [layout widget](layouts.md) runs the published definition of the
 view it names, for the viewer, as a page with no pager, sort choice or form
-whatever the definition's format, and without a fragment cache. A view that is
-not there or not for this viewer, and one with no row to show, draws nothing.
-One that a row budget or a limit refuses draws nothing too, and the request
-carries the note `defiant.view.refused`, its value the view's name.
+whatever the definition's format, and without a fragment cache. Its template has
+the layout's fuel. A view that is not there or not for this viewer, and one with
+no row to show, draws nothing. One that a row budget or a limit refuses, or
+whose template the fuel stops, draws nothing too, and the request carries the
+note `defiant.view.refused`; one that fails carries `defiant.view.failed`. Each
+value is the views' names, separated by commas, for the host to log. Any refusal
+or failure leaves the request uncacheable.
 
 A definition also says how its result is shown:
 
@@ -173,19 +179,29 @@ actions, the base path of the page's links, a fragment cache. It goes in this or
 definition resolved and the query lowered, the budgets, **one data statement**,
 the access callbacks over the rows, the host's budgets again, and the draw by
 the definition's template. The output is an HTML fragment, with the base rows
-it holds, the total, whether the template's budget cut it short, and its render
-key.
+it holds, the total, and its render key. The template's budget for its own work
+is the options' `fuel`, else a default; copying the result into the template is
+paid for beside it.
 
-A refused run says which of three it was, and nothing is cut to fit:
+A refused run says which of four it was, and nothing is cut to fit:
 
 | Refusal | Result | When |
 | --- | --- | --- |
-| not found | `ERR_INVALID`, no text | no such view, unpublished, permission, a field the reader may read on no row used to filter or sort, an argument or sort the view does not take, a view that no longer resolves, a template gone or of another kind |
+| not found | `ERR_INVALID`, no text | no such view, unpublished, permission, a field the reader may read on no row used to filter or sort, a sort the view does not offer, a view that no longer resolves, a template gone or of another kind |
+| bad argument | `ERR_INVALID` | a value that does not read as its argument's type |
 | over budget | `ERR_LIMIT` | more rows than a budget allows |
-| too large | `ERR_LIMIT` | more than one query holds, or a result past what a template can be given |
+| too large | `ERR_LIMIT` | more than one query holds, a result past what a template can be given, more than 8 actions between the definition and the caller, or a page its template's budget stops |
 
 Every not-found is the same answer, so it says nothing about what exists, and
-the permission is decided before anything that can answer `ERR_LIMIT`.
+the permission is decided before anything that can answer `ERR_LIMIT` or a bad
+argument.
+
+A value given under a name that is no argument of the view is ignored. A bad
+argument's text names the argument, and never repeats the value. The run gives
+no row; a page is still drawn with its controls, so that the value can be put
+right, and is returned with the refusal, uncacheable and never kept. A file has
+no body. The value is not treated as absent: that would leave an optional
+filter off and show more than was asked for.
 
 #### Pager, sort and argument controls
 
@@ -226,7 +242,8 @@ preview shows.
 - **JSON** is an array of objects keyed by heading, with `<`, `>`, `&` and
   control bytes escaped. A `json` view two of whose columns have one heading is
   refused when saved and when run.
-- **CSV** is RFC 4180 with a header row. No cell is a formula to a spreadsheet:
+- **CSV** is RFC 4180 with a header row. An empty field that is alone on its
+  line is written `""`, since a blank line reads as no row. No cell is a formula to a spreadsheet:
   a field, a heading included, that starts with `=`, `+`, `-`, `@`, tab, CR,
   LF, NUL, a byte order mark or a full-width `=`, `+`, `-` or `@` begins with an
   added `'`. A negative number is one. A spreadsheet whose separator is not `,`

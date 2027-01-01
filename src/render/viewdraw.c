@@ -825,9 +825,12 @@ GDEFCORE_Result gdefcore_viewdraw(GDEFCORE_Catalog * catalog,
     return rc;
   }
   if (fuel == 0) {
-    fuel = VIEWDRAW_FUEL_BASE +
-           VIEWDRAW_FUEL_PER_NODE * gltang_value_description_nodes(value) +
-           VIEWDRAW_FUEL_PER_BYTE * gltang_value_description_bytes(value);
+    const uint64_t copy =
+        VIEWDRAW_FUEL_PER_NODE * gltang_value_description_nodes(value) +
+        VIEWDRAW_FUEL_PER_BYTE * gltang_value_description_bytes(value);
+    const uint64_t own =
+        query->fuel != 0 ? query->fuel : VIEWDRAW_FUEL_BASE;
+    fuel = own > UINT64_MAX - copy ? UINT64_MAX : own + copy;
   }
   name = query->view->template_name;
   rc = gdefcore_render_described(catalog, query->request, name, strlen(name),

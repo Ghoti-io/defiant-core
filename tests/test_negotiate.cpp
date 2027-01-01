@@ -1113,6 +1113,25 @@ TEST_F(NegotiateRender, AMenuFragmentIsKeptWithItsOwnLinks) {
   EXPECT_EQ(prefixed, Menu(Visit(Ask("/fr/about"))));
 }
 
+/* What a kept fragment was made from is on the request that is given it, so
+ * that what it is made part of is dropped with an erased person. */
+TEST_F(NegotiateRender, AKeptMenuRecordsItsSubjectsOnTheRequest) {
+  GDEFCORE_Request * first = Visit(Ask("/about"));
+  char who[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_id_generate(who));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_request_record_subject(first, who, strlen(who)));
+  const std::string drawn = Menu(first);
+  GDEFCORE_Request * second = Visit(Ask("/about"));
+  ASSERT_EQ(0u, gdefcore_request_subject_count(second));
+  EXPECT_EQ(drawn, Menu(second));
+  ASSERT_EQ(1u, gdefcore_request_subject_count(second));
+  const char * subject = NULL;
+  size_t len = 0;
+  ASSERT_EQ(1, gdefcore_request_subject_at(second, 0, &subject, &len));
+  EXPECT_EQ(who, std::string(subject, len));
+}
+
 TEST_F(NegotiateRender, TheRenderKeyHoldsWhatTheLinksAreWrittenFrom) {
   /* The same language, reached two ways: the links differ. */
   GDEFCORE_Request * prefixed = Visit(Ask("/fr/about"));
@@ -1534,6 +1553,10 @@ class NegotiateSwitcher : public NegotiateRender {
       rc = gdefcore_language_switcher_bind(r, a.Input(), NULL, NULL);
     }
     if (rc == GDEFCORE_OK) {
+      if (subject_ != NULL) {
+        EXPECT_EQ(GDEFCORE_OK,
+            gdefcore_request_record_subject(r, subject_, strlen(subject_)));
+      }
       rc = gdefcore_render_widget(catalog_, routes_, r, cache_,
           GDEFCORE_WIDGET_LANGUAGE, strlen(GDEFCORE_WIDGET_LANGUAGE), "", 0,
           a.path.data(), a.path.size(), GDEFCORE_RENDER_PAGE_FUEL, &html, &n);
@@ -1549,7 +1572,25 @@ class NegotiateSwitcher : public NegotiateRender {
   static bool Has(const std::string & hay, const char * needle) {
     return hay.find(needle) != std::string::npos;
   }
+
+  const char * subject_ = NULL; /* recorded before the switcher is drawn */
 };
+
+TEST_F(NegotiateSwitcher, AKeptSwitcherRecordsItsSubjectsOnTheRequest) {
+  Ask about("/about");
+  std::string first, second;
+  GDEFCORE_Request * r = NULL;
+  char who[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_id_generate(who));
+  subject_ = who;
+  ASSERT_EQ(GDEFCORE_OK, Draw(about, &first));
+  const size_t kept = gdefcore_fragment_count(cache_);
+  subject_ = NULL;
+  ASSERT_EQ(GDEFCORE_OK, Draw(about, &second, &r));
+  EXPECT_EQ(first, second);
+  ASSERT_EQ(kept, gdefcore_fragment_count(cache_)) << "CONTROL: it was a hit";
+  ASSERT_EQ(1u, gdefcore_request_subject_count(r));
+}
 
 TEST_F(NegotiateSwitcher, ACachedSwitcherIsEachPagesAndEachVisitorsOwn) {
   Ask about("/about");

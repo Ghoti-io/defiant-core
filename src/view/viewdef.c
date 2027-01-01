@@ -681,6 +681,115 @@ GDEFCORE_Result gdefcore_viewdef_published(GDEFCORE_Catalog * catalog,
   return get_as(catalog, GDEFCORE_VIEW_PUBLISHED, name, name_len, out_def);
 }
 
+/* ---- two definitions ----------------------------------------------------- */
+
+static int same_text(const char * a, size_t an, const char * b, size_t bn) {
+  return an == bn && (an == 0 || memcmp(a, b, an) == 0);
+}
+
+#define SAME(field)                                                            \
+  same_text(a->field, a->field##_len, b->field, b->field##_len)
+
+static int same_keys(const GDEFCORE_ViewDef_SortKey * x,
+    const GDEFCORE_ViewDef_SortKey * y, size_t n) {
+  size_t i;
+  for (i = 0; i < n; i++) {
+    const GDEFCORE_ViewDef_SortKey * a = &x[i];
+    const GDEFCORE_ViewDef_SortKey * b = &y[i];
+    if (!SAME(path) || !a->descending != !b->descending) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int same_parts(const GDEFCORE_ViewDef * x, const GDEFCORE_ViewDef * y) {
+  size_t i;
+  size_t k;
+  for (i = 0; i < x->field_count; i++) {
+    const GDEFCORE_ViewDef_Field * a = &x->fields[i];
+    const GDEFCORE_ViewDef_Field * b = &y->fields[i];
+    if (!SAME(path) || !SAME(label)) {
+      return 0;
+    }
+  }
+  for (i = 0; i < x->list_count; i++) {
+    const GDEFCORE_ViewDef_List * a = &x->lists[i];
+    const GDEFCORE_ViewDef_List * b = &y->lists[i];
+    if (!SAME(path) || !SAME(trim) || a->cap != b->cap ||
+        !a->optional != !b->optional || a->sort_count != b->sort_count ||
+        !same_keys(a->sorts, b->sorts, a->sort_count)) {
+      return 0;
+    }
+  }
+  for (i = 0; i < x->filter_count; i++) {
+    const GDEFCORE_ViewDef_Filter * f = &x->filters[i];
+    const GDEFCORE_ViewDef_Filter * g = &y->filters[i];
+    if (!same_text(f->condition, f->condition_len, g->condition,
+            g->condition_len) ||
+        !same_text(f->name, f->name_len, g->name, g->name_len) ||
+        !f->optional != !g->optional ||
+        f->binding_count != g->binding_count) {
+      return 0;
+    }
+    for (k = 0; k < f->binding_count; k++) {
+      const GDEFCORE_ViewDef_Binding * a = &f->bindings[k];
+      const GDEFCORE_ViewDef_Binding * b = &g->bindings[k];
+      if (!SAME(param) || !SAME(arg) || !SAME(constant)) {
+        return 0;
+      }
+    }
+  }
+  for (i = 0; i < x->sort_count; i++) {
+    const GDEFCORE_ViewDef_Sort * a = &x->sorts[i];
+    const GDEFCORE_ViewDef_Sort * b = &y->sorts[i];
+    if (!SAME(name) || !SAME(label) || a->key_count != b->key_count ||
+        !same_keys(a->keys, b->keys, a->key_count)) {
+      return 0;
+    }
+  }
+  for (i = 0; i < x->arg_count; i++) {
+    const GDEFCORE_ViewDef_Arg * a = &x->args[i];
+    const GDEFCORE_ViewDef_Arg * b = &y->args[i];
+    if (!SAME(name) || !SAME(value) || a->source != b->source) {
+      return 0;
+    }
+  }
+  for (i = 0; i < x->rule_count; i++) {
+    const GDEFCORE_ViewDef_PathRule * a = &x->rules[i];
+    const GDEFCORE_ViewDef_PathRule * b = &y->rules[i];
+    if (!SAME(path) || !a->unchecked != !b->unchecked ||
+        !a->unpublished != !b->unpublished) {
+      return 0;
+    }
+  }
+  for (i = 0; i < x->action_count; i++) {
+    const GDEFCORE_ViewDef_Action * a = &x->actions[i];
+    const GDEFCORE_ViewDef_Action * b = &y->actions[i];
+    if (!SAME(name)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+int gdefcore_viewdef_same(const GDEFCORE_ViewDef * a,
+    const GDEFCORE_ViewDef * b) {
+  if (a == NULL || b == NULL || a->size != sizeof *a || b->size != sizeof *b) {
+    return 0;
+  }
+  return SAME(name) && SAME(base) && SAME(permission) && SAME(template_name) &&
+         a->page_size == b->page_size && a->format == b->format &&
+         !a->unchecked == !b->unchecked && a->field_count == b->field_count &&
+         a->list_count == b->list_count &&
+         a->filter_count == b->filter_count &&
+         a->sort_count == b->sort_count && a->arg_count == b->arg_count &&
+         a->rule_count == b->rule_count &&
+         a->action_count == b->action_count && same_parts(a, b);
+}
+
+#undef SAME
+
 void gdefcore_viewdef_names_free(GDEFCORE_Catalog * catalog, char ** names,
     size_t count) {
   size_t i;

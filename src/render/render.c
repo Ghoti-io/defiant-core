@@ -2647,23 +2647,48 @@ static GDEFCORE_Result render_module_widget(GDEFCORE_Catalog * catalog,
   return empty_html(catalog, html, html_len);
 }
 
+/* Add @p view to the request's note @p name, a list of view names separated
+ * by commas, for the host to log. One that no longer fits is left out. */
+static GDEFCORE_Result note_view(GDEFCORE_Request * request,
+    const char * name, const char * view, size_t view_len) {
+  char list[512];
+  size_t n = 0;
+  size_t had = 0;
+  const char * old = gdefcore_request_note(request, name, strlen(name), &had);
+  if (old != NULL && had < sizeof list) {
+    memcpy(list, old, had);
+    n = had;
+  }
+  if (view_len >= sizeof list - n) {
+    return GDEFCORE_OK;
+  }
+  if (n > 0) {
+    list[n++] = ',';
+  }
+  memcpy(list + n, view, view_len);
+  return gdefcore_request_set_note(request, name, strlen(name), list,
+      n + view_len);
+}
+
 /*
  * The view widget. The placement's target names a stored view; its published
  * revision is run for this request's principal (viewrun.h), as a page with no
  * controls whatever its format, and drawn with the template the definition
- * names. A view that is not there or not for this reader, and one with no row
- * to show, draws nothing at all, with no heading and no word about why: a
- * view that went away degrades the page and never refuses it. One too large
- * to show draws nothing too, and notes that on the request. No fragment cache
- * is given, so the rows are read on every render.
+ * names, whose own work has the layout's budget. A view that is not there or
+ * not for this reader, and one with no row to show, draws nothing at all, with
+ * no heading and no word about why: a view that went away degrades the page
+ * and never refuses it. One too large to show, or one that failed, draws
+ * nothing too, and is noted on the request. Any refusal or failure leaves the
+ * request uncacheable, since what is around the hole must not be kept with it.
+ * No fragment cache is given, so the rows are read on every render.
  */
 static GDEFCORE_Result render_view_widget(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * view, size_t view_len,
-    char ** html, size_t * html_len) {
-  static const char kRefused[] = "defiant.view.refused";
+    uint64_t fuel, char ** html, size_t * html_len) {
   GDEFCORE_ViewRun_Options options;
   GDEFCORE_ViewRun_Result run;
   GDEFCORE_Result rc;
+  const char * note = NULL;
   int refusal;
   if (view_len == 0) {
     return empty_html(catalog, html, html_len);
@@ -2671,6 +2696,7 @@ static GDEFCORE_Result render_view_widget(GDEFCORE_Catalog * catalog,
   memset(&options, 0, sizeof options);
   options.size = sizeof options;
   options.as_page = 1;
+  options.fuel = fuel;
   memset(&run, 0, sizeof run);
   run.size = sizeof run;
   rc = gdefcore_viewrun(catalog, request, view, view_len, &options, &run);
@@ -2687,17 +2713,18 @@ static GDEFCORE_Result render_view_widget(GDEFCORE_Catalog * catalog,
   if (rc == GDEFCORE_ERR_OOM) {
     return rc;
   }
-  if (refusal == GDEFCORE_VIEWRUN_OVER_BUDGET ||
-      refusal == GDEFCORE_VIEWRUN_TOO_LARGE) {
-    rc = gdefcore_request_set_note(request, kRefused, sizeof kRefused - 1,
-        view, view_len);
-    if (rc == GDEFCORE_ERR_OOM) {
-      return rc;
+  if (rc != GDEFCORE_OK) {
+    gdefcore_request_mark_uncacheable(request);
+    if (refusal == GDEFCORE_VIEWRUN_OVER_BUDGET ||
+        refusal == GDEFCORE_VIEWRUN_TOO_LARGE) {
+      note = "defiant.view.refused";
+    } else if (refusal != GDEFCORE_VIEWRUN_NOT_FOUND) {
+      note = "defiant.view.failed";
     }
   }
-  /* A hole left by a failure must not be kept with what is around it. */
-  if (rc != GDEFCORE_OK && refusal != GDEFCORE_VIEWRUN_NOT_FOUND) {
-    gdefcore_request_mark_uncacheable(request);
+  if (note != NULL &&
+      note_view(request, note, view, view_len) == GDEFCORE_ERR_OOM) {
+    return GDEFCORE_ERR_OOM;
   }
   return empty_html(catalog, html, html_len);
 }
@@ -2899,7 +2926,7 @@ static GDEFCORE_Result render_widget_at(GDEFCORE_Catalog * catalog,
     return render_language(catalog, request, nav, tmpl, tmpl_len, fuel, html,
         html_len);
   case 9:
-    return render_view_widget(catalog, request, target, target_len, html,
+    return render_view_widget(catalog, request, target, target_len, fuel, html,
         html_len);
   default:
     /* Recent posts: the target names the view, `recent` unless said. */
