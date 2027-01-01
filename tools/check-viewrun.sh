@@ -8,7 +8,8 @@
 # gives one answer for everything a reader may not have, keeps no page it
 # should not, and gives a personal value to nobody it should not.
 #
-# Runs testViewrun and testViewexport on the real tree, then plants each defect in a COPY of the
+# It first fails if a name of the removed view runner is back in the tree. Then it
+# runs testViewrun and testViewexport on the real tree, then plants each defect in a COPY of the
 # source by an exact text edit and requires the named test to fail:
 #
 #   budget-not-on-the-query       the site's budget never reaches the store
@@ -50,6 +51,7 @@
 #   form-forgets-the-language     the form drops what a query language needs
 #   delete-by-anybody             a view is deleted without the permission
 #   apply-forgets-view-edit       nor does the apply ask for it
+#   principal-argument-from-caller  a caller names the principal argument
 #
 # Usage: check-viewrun.sh <make> <build-dir> [make args]
 
@@ -57,6 +59,20 @@ set -u
 
 . "$(dirname "$0")/plant-load.sh"
 plant_setup "$@"
+
+# One way to run a view: the removed runner, its header and its stored type do
+# not come back. The names are split here so that this file does not match.
+old_runner='gdefcore_view_''(run|stage)|core\.view''list|GDEFCORE_View_''Def|GDEFCORE_VIEW_''TYPE|defiant-core/view''\.h'
+# CONTROL: the pattern finds what it is for.
+if ! printf '%s\n' 'gdefcore_view_''run(' | grep -qE "$old_runner"; then
+  printf '%s\n' "$(basename "$0"): the search for the old view runner finds nothing" >&2
+  exit 1
+fi
+if hits=$(grep -rnE "$old_runner" include src tests tools); then
+  printf '%s\n' "$hits" >&2
+  printf '%s\n' "$(basename "$0"): the old view runner is named again" >&2
+  exit 1
+fi
 
 plant_control testViewrun '*'
 
@@ -247,6 +263,20 @@ plant two-json-columns-one-label src/view/viewdef_resolve.c testViewexport \
 
 # The controls of a page, and deleting a view.
 D=src/render/viewdraw.c
+# One way to run a view: the removed runner, its header and its stored type do
+# not come back. The names are split here so that this file does not match.
+old_runner='gdefcore_view_''(run|stage)|core\.view''list|GDEFCORE_View_''Def|GDEFCORE_VIEW_''TYPE|defiant-core/view''\.h'
+# CONTROL: the pattern finds what it is for.
+if ! printf '%s\n' 'gdefcore_view_''run(' | grep -qE "$old_runner"; then
+  printf '%s\n' "$(basename "$0"): the search for the old view runner finds nothing" >&2
+  exit 1
+fi
+if hits=$(grep -rnE "$old_runner" include src tests tools); then
+  printf '%s\n' "$hits" >&2
+  printf '%s\n' "$(basename "$0"): the old view runner is named again" >&2
+  exit 1
+fi
+
 plant_control testViewrun '*'
 
 plant nav-carries-a-fixed-argument "$D" testViewrun \
@@ -286,5 +316,12 @@ plant apply-forgets-view-edit src/view/viewdef.c testViewrun \
   '    if (!gdefcore_view_may_edit(gdefcore_changeset_catalog(changeset),
             request)) {' \
   '    if (0) {'
+
+plant principal-argument-from-caller src/view/viewdef_resolve.c testViewrun \
+  "$T.ThePrincipalArgumentIsTheRequestsOwnAndAnonymousIsNoRows/0," \
+  '    if (a->source == GDEFCORE_VIEW_SOURCE_PRINCIPAL) {
+      value = principal;' \
+  '    if (a->source == GDEFCORE_VIEW_SOURCE_PRINCIPAL && count == 0) {
+      value = principal;'
 
 plant_finish

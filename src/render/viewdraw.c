@@ -37,7 +37,7 @@
 
 #include <ghoti.io/defiant-core/access.h>
 #include <ghoti.io/defiant-core/negotiate.h>
-#include <ghoti.io/defiant-core/view.h>
+#include <ghoti.io/defiant-core/viewdef.h>
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/defiant-storage/model.h>
 #include <ghoti.io/security/secret.h>

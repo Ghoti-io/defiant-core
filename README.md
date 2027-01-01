@@ -138,7 +138,7 @@ The headers live under `<ghoti.io/defiant-core/...>`, and
 | I want to... | Header |
 | --- | --- |
 | Define a type of content, save entries, publish, schedule, go back to an old version | [`entity.h`](include/ghoti.io/defiant-core/entity.h) |
-| Keep a list of entries as data, with a filter, sorting and columns | [`view.h`](include/ghoti.io/defiant-core/view.h) |
+| Keep a list of entries as data, with filters, sorting and paths through references | [`viewdef.h`](include/ghoti.io/defiant-core/viewdef.h), [`viewrun.h`](include/ghoti.io/defiant-core/viewrun.h) |
 | Accept uploaded files | [`upload.h`](include/ghoti.io/defiant-core/upload.h) |
 | Check and save what someone typed in a form | [`form.h`](include/ghoti.io/defiant-core/form.h) |
 

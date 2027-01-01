@@ -31,7 +31,6 @@
 
 #include <ghoti.io/defiant-core/access.h>
 #include <ghoti.io/defiant-core/module.h>
-#include <ghoti.io/defiant-core/view.h>
 #include <ghoti.io/defiant-core/viewdef.h>
 
 #include "../access/access_view.h"

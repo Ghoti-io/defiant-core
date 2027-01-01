@@ -13,6 +13,7 @@
 #   closed-field-open          ViewDefs.ClosedTypesAndFieldsAreClosed
 #   governed-field-filterable  ViewDefs.AGovernedFieldIsShownButNeverFilteredOrSorted
 #   empty-argument-is-a-value  ViewDefs.ARequiredFilterWithoutAValueGivesNoRows
+#   operator-table-wrong       ViewDefs.TheOperatorTableIsWhatADefinitionMayCompare
 #
 # `field.x` and `(path "x")` reach a field by one road, so the closed field is
 # one plant and the test asks both ways.
@@ -574,5 +575,12 @@ plant refused-memory-unnoticed src/render/render_ctx.c testViewdraw \
     ctx->refused = 1;' \
   '  if (block == NULL) {
     ctx->refused = 0;'
+
+# The table that tells an editor what a boolean may be compared with is not what
+# a definition is accepted with.
+plant operator-table-wrong src/view/viewdef.c testViewdef \
+  'ViewDefs.TheOperatorTableIsWhatADefinitionMayCompare' \
+  'static const char * const kOpsBool[] = {"=", "!=", "in", NULL};' \
+  'static const char * const kOpsBool[] = {"=", "!=", NULL};'
 
 plant_finish

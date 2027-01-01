@@ -178,6 +178,60 @@ TEST_F(ViewDefs, PathsThatAreRefusedNameThePathAndTheReason) {
   }
 }
 
+/* The table that tells an editor what a field of each kind may be compared with
+ * is what a definition is accepted with. */
+TEST_F(ViewDefs, TheOperatorTableIsWhatADefinitionMayCompare) {
+  static const char * const tag[] = {"site.tag"};
+  static const size_t tag_len[] = {8};
+  const struct {
+    const char * field;
+    int type;
+    const char * constant;
+  } kinds[] = {
+      {"t", GDEFSTOR_FIELD_TEXT, "\"a\""},
+      {"i", GDEFSTOR_FIELD_INTEGER, "\"1\""},
+      {"n", GDEFSTOR_FIELD_DECIMAL, "\"1.50\""},
+      {"x", GDEFSTOR_FIELD_FLOAT, "\"1.5\""},
+      {"b", GDEFSTOR_FIELD_BOOLEAN, "\"true\""},
+      {"d", GDEFSTOR_FIELD_DATE, "\"2025-10-17\""},
+      {"s", GDEFSTOR_FIELD_DATETIME, "\"2025-10-09T08:53:20Z\""},
+      {"r", GDEFSTOR_FIELD_REFERENCE, "\"x\""},
+  };
+  std::vector<GDEFCORE_Field> fields;
+  for (const auto & k : kinds) {
+    GDEFCORE_Field f = k.type == GDEFSTOR_FIELD_REFERENCE
+                           ? Ref(k.field, tag, tag_len, 1)
+                           : Typed(k.field, k.type);
+    if (k.type == GDEFSTOR_FIELD_DECIMAL) {
+      f.scale = 2;
+    }
+    fields.push_back(f);
+  }
+  Define("site.kinds", fields);
+  for (const auto & k : kinds) {
+    size_t n = 0;
+    const char * const * ops = gdefcore_view_operators(k.type, &n);
+    ASSERT_NE(0u, n) << k.field;
+    for (const char * op : {"=", "!=", "<", "<=", ">", ">=", "in", "contains",
+             "starts-with"}) {
+      bool listed = false;
+      for (size_t i = 0; i < n; i++) {
+        listed = listed || strcmp(ops[i], op) == 0;
+      }
+      const std::string path = std::string("(path \"") + k.field + "\")";
+      V v;
+      v.base = "site.kinds";
+      v.fields = {k.field};
+      v.filters.clear();
+      v.Filter(strcmp(op, "in") == 0
+                   ? "(in " + path + " (" + k.constant + "))"
+                   : std::string("(") + op + " " + path + " " + k.constant + ")");
+      const std::string why = Why(v);
+      EXPECT_EQ(listed, why.empty()) << k.field << " " << op << ": " << why;
+    }
+  }
+}
+
 TEST_F(ViewDefs, ClosedTypesAndFieldsAreClosed) {
   V v;
   v.base = "core.relation_row";
@@ -1532,6 +1586,17 @@ TEST_F(StoredViews, ARefusedDefinitionStoresNothingAndSaysWhy) {
   EXPECT_NE(std::string::npos, why.find("View `broken`: ")) << why;
   EXPECT_NE(std::string::npos, why.find("there is no field `nothing`")) << why;
   EXPECT_TRUE(Names().empty());
+}
+
+TEST_F(StoredViews, ASaveNeedsTheTypedConfirmationOfAConfigurationChange) {
+  const V v = Named_("plain");
+  Built built(v);
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &built.def));
+  EXPECT_NE(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  EXPECT_TRUE(Names().empty());
+  EXPECT_EQ("", Apply(cs));
+  EXPECT_EQ(std::vector<std::string>{v.name}, Names());
 }
 
 TEST_F(StoredViews, OnlyARequestThatMayEditViewsWritesOne) {

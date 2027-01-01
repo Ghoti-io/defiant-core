@@ -196,6 +196,72 @@ TEST_P(ViewRun, EveryNotFoundIsTheSameAnswer) {
   }
 }
 
+TEST_P(ViewRun, AnArgumentValueIsAValueAndNeverPartOfAFilter) {
+  const std::string quoted = "has \"quote\" and \\ slash";
+  Make("blog.post", {{"title", {quoted}}, {"rank", {"3"}}});
+  V v = Posts();
+  v.args = {{"t", GDEFCORE_VIEW_SOURCE_EXPOSED, "first"}};
+  v.Filter("(= field.title $t)");
+  /* The default is used when the caller gave none. */
+  Out o = RunDef(v, As(reader_));
+  IsDrawn(o);
+  EXPECT_EQ(1u, o.total);
+  /* A value that tries to close a constant and add a clause is only a title
+   * nobody has. */
+  for (const char * evil : {"x\") (or true", "x\" ) (= field.rank \"1",
+           "first\" (= field.rank \"2\")", "\\", "\\\"", "a\\\"b", "$t"}) {
+    Ask a = As(reader_);
+    a.args = {{"t", evil}};
+    o = RunDef(v, a);
+    IsDrawn(o);
+    EXPECT_EQ(0u, o.total) << evil;
+  }
+  /* A title that holds a quote and a backslash is matched exactly. */
+  Ask a = As(reader_);
+  a.args = {{"t", quoted}};
+  o = RunDef(v, a);
+  IsDrawn(o);
+  EXPECT_EQ(1u, o.total);
+  /* A `$` inside a quoted constant of the filter is that constant's own. */
+  V literal = Posts();
+  literal.Filter("(= field.title \"$t\")");
+  o = RunDef(literal, As(reader_));
+  IsDrawn(o);
+  EXPECT_EQ(0u, o.total);
+}
+
+TEST_P(ViewRun, ThePrincipalArgumentIsTheRequestsOwnAndAnonymousIsNoRows) {
+  for (const char * l : {"Read blog.tag", "Read blog.post"}) {
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_access_grant(catalog_, "anonymous", 9, l, strlen(l),
+            GDEFCORE_ACCESS_CONFIRM_ANONYMOUS,
+            strlen(GDEFCORE_ACCESS_CONFIRM_ANONYMOUS)));
+  }
+  Make("blog.post", {{"title", {"own"}}}, reader_);
+  /* CONTROL: anyone may read the three posts. */
+  Out o = RunDef(Posts(), As(""));
+  IsDrawn(o);
+  EXPECT_EQ(3u, o.total);
+  V v = Posts();
+  v.args = {{"me", GDEFCORE_VIEW_SOURCE_PRINCIPAL, ""}};
+  v.Filter("(= creator $me)");
+  o = RunDef(v, As(reader_));
+  IsDrawn(o);
+  EXPECT_EQ(1u, o.total);
+  /* A caller cannot name the principal: a value of that name is not read. */
+  for (const std::string & who : {boss_, std::string()}) {
+    Ask a = As(who);
+    a.args = {{"me", reader_}};
+    o = RunDef(v, a);
+    IsDrawn(o);
+    EXPECT_EQ(0u, o.total) << who;
+    /* Nor does no value at all, which for no principal is no rows. */
+    o = RunDef(v, As(who));
+    IsDrawn(o);
+    EXPECT_EQ(0u, o.total) << who;
+  }
+}
+
 TEST_P(ViewRun, OverTheRowBudgetIsRefusedAndNeverCut) {
   Store(Posts());
   char * value = NULL;

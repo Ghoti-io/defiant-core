@@ -44,7 +44,6 @@
 #include <ghoti.io/defiant-core/layoutedit.h>
 #include <ghoti.io/defiant-core/layoutwhy.h>
 #include <ghoti.io/defiant-core/structure.h>
-#include <ghoti.io/defiant-core/view.h>
 #include <ghoti.io/defiant-core/viewdef.h>
 #include <ghoti.io/defiant-core/viewrun.h>
 #include <ghoti.io/defiant-core/upload.h>

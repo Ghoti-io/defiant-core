@@ -46,7 +46,6 @@
 #include <ghoti.io/defiant-core/request.h>
 #include <ghoti.io/defiant-core/settings.h>
 #include <ghoti.io/defiant-core/template.h>
-#include <ghoti.io/defiant-core/view.h>
 #include <ghoti.io/defiant-core/viewrun.h>
 #include <ghoti.io/defiant-core/viewdef.h>
 #include <ghoti.io/cutil/allocator.h>
@@ -134,12 +133,6 @@ static const char kSiteNameBody[] =
     "<% if (tagline != \"\") { %><span class=\"tagline\"><%= tagline %></span>"
     "<% } %>";
 static const char kTitleBody[] = "<% use title; %><h1><%= title %></h1>";
-static const char kViewListBody[] =
-    "<% use view; %><table class=\"view\"><thead><tr>"
-    "<% for (column : view.columns) { %><th><%= column %></th><% } %>"
-    "</tr></thead><tbody><% for (row : view.rows) { %><tr>"
-    "<% for (cell : row.cells) { %><td><%= cell %></td><% } %></tr><% } %>"
-    "</tbody></table>";
 /*
  * The two templates of a view's result (viewdraw.c). They read nothing but
  * `columns` and `rows`, so they draw any definition. A result with no rows
@@ -302,13 +295,6 @@ static const char * const kLanguageVars[] = {
     "href (the page written for it), post (whether it is posted to /language), "
     "to (the page, without a language) and token (a signed-in person's).",
     "account text /account/language for a signed-in person, else empty."};
-
-/* The view widget's kind reads one structure: the view's columns and rows. */
-static const char * const kViewListVars[] = {
-    "view structure The page of a stored view the viewer may see: a map with "
-    "total (how many rows match), columns (the headings, in order) and rows "
-    "(each a map with id and cells, the formatted values in column order). "
-    "Every text is escaped by the engine."};
 
 /* The kind that draws a view definition's result (viewdraw.h). */
 static const char * const kViewResultVars[] = {
@@ -4176,13 +4162,6 @@ static GDEFCORE_Result write_kit(GDEFCORE_Catalog * catalog) {
     rc = ensure_template(catalog, "messages", kMessagesBody, "core.messages");
   }
   if (rc == GDEFCORE_OK) {
-    rc = ensure_kind(catalog, "core.viewlist", "View list", kViewListVars, 1,
-        NULL, 0);
-  }
-  if (rc == GDEFCORE_OK) {
-    rc = ensure_template(catalog, "viewlist", kViewListBody, "core.viewlist");
-  }
-  if (rc == GDEFCORE_OK) {
     rc = ensure_kind(catalog, "core.viewresult", "View result", kViewResultVars,
         1, kViewResultFns, 5);
   }
@@ -4216,9 +4195,6 @@ static GDEFCORE_Result write_kit(GDEFCORE_Catalog * catalog) {
   }
   if (rc == GDEFCORE_OK) {
     /* The type a stored view is kept as. */
-    rc = gdefcore_view_declare(catalog);
-  }
-  if (rc == GDEFCORE_OK) {
     rc = gdefcore_viewdef_declare(catalog);
   }
   if (rc == GDEFCORE_OK) {

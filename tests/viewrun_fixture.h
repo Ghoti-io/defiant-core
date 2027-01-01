@@ -96,15 +96,17 @@ class ViewRun : public vdfx::ViewDefFixture,
             Ref("related", post, post_len, 1, 1)});
   }
 
-  /* A published record of @p type. */
-  std::string Make(const char * type, const Content & content) {
+  /* A published record of @p type, by @p maker or by nobody. */
+  std::string Make(const char * type, const Content & content,
+      const std::string & maker = std::string()) {
     char id[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
     GDEFCORE_Changeset * cs = NULL;
     GDEFCORE_Tree * tree = NULL;
     EXPECT_EQ(GDEFCORE_OK,
         gdefcore_entity_create(catalog_, type, strlen(type), id, NULL));
     EXPECT_EQ(GDEFCORE_OK,
-        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+        gdefcore_changeset_prepare(catalog_,
+            maker.empty() ? NULL : maker.data(), maker.size(), &cs));
     EXPECT_EQ(GDEFCORE_OK, gdefcore_tree_create(catalog_, &tree));
     for (const auto & f : content) {
       for (const std::string & v : f.second) {

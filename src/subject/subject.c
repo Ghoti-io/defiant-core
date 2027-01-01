@@ -38,7 +38,6 @@
 /* clock_gettime(): timespec_get() is not declared on every target. */
 #define _POSIX_C_SOURCE 200809L
 
-#include <ghoti.io/defiant-core/view.h>
 #include <ghoti.io/defiant-core/viewdef.h>
 #include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/subject.h>

@@ -411,37 +411,8 @@ struct World {
   }
 };
 
-/** A stored view of the notes (title, sorted by title), as the sweep and the
- * oracle run it for a principal who may see nothing: both worlds hold it. */
-inline void SaveNotesView(Site & s) {
-  GDEFCORE_View_Column col;
-  GDEFCORE_View_Def def;
-  GDEFCORE_Changeset * cs = NULL;
-  memset(&col, 0, sizeof col);
-  col.size = sizeof col;
-  col.field = "title";
-  col.field_len = 5;
-  memset(&def, 0, sizeof def);
-  def.size = sizeof def;
-  def.name = "oracle-notes";
-  def.name_len = 12;
-  def.type = "site.note";
-  def.type_len = 9;
-  def.sort = "title";
-  def.sort_len = 5;
-  def.columns = &col;
-  def.column_count = 1;
-  def.format = GDEFCORE_VIEW_FORMAT_JSON;
-  def.limit = 50;
-  EXPECT_EQ(GDEFCORE_OK, gdefcore_view_declare(s.catalog));
-  EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(s.catalog, NULL, 0, &cs));
-  EXPECT_EQ(GDEFCORE_OK, gdefcore_view_stage(cs, &def));
-  EXPECT_EQ(GDEFCORE_OK,
-      gdefcore_changeset_apply(cs, GDEFCORE_VIEW_TYPE, strlen(GDEFCORE_VIEW_TYPE)));
-  gdefcore_changeset_destroy(cs);
-}
-
-/** The same notes as a view definition, which gdefcore_viewrun() runs. */
+/** A stored view of the notes (title), as the sweep and the oracle run it for
+ * a principal who may see nothing: both worlds hold it. */
 inline void SaveNotesViewDef(Site & s) {
   GDEFCORE_ViewDef def;
   GDEFCORE_ViewDef_Field field = {sizeof field, "title", 5, NULL, 0};
@@ -479,7 +450,6 @@ inline void BuildS(World * w, bool with_hidden) {
   s.Role("readers");
   s.Grant("readers", "Read notes");
   s.InstallKit();
-  SaveNotesView(s);
   SaveNotesViewDef(s);
   w->posts = true;
   s.Login();
@@ -918,33 +888,6 @@ inline std::string ViewRunLine(World & w, const std::string & who) {
     gdefcore_viewrun_result_free(w.site.catalog, &r);
   }
   gdefcore_viewdef_def_free(def);
-  return out + Diag(w, fresh.req);
-}
-
-/** What the stored notes view gives @p who: the rows, the total, the text. */
-inline std::string ViewLine(World & w, const std::string & who) {
-  Fresh fresh(w, who);
-  GDEFCORE_View_Result * res = (GDEFCORE_View_Result *)0x1;
-  std::string out;
-  GDEFCORE_Result rc;
-  Note("gdefcore_view_run");
-  rc = gdefcore_view_run(w.site.catalog, fresh.req, "oracle-notes", 12, NULL, 0, 0,
-      &res);
-  out = "rc=" + Rc(rc);
-  if (rc != GDEFCORE_OK) {
-    return out + (res == NULL ? " null" : " set") + Diag(w, fresh.req);
-  }
-  out += " rows=" + std::to_string(gdefcore_view_result_rows(res)) +
-         " total=" + std::to_string(gdefcore_view_result_total(res));
-  {
-    char * text = NULL;
-    size_t n = 0;
-    if (gdefcore_view_result_text(w.site.catalog, res, &text, &n) == GDEFCORE_OK) {
-      out += " text=" + std::string(text, n);
-      gdefcore_text_free(w.site.catalog, text);
-    }
-  }
-  gdefcore_view_result_free(res);
   return out + Diag(w, fresh.req);
 }
 
@@ -1544,7 +1487,6 @@ inline Obs Observe(World & w, const std::string & who, const Ask & ask) {
   {
     std::string notes = "site.note";
     o.kv["g:list.notes"] = ListLine(w, who, "site.note", NULL, "", NULL);
-    o.kv["g:view.notes"] = ViewLine(w, who);
     o.kv["g:viewrun.notes"] = ViewRunLine(w, who);
     o.kv["g:list.notes.fr"] = ListLine(w, who, "site.note", NULL, "", NULL, "fr");
     for (i = 0; i < w.titles.size(); i++) {

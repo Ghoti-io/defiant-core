@@ -111,10 +111,11 @@ extern "C" {
 /** @brief The language switcher: the languages a visitor may choose
  * (gdefcore_language_switcher_bind()). Its template kind is `core.language`. */
 #define GDEFCORE_WIDGET_LANGUAGE "core.language_switcher"
-/** A stored view (view.h) drawn as a table: the placement's target is the
- * view's name. It shows the rows the viewer may see and nothing, not even a
- * heading, when there are none, when the view is not there or does not
- * validate: a view that went away degrades the page and never refuses it. */
+/** A published view definition (viewdef.h), run for the viewer and drawn with
+ * its template: the placement's target is the view's name. It shows the rows
+ * the viewer may see and nothing, not even a heading, when there are none or
+ * when the run is refused: a view that went away degrades the page and never
+ * refuses it. */
 #define GDEFCORE_WIDGET_VIEW "view"
 
 /** How many widget types are built in (the menu, tabs and breadcrumbs of

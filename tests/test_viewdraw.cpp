@@ -42,7 +42,6 @@ extern "C" {
 #include <ghoti.io/defiant-core/relation.h>
 #include <ghoti.io/lang-tang/execution.h>
 
-#include <ghoti.io/defiant-core/view.h>
 
 #include <ghoti.io/defiant-storage/model.h>
 
@@ -975,72 +974,16 @@ TEST_P(ViewDraw, TheDefaultsDrawEveryShapeAndKeepTextInert) {
   }
 }
 
-/* Each formatter of the old runner, written in Tang, gives the old runner's
- * cell for the same ASCII value, an empty one included. These are the examples
- * of documentation/templates.md. */
-TEST_P(ViewDraw, EachOldFormatterIsWrittenInTang) {
-  ASSERT_EQ(GDEFCORE_OK, gdefcore_view_declare(catalog_));
+/* A column's value written the ways a template can write it: as it is, in
+ * upper or lower case, cut short, as yes or no, as a date, counted or joined.
+ * These are the examples of documentation/templates.md. */
+TEST_P(ViewDraw, TheFormatsAreWrittenInTang) {
   Make("blog.post",
       {{"title", {"Alpha beta"}}, {"featured", {"true"}},
           {"day", {"2026-03-04"}}, {"at", {"2026-03-04T05:06:07Z"}},
           {"keywords", {"one", "two", "three"}}});
   Make("blog.post", {{"title", {"Cd"}}, {"featured", {"false"}}});
   Make("blog.post", {{"title", {"Ef"}}});
-  static const struct {
-    const char * field, * formatter;
-  } kColumns[] = {{"title", "raw"}, {"title", "upper"}, {"title", "lower"},
-      {"title", "truncate-3"}, {"featured", "raw"}, {"featured", "yesno"},
-      {"day", "date"}, {"at", "date"}, {"keywords", "count"},
-      {"keywords", "join"}};
-  const size_t n = sizeof kColumns / sizeof kColumns[0];
-  std::vector<GDEFCORE_View_Column> columns(n);
-  /* Two columns may not share a heading. */
-  std::vector<std::string> headings(n);
-  for (size_t i = 0; i < n; i++) {
-    headings[i] = "c" + std::to_string(i);
-    memset(&columns[i], 0, sizeof columns[i]);
-    columns[i].size = sizeof columns[i];
-    columns[i].field = kColumns[i].field;
-    columns[i].field_len = strlen(kColumns[i].field);
-    columns[i].formatter = kColumns[i].formatter;
-    columns[i].formatter_len = strlen(kColumns[i].formatter);
-    columns[i].label = headings[i].data();
-    columns[i].label_len = headings[i].size();
-  }
-  GDEFCORE_View_Def old;
-  memset(&old, 0, sizeof old);
-  old.size = sizeof old;
-  old.name = "old";
-  old.name_len = 3;
-  old.type = "blog.post";
-  old.type_len = 9;
-  old.sort = "title";
-  old.sort_len = 5;
-  old.columns = columns.data();
-  old.column_count = n;
-  old.format = GDEFCORE_VIEW_FORMAT_TABLE;
-  old.limit = 50;
-  GDEFCORE_Changeset * cs = NULL;
-  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
-  ASSERT_EQ(GDEFCORE_OK, gdefcore_view_stage(cs, &old));
-  ASSERT_EQ(GDEFCORE_OK,
-      gdefcore_changeset_apply(cs, GDEFCORE_VIEW_TYPE,
-          strlen(GDEFCORE_VIEW_TYPE)));
-  gdefcore_changeset_destroy(cs);
-  GDEFCORE_View_Result * r = NULL;
-  ASSERT_EQ(GDEFCORE_OK,
-      gdefcore_view_run(catalog_, Req(reader_), "old", 3, NULL, 0, 0, &r));
-  std::string want;
-  ASSERT_EQ(5u, gdefcore_view_result_rows(r));
-  for (size_t row = 0; row < gdefcore_view_result_rows(r); row++) {
-    for (size_t c = 0; c < n; c++) {
-      size_t len = 0;
-      const char * cell = gdefcore_view_result_cell(r, row, c, &len);
-      want += std::string(cell, len) + "|";
-    }
-    want += "\n";
-  }
-  gdefcore_view_result_free(r);
   Template("formats",
       "<% use view; use upper; use lower;\n"
       "for (row : view.rows) {\n"
@@ -1073,11 +1016,14 @@ TEST_P(ViewDraw, EachOldFormatterIsWrittenInTang) {
   v.template_name = "formats";
   Drawn d = Run(v);
   ASSERT_EQ(GDEFCORE_OK, d.result) << d.why;
-  EXPECT_EQ(want, d.html);
-  /* CONTROL: the cut, the yes and the count are there to be compared. */
-  EXPECT_NE(std::string::npos, want.find("Alp...|true|yes|2026-03-04|"));
-  EXPECT_NE(std::string::npos, want.find("|3|one, two, three|"));
-  EXPECT_NE(std::string::npos, want.find("Ef|EF|ef|Ef||||"));
+  EXPECT_EQ(
+      "Alpha beta|ALPHA BETA|alpha beta|Alp...|true|yes|2026-03-04|"
+      "2026-03-04|3|one, two, three|\n"
+      "Cd|CD|cd|Cd|false|no|||0||\n"
+      "Ef|EF|ef|Ef|||||0||\n"
+      "p0|P0|p0|p0|true|yes|2026-01-02|2026-01-02|2|k1, k2|\n"
+      "p1|P1|p1|p1|false|no|||0||\n",
+      d.html);
   Drop(&d);
 }
 
