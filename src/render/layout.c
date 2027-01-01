@@ -76,7 +76,7 @@ static const Builtin kBuiltin[GDEFCORE_LAYOUT_BUILTIN_WIDGETS] = {
     {GDEFCORE_WIDGET_BREADCRUMBS, "core.breadcrumbs", "breadcrumbs"},
     {GDEFCORE_WIDGET_MESSAGES, "core.messages", "messages"},
     {GDEFCORE_WIDGET_RECENT, "core.pane", "recent"},
-    {GDEFCORE_WIDGET_VIEW, "core.viewlist", "viewlist"},
+    {GDEFCORE_WIDGET_VIEW, "core.viewresult", "view-table"},
     {GDEFCORE_WIDGET_LANGUAGE, "core.language", "language"},
 };
 

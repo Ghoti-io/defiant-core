@@ -86,6 +86,83 @@ const char * const * gdefcore_view_operators(int field_type, size_t * out_count)
   return t;
 }
 
+/* ---- who may write one -------------------------------------------------- */
+
+static GDEFCORE_Result declare_permission(GDEFCORE_Catalog * catalog,
+    const char * label, const char * action) {
+  GDEFCORE_Permission perm;
+  memset(&perm, 0, sizeof perm);
+  perm.size = sizeof perm;
+  perm.label = label;
+  perm.label_len = strlen(label);
+  perm.module_name = "core";
+  perm.module_name_len = 4;
+  perm.action = action;
+  perm.action_len = strlen(action);
+  perm.condition = GDEFCORE_ACCESS_ANY;
+  perm.type_name = kType;
+  perm.type_name_len = sizeof kType - 1;
+  return gdefcore_access_declare(catalog, &perm);
+}
+
+GDEFCORE_Result gdefcore_view_declare_edit(GDEFCORE_Catalog * catalog) {
+  GDEFCORE_Result rc;
+  if (catalog == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  rc = declare_permission(catalog, GDEFCORE_VIEW_EDIT_LABEL,
+      GDEFCORE_VIEW_EDIT);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  /* Writing a stored view with access checks off. */
+  return declare_permission(catalog, GDEFCORE_VIEW_UNCHECKED_LABEL,
+      GDEFCORE_VIEW_UNCHECKED);
+}
+
+int gdefcore_view_may_edit(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request) {
+  if (catalog == NULL || request == NULL) {
+    return 0;
+  }
+  return gdefcore_access_permits(catalog, request, GDEFCORE_VIEW_EDIT,
+      sizeof GDEFCORE_VIEW_EDIT - 1) != 0;
+}
+
+GDEFCORE_Result gdefcore_view_authorize(GDEFCORE_Changeset * changeset,
+    GDEFCORE_Request * request) {
+  static const char kNotAllowed[] = "That edit is not allowed.";
+  size_t touched;
+  size_t i;
+  if (changeset == NULL || request == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  touched = gdefcore_changeset_touched_count(changeset);
+  for (i = 0; i < touched; i++) {
+    const char * id = NULL;
+    size_t id_len = 0;
+    const char * type = NULL;
+    size_t type_len = 0;
+    int op = 0;
+    if (gdefcore_changeset_touched_at(changeset, i, &id, &id_len, &type,
+            &type_len, &op) != GDEFCORE_OK ||
+        !(gdefcore_ent_span_eq(type, type_len, kType, sizeof kType - 1) ||
+            gdefcore_ent_span_eq(type, type_len, GDEFCORE_VIEW_TYPE,
+                sizeof GDEFCORE_VIEW_TYPE - 1))) {
+      continue;
+    }
+    if (!gdefcore_view_may_edit(gdefcore_changeset_catalog(changeset),
+            request)) {
+      (void)gdefcore_changeset_set_refusal(changeset, kNotAllowed,
+          sizeof kNotAllowed - 1);
+      return GDEFCORE_ERR_INVALID;
+    }
+    /* Who may write one with access checks off is a further question. */
+    return gdefcore_viewdef_authorize(changeset, request);
+  }
+  return GDEFCORE_OK;
+}
+
 /* ---- the type ----------------------------------------------------------- */
 
 static void text_field(GDEFCORE_Field * f, const char * name, int required) {

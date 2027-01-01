@@ -47,6 +47,7 @@
 #include <ghoti.io/defiant-core/settings.h>
 #include <ghoti.io/defiant-core/template.h>
 #include <ghoti.io/defiant-core/view.h>
+#include <ghoti.io/defiant-core/viewrun.h>
 #include <ghoti.io/defiant-core/viewdef.h>
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/cutil/fiber.h>
@@ -2660,131 +2661,59 @@ static GDEFCORE_Result render_module_widget(GDEFCORE_Catalog * catalog,
   return empty_html(catalog, html, html_len);
 }
 
-/* A stored view as a value: total, columns and rows of cells. Every text is a
- * string of the attribute type, which the template engine escapes on output;
- * nothing here produces markup. */
-static GDEFCORE_Result describe_view(const GDEFCORE_View_Result * res,
-    GLTANG_ValueDescription ** out) {
-  GLTANG_ValueDescription * d = NULL;
-  GLTANG_ValueRef root;
-  GLTANG_ValueRef cols;
-  GLTANG_ValueRef rows;
-  GLTANG_Result lr;
-  size_t ncols = gdefcore_view_result_columns(res);
-  size_t nrows = gdefcore_view_result_rows(res);
-  size_t i;
-  size_t c;
-  *out = NULL;
-  if (gltang_value_description_create(NULL, &d) != GLTANG_OK) {
-    return GDEFCORE_ERR_OOM;
-  }
-  lr = gltang_value_map(d, &root);
-  if (lr == GLTANG_OK) {
-    lr = nav_int(d, root, "total", (int64_t)gdefcore_view_result_total(res));
-  }
-  if (lr == GLTANG_OK) {
-    lr = gltang_value_array(d, &cols);
-  }
-  for (c = 0; lr == GLTANG_OK && c < ncols; c++) {
-    size_t n = 0;
-    const char * label = gdefcore_view_result_label(res, c, &n);
-    GLTANG_ValueRef v;
-    lr = gltang_value_string(d, label == NULL ? "" : label, n,
-        GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE, &v);
-    if (lr == GLTANG_ERR_INVALID) {
-      lr = gltang_value_string(d, "", 0, GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE, &v);
-    }
-    if (lr == GLTANG_OK) {
-      lr = gltang_value_array_push(d, cols, v);
-    }
-  }
-  if (lr == GLTANG_OK) {
-    lr = gltang_value_map_set(d, root, "columns", 7,
-        GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE, cols);
-  }
-  if (lr == GLTANG_OK) {
-    lr = gltang_value_array(d, &rows);
-  }
-  for (i = 0; lr == GLTANG_OK && i < nrows; i++) {
-    GLTANG_ValueRef row;
-    GLTANG_ValueRef cells;
-    const char * id = gdefcore_view_result_id(res, i);
-    lr = gltang_value_map(d, &row);
-    if (lr == GLTANG_OK) {
-      lr = nav_text(d, row, "id", id == NULL ? "" : id, id == NULL ? 0 : strlen(id));
-    }
-    if (lr == GLTANG_OK) {
-      lr = gltang_value_array(d, &cells);
-    }
-    for (c = 0; lr == GLTANG_OK && c < ncols; c++) {
-      size_t n = 0;
-      const char * cell = gdefcore_view_result_cell(res, i, c, &n);
-      GLTANG_ValueRef v;
-      lr = gltang_value_string(d, cell == NULL ? "" : cell, n,
-          GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE, &v);
-      if (lr == GLTANG_ERR_INVALID) {
-        lr = gltang_value_string(d, "", 0, GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE, &v);
-      }
-      if (lr == GLTANG_OK) {
-        lr = gltang_value_array_push(d, cells, v);
-      }
-    }
-    if (lr == GLTANG_OK) {
-      lr = gltang_value_map_set(d, row, "cells", 5,
-          GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE, cells);
-    }
-    if (lr == GLTANG_OK) {
-      lr = gltang_value_array_push(d, rows, row);
-    }
-  }
-  if (lr == GLTANG_OK) {
-    lr = gltang_value_map_set(d, root, "rows", 4,
-        GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE, rows);
-  }
-  if (lr == GLTANG_OK) {
-    lr = gltang_value_set_root(d, root);
-  }
-  if (lr != GLTANG_OK) {
-    gltang_value_description_release(d);
-    return lr == GLTANG_ERR_LIMIT ? GDEFCORE_ERR_LIMIT : GDEFCORE_ERR_OOM;
-  }
-  *out = d;
-  return GDEFCORE_OK;
-}
-
 /*
- * The view widget (web content administration, story 7). The placement's
- * target names a stored view; it is run for this request's principal, so the
- * rows are those the access filter lets the viewer see. A view that is not
- * there, no longer validates, or has no row to show draws nothing at all, with
- * no heading and no word about why: a view that went away degrades the page
- * and never refuses it. Nothing is cached: the rows are read on every render,
- * so a change to the view or to its entities shows on the next one.
+ * The view widget. The placement's target names a stored view; its published
+ * revision is run for this request's principal (viewrun.h), as a page with no
+ * controls whatever its format, and drawn with the template the definition
+ * names. A view that is not there or not for this reader, and one with no row
+ * to show, draws nothing at all, with no heading and no word about why: a
+ * view that went away degrades the page and never refuses it. One too large
+ * to show draws nothing too, and notes that on the request. No fragment cache
+ * is given, so the rows are read on every render.
  */
 static GDEFCORE_Result render_view_widget(GDEFCORE_Catalog * catalog,
-    GDEFCORE_Request * request, const char * tmpl, size_t tmpl_len,
-    const char * view, size_t view_len, uint64_t fuel, char ** html,
-    size_t * html_len) {
-  GDEFCORE_View_Result * res = NULL;
-  GLTANG_ValueDescription * value = NULL;
+    GDEFCORE_Request * request, const char * view, size_t view_len,
+    char ** html, size_t * html_len) {
+  static const char kRefused[] = "defiant.view.refused";
+  GDEFCORE_ViewRun_Options options;
+  GDEFCORE_ViewRun_Result run;
   GDEFCORE_Result rc;
-  if (view_len == 0 ||
-      gdefcore_view_run(catalog, request, view, view_len, NULL, 0, 0, &res) !=
-          GDEFCORE_OK ||
-      gdefcore_view_result_rows(res) == 0) {
-    gdefcore_view_result_free(res);
+  int refusal;
+  if (view_len == 0) {
     return empty_html(catalog, html, html_len);
   }
-  rc = describe_view(res, &value);
-  if (rc == GDEFCORE_OK) {
-    rc = render_kind(catalog, request, tmpl, tmpl_len, "core.viewlist", 13, fuel,
-        NULL, 0, "view", value, html, html_len);
+  memset(&options, 0, sizeof options);
+  options.size = sizeof options;
+  options.as_page = 1;
+  memset(&run, 0, sizeof run);
+  run.size = sizeof run;
+  rc = gdefcore_viewrun(catalog, request, view, view_len, &options, &run);
+  if (rc == GDEFCORE_OK && run.rows > 0) {
+    *html = run.body;
+    *html_len = run.body_len;
+    run.body = NULL;
+    gdefcore_viewrun_result_free(catalog, &run);
+    return GDEFCORE_OK;
   }
-  if (value != NULL) {
-    gltang_value_description_release(value);
+  /* Freeing the result clears the refusal with it. */
+  refusal = run.refusal;
+  gdefcore_viewrun_result_free(catalog, &run);
+  if (rc == GDEFCORE_ERR_OOM) {
+    return rc;
   }
-  gdefcore_view_result_free(res);
-  return rc;
+  if (refusal == GDEFCORE_VIEWRUN_OVER_BUDGET ||
+      refusal == GDEFCORE_VIEWRUN_TOO_LARGE) {
+    rc = gdefcore_request_set_note(request, kRefused, sizeof kRefused - 1,
+        view, view_len);
+    if (rc == GDEFCORE_ERR_OOM) {
+      return rc;
+    }
+  }
+  /* A hole left by a failure must not be kept with what is around it. */
+  if (rc != GDEFCORE_OK && refusal != GDEFCORE_VIEWRUN_NOT_FOUND) {
+    gdefcore_request_mark_uncacheable(request);
+  }
+  return empty_html(catalog, html, html_len);
 }
 
 /* The offers of the language switcher as a value: a list of maps. */
@@ -2984,8 +2913,8 @@ static GDEFCORE_Result render_widget_at(GDEFCORE_Catalog * catalog,
     return render_language(catalog, request, nav, tmpl, tmpl_len, fuel, html,
         html_len);
   case 9:
-    return render_view_widget(catalog, request, w.template_name, w.template_len,
-        target, target_len, fuel, html, html_len);
+    return render_view_widget(catalog, request, target, target_len, html,
+        html_len);
   default:
     /* Recent posts: the target names the view, `recent` unless said. */
     return render_view_pane(catalog, request, target_len > 0 ? target : "recent",

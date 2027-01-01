@@ -92,7 +92,6 @@
 #include <ghoti.io/defiant-core/core.h>
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/request.h>
-#include <ghoti.io/defiant-core/view.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -102,6 +101,19 @@ extern "C" {
 
 /** The configuration type a definition is stored as. */
 #define GDEFCORE_VIEWDEF_TYPE "core.viewdef"
+
+/** @brief The permission to write a view (a ::GDEFCORE_VIEWDEF_TYPE entity). */
+#define GDEFCORE_VIEW_EDIT "core.view.edit"
+/** @brief The label that permission is granted under. */
+#define GDEFCORE_VIEW_EDIT_LABEL "Edit views"
+
+/** An argument's source: what supplies its value. */
+typedef enum GDEFCORE_View_Source {
+  GDEFCORE_VIEW_SOURCE_URL = 1,       ///< A token the caller read from the path.
+  GDEFCORE_VIEW_SOURCE_EXPOSED = 2,   ///< A value the visitor chose.
+  GDEFCORE_VIEW_SOURCE_PRINCIPAL = 3, ///< The request's principal.
+  GDEFCORE_VIEW_SOURCE_FIXED = 4      ///< A constant stored with the view.
+} GDEFCORE_View_Source;
 
 /** The permission to write a view with access checks off. */
 #define GDEFCORE_VIEW_UNCHECKED "core.view.unchecked"
@@ -343,6 +355,34 @@ GDEFCORE_API void gdefcore_viewdef_resolved_destroy(
 GDEFCORE_API GDEFCORE_Result gdefcore_viewdef_explain_of(
     const GDEFCORE_ViewDef_Resolved * resolved, char ** out_text,
     size_t * out_len);
+
+/* ---- who may write one -------------------------------------------------- */
+
+/**
+ * @brief Declare ::GDEFCORE_VIEW_EDIT and ::GDEFCORE_VIEW_UNCHECKED, once,
+ * with the admin area's other permissions. Apart from
+ * gdefcore_viewdef_declare(), which a save of a view calls and so must not
+ * change the configuration epoch of the changeset it is in.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_view_declare_edit(
+    GDEFCORE_Catalog * catalog);
+
+/**
+ * @brief Refuse a changeset that writes a view its request may not.
+ *
+ * The permission is ::GDEFCORE_VIEW_EDIT, asked once for the request when the
+ * changeset touches a view, and then ::GDEFCORE_VIEW_UNCHECKED for a view
+ * with access checks off. The refusal is one fixed sentence, whatever the
+ * view holds. A view writes what a list shows to every reader who may see the
+ * rows, so who may change one is a decision of its own, not implied by the
+ * permission to edit a layout. Called by the apply.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_view_authorize(
+    GDEFCORE_Changeset * changeset, GDEFCORE_Request * request);
+
+/** @brief Whether the request's principal holds ::GDEFCORE_VIEW_EDIT. */
+GDEFCORE_API int gdefcore_view_may_edit(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request);
 
 /* ---- stored definitions ------------------------------------------------- */
 

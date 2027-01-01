@@ -179,7 +179,7 @@ plant principal-argument-from-caller $V testView "$T_PRIN" \
 
 # The table that tells an editor what a boolean may be compared with is not what
 # the save accepts.
-plant operator-table-wrong $V testView "$T_TAB" \
+plant operator-table-wrong src/view/viewdef.c testView "$T_TAB" \
   'static const char * const kOpsBool[] = {"=", "!=", "in", NULL};' \
   'static const char * const kOpsBool[] = {"=", "!=", NULL};'
 
@@ -237,8 +237,9 @@ plant sort-by-nested-field-allowed $V testView "$T_GBAD" \
   '    if (info.depth < 99 && info.path_len == name_len &&'
 
 # A request that may not edit views writes one.
-plant view-authorize-skipped $V testView 'Views.AViewIsWrittenOnlyByARequestThatMayEditViews' \
-  '    if (!gdefcore_view_may_edit(gdefcore_changeset_catalog(changeset), request)) {' \
+plant view-authorize-skipped src/view/viewdef.c testView 'Views.AViewIsWrittenOnlyByARequestThatMayEditViews' \
+  '    if (!gdefcore_view_may_edit(gdefcore_changeset_catalog(changeset),
+            request)) {' \
   '    if (0) {'
 
 plant_finish

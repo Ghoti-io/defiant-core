@@ -281,9 +281,10 @@ plant delete-by-anybody src/view/viewdef.c testViewrun \
   '  /* Who asks is decided before whether there is such a view. */
   if (changeset->request == NULL &&'
 
-plant apply-forgets-view-edit src/view/view.c testViewrun \
+plant apply-forgets-view-edit src/view/viewdef.c testViewrun \
   "$T.ADeletedViewIsNotServedAndOnlyAnEditorDeletesIt/0," \
-  '    if (!gdefcore_view_may_edit(gdefcore_changeset_catalog(changeset), request)) {' \
+  '    if (!gdefcore_view_may_edit(gdefcore_changeset_catalog(changeset),
+            request)) {' \
   '    if (0) {'
 
 plant_finish

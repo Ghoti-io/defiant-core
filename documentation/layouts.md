@@ -20,7 +20,7 @@ reads. Nine are built in:
 | `messages` | `core.messages` | the signed-in session's message queue (messages.md); a visitor has none, and the widget draws nothing |
 | `recent` | `core.pane` | the view named by the target, `recent` unless said |
 | `core.language_switcher` | `core.language` | the languages this visitor may switch to (entities.md, "Choosing a web request's language") |
-| `view` | `core.viewlist` | the stored view (views.md) named by the target, drawn as a table of the rows the viewer may see; nothing at all (no heading) when there are none, when the view is gone or does not validate. Nothing is cached, so a change to the view or its rows shows on the next render |
+| `view` | `core.viewresult` | the published view definition ([views.md](views.md)) named by the target, run for the viewer and drawn with the template the definition names (`view-table` where it names none); nothing at all (no heading) when there is no row to show or the run is refused. Nothing is cached, so a change to the view or its rows shows on the next render |
 
 An enabled module adds a type through its manifest (`GDEFCORE_Module_Widget`,
 modules.md): `<module>.<name>`, the template kind it is drawn with, a default

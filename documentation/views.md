@@ -102,9 +102,9 @@ characters written as `\u` escapes.
 ## The older flat view
 
 `core.view` (the `recent` pane of the starter kit: a type, a limit, a template
-and one sort) is unchanged; it is what the render layer draws as a widget. A
-stored view of this document is a different type, `core.query`, and a widget
-that places one is the web layer's story.
+and one sort) is unchanged; it is what the `recent` pane draws. A stored view
+of this document is a different type, `core.query`. The `view` widget places a
+view definition (below).
 
 ## View definitions
 
@@ -147,6 +147,13 @@ takes, decided before anything is said about the name, and the apply checks it
 again. The entity is cleared, so its revisions stay and an undo brings the view
 back. The name is free at once. Whatever placed the view is not refused for
 this: it shows nothing, and a run by that name is not found.
+
+The `view` [layout widget](layouts.md) runs the published definition of the
+view it names, for the viewer, as a page with no pager, sort choice or form
+whatever the definition's format, and without a fragment cache. A view that is
+not there or not for this viewer, and one with no row to show, draws nothing.
+One that a row budget or a limit refuses draws nothing too, and the request
+carries the note `defiant.view.refused`, its value the view's name.
 
 A definition also says how its result is shown:
 

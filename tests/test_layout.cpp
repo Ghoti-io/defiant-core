@@ -561,7 +561,7 @@ TEST_F(Layouts, TheCatalogHasTenTypesAndAModuleAddsMore) {
   const char * kinds[10][2] = {{"sitename", "core.sitename"}, {"title", "core.title"},
       {"content", "core.pane"}, {"menu", "core.menu"}, {"tabs", "core.tabs"},
       {"breadcrumbs", "core.breadcrumbs"}, {"messages", "core.messages"},
-      {"recent", "core.pane"}, {"view", "core.viewlist"},
+      {"recent", "core.pane"}, {"view", "core.viewresult"},
       {"core.language_switcher", "core.language"}};
   for (size_t i = 0; i < 10; i++) {
     GDEFCORE_Layout_Widget w;
@@ -1972,60 +1972,118 @@ TEST_F(Layouts, AViewPlacedInARegionIsDrawnForWhoMaySeeItsRowsAndForNoOneElse) {
   };
   note("First note");
   note("<script>alert(1)</script>");
-  /* The view, saved as an administrator would. */
-  {
-    GDEFCORE_View_Column col;
-    memset(&col, 0, sizeof col);
-    col.size = sizeof col;
-    col.field = "title";
-    col.field_len = 5;
-    col.label = "Note";
-    col.label_len = 4;
-    GDEFCORE_View_Def d;
-    memset(&d, 0, sizeof d);
-    d.size = sizeof d;
-    d.name = "notes";
-    d.name_len = 5;
-    d.type = "site.note";
-    d.type_len = 9;
-    d.columns = &col;
-    d.column_count = 1;
-    d.format = GDEFCORE_VIEW_FORMAT_TABLE;
-    d.limit = 50;
-    const std::string admin = Admin();
+  /* The view, saved as an administrator would. Its format is a file's, which
+   * the widget shows as a page and without an export grant. */
+  const std::string admin = Admin();
+  GDEFCORE_ViewDef_Field shown = {sizeof shown, "title", 5, "Note", 4};
+  GDEFCORE_ViewDef def;
+  gdefcore_viewdef_init(&def);
+  def.filter_count = 0;
+  def.name = "notes";
+  def.name_len = 5;
+  def.base = "site.note";
+  def.base_len = 9;
+  def.fields = &shown;
+  def.field_count = 1;
+  auto save = [&]() {
     GDEFCORE_Changeset * cs = NULL;
     ASSERT_EQ(GDEFCORE_OK,
         gdefcore_changeset_prepare(catalog_, admin.data(), admin.size(), &cs));
-    ASSERT_EQ(GDEFCORE_OK, gdefcore_view_stage(cs, &d));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &def));
     ASSERT_EQ(GDEFCORE_OK,
-        gdefcore_changeset_apply(cs, GDEFCORE_VIEW_TYPE, strlen(GDEFCORE_VIEW_TYPE)));
+        gdefcore_changeset_apply(cs, "core.viewdef", 12));
     gdefcore_changeset_destroy(cs);
-  }
+  };
+  save();
   ASSERT_EQ(GDEFCORE_OK, PutLayout("front", "layout", {"main sitename", "side view notes"}))
       << refusal_;
   GDEFCORE_Routes * routes = Table();
-  const std::string seen = Show(viewer, "/", routes);
-  EXPECT_NE(std::string::npos,
-      seen.find("<table class=\"view\"><thead><tr><th>Note</th></tr></thead>")) << seen;
-  EXPECT_NE(std::string::npos, seen.find("<td>First note</td>")) << seen;
+  /* Whether the page drawn for @p who said a view was refused. */
+  std::string page;
+  auto show = [&](const std::string & who) {
+    GDEFCORE_Request * request = Req(who);
+    page = Show(who, "/", routes, NULL, request);
+    size_t n = 0;
+    const char * note =
+        gdefcore_request_note(request, "defiant.view.refused", 20, &n);
+    return std::string(note == NULL ? "" : note, note == NULL ? 0 : n);
+  };
+  const std::string kTable =
+      "<table class=\"view\"><thead><tr><th>Note</th></tr></thead>";
+  EXPECT_EQ("", show(viewer));
+  EXPECT_NE(std::string::npos, page.find(kTable)) << page;
+  EXPECT_NE(std::string::npos, page.find("<td>First note</td>")) << page;
   /* The text of a row is escaped; a note that is markup is shown, not run. */
-  EXPECT_NE(std::string::npos, seen.find("&lt;script&gt;alert(1)&lt;/script&gt;")) << seen;
-  EXPECT_EQ(std::string::npos, seen.find("<script>")) << seen;
+  EXPECT_NE(std::string::npos, page.find("&lt;script&gt;alert(1)&lt;/script&gt;")) << page;
+  EXPECT_EQ(std::string::npos, page.find("<script>")) << page;
   /* A visitor the grant does not reach sees the page without the view: no table,
    * no heading, nothing that says it was there. CONTROL: the viewer's page above
    * has it. */
-  const std::string blind = Show("", "/", routes);
-  EXPECT_EQ(std::string::npos, blind.find("class=\"view\"")) << blind;
-  EXPECT_EQ(std::string::npos, blind.find("First note")) << blind;
-  EXPECT_EQ(std::string::npos, blind.find("Note")) << blind;
-  EXPECT_NE(std::string::npos, blind.find("class=\"site-name\"")) << "the rest of the page is there";
+  EXPECT_EQ("", show(""));
+  EXPECT_EQ(std::string::npos, page.find("class=\"view\"")) << page;
+  EXPECT_EQ(std::string::npos, page.find("First note")) << page;
+  EXPECT_EQ(std::string::npos, page.find("Note")) << page;
+  EXPECT_NE(std::string::npos, page.find("class=\"site-name\"")) << "the rest of the page is there";
   /* Nothing is cached: a row added is on the next render. */
   note("Third note");
-  EXPECT_NE(std::string::npos, Show(viewer, "/", routes).find("<td>Third note</td>"));
-  /* A placement of a view that is not there draws nothing and refuses nothing. */
+  show(viewer);
+  EXPECT_NE(std::string::npos, page.find("<td>Third note</td>")) << page;
+
+  /* Over the row budget: nothing is cut, the widget is empty, the rest of the
+   * page is there and the request says which view. */
+  auto budget = [&](const char * value) {
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_settings_stage(cs, GDEFCORE_SETTING_VIEW_ROW_BUDGET,
+            strlen(GDEFCORE_SETTING_VIEW_ROW_BUDGET), value, strlen(value),
+            NULL));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.setting", 12));
+    gdefcore_changeset_destroy(cs);
+  };
+  budget("2");
+  EXPECT_EQ("notes", show(viewer));
+  EXPECT_EQ(std::string::npos, page.find("class=\"view\"")) << page;
+  EXPECT_EQ(std::string::npos, page.find("First note")) << page;
+  EXPECT_NE(std::string::npos, page.find("class=\"site-name\"")) << page;
+  budget("10000");
+
+  /* The definition names the template. */
+  def.template_name = "view-list";
+  def.template_name_len = 9;
+  def.format = GDEFCORE_VIEWDEF_CSV;
+  save();
+  show(viewer);
+  EXPECT_NE(std::string::npos, page.find("<ul class=\"view\">")) << page;
+  EXPECT_EQ(std::string::npos, page.find("<table class=\"view\">")) << page;
+
+  /* A view that is taken down draws nothing; so does a deleted one, and a
+   * placement of a view that never was. */
+  char ** ids = NULL;
+  size_t count = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_ids(catalog_, "core.viewdef", 12, &ids, &count));
+  ASSERT_EQ(1u, count);
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_unpublish(cs, ids[0], strlen(ids[0])));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.viewdef", 12));
+  gdefcore_changeset_destroy(cs);
+  gdefcore_ids_free(catalog_, ids, count);
+  auto gone = [&]() {
+    EXPECT_EQ("", show(viewer));
+    EXPECT_EQ(std::string::npos, page.find("class=\"view\"")) << page;
+    EXPECT_EQ(std::string::npos, page.find("First note")) << page;
+    EXPECT_NE(std::string::npos, page.find("class=\"site-name\"")) << page;
+  };
+  gone();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_delete(cs, "notes", 5));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.viewdef", 12));
+  gdefcore_changeset_destroy(cs);
+  gone();
   ASSERT_EQ(GDEFCORE_OK, PutLayout("front", "layout", {"main sitename", "side view ghost"}))
       << refusal_;
-  const std::string gone = Show(viewer, "/", routes);
-  EXPECT_EQ(std::string::npos, gone.find("class=\"view\"")) << gone;
-  EXPECT_NE(std::string::npos, gone.find("class=\"site-name\"")) << "the page still draws: " << gone;
+  gone();
 }

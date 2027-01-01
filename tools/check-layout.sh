@@ -41,6 +41,8 @@
 #   view-widget-shows-an-empty-table   Layouts.AViewPlacedInARegionIsDrawnForWhoMaySeeItsRowsAndForNoOneElse
 #   view-widget-cells-unescaped        (same)
 #   view-widget-failure-refuses-page   (same)
+#   view-widget-drops-the-refusal-note (same)
+#   view-widget-not-as-a-page          (same)
 #
 # Every test has a control (the viewer who holds the permission DOES see the
 # widget, the module enabled in the other order DOES give the same offers, the
@@ -397,29 +399,41 @@ plant refinement-attributed-to-the-first src/module/module.c testLayout \
 # A view with no row the viewer may see still draws its table and headings.
 plant view-widget-shows-an-empty-table src/render/render.c testLayout \
   'Layouts.AViewPlacedInARegionIsDrawnForWhoMaySeeItsRowsAndForNoOneElse' \
-  '          GDEFCORE_OK ||
-      gdefcore_view_result_rows(res) == 0) {' \
-  '          GDEFCORE_OK) {'
+  '  if (rc == GDEFCORE_OK && run.rows > 0) {' \
+  '  if (rc == GDEFCORE_OK) {'
 
 # A cell is bound as trusted markup, so the engine does not escape it.
-plant view-widget-cells-unescaped src/render/render.c testLayout \
+plant view-widget-cells-unescaped src/render/viewdraw.c testLayout \
   'Layouts.AViewPlacedInARegionIsDrawnForWhoMaySeeItsRowsAndForNoOneElse' \
-  '      lr = gltang_value_string(d, cell == NULL ? "" : cell, n,
-          GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE, &v);' \
-  '      lr = gltang_value_string(d, cell == NULL ? "" : cell, n,
-          GLTANG_UNICODE_STRING_TYPE_TRUSTED, &v);'
+  '    said(b, gltang_value_string(b->d, s == NULL ? "" : s, s == NULL ? 0 : n,
+                GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE, &out));' \
+  '    said(b, gltang_value_string(b->d, s == NULL ? "" : s, s == NULL ? 0 : n,
+                GLTANG_UNICODE_STRING_TYPE_TRUSTED, &out));'
 
 # A view that cannot be run refuses the page instead of drawing nothing.
 plant view-widget-failure-refuses-page src/render/render.c testLayout \
   'Layouts.AViewPlacedInARegionIsDrawnForWhoMaySeeItsRowsAndForNoOneElse' \
-  '  if (view_len == 0 ||
-      gdefcore_view_run(catalog, request, view, view_len, NULL, 0, 0, &res) !=
-          GDEFCORE_OK ||
-      gdefcore_view_result_rows(res) == 0) {' \
-  '  if (view_len > 0 && (rc = gdefcore_view_run(catalog, request, view, view_len,
-          NULL, 0, 0, &res)) != GDEFCORE_OK) {
+  '  if (rc == GDEFCORE_ERR_OOM) {
     return rc;
   }
-  if (view_len == 0 || gdefcore_view_result_rows(res) == 0) {'
+  if (refusal == GDEFCORE_VIEWRUN_OVER_BUDGET ||' \
+  '  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  if (refusal == GDEFCORE_VIEWRUN_OVER_BUDGET ||'
+
+# A view too large to draw leaves no word on the request.
+plant view-widget-drops-the-refusal-note src/render/render.c testLayout \
+  'Layouts.AViewPlacedInARegionIsDrawnForWhoMaySeeItsRowsAndForNoOneElse' \
+  '    rc = gdefcore_request_set_note(request, kRefused, sizeof kRefused - 1,
+        view, view_len);' \
+  '    rc = GDEFCORE_OK;
+    (void)kRefused;'
+
+# A view that is a file is not drawn as a page.
+plant view-widget-not-as-a-page src/render/render.c testLayout \
+  'Layouts.AViewPlacedInARegionIsDrawnForWhoMaySeeItsRowsAndForNoOneElse' \
+  '  options.as_page = 1;' \
+  '  options.as_page = 0;'
 
 plant_finish
