@@ -887,6 +887,7 @@ GDEFCORE_Result gdefcore_viewdraw_cell_build(VdBuild * build,
                      ? shown->label
                      : shown->path));
   set(b, column, "type", name_of(b, type_name(shown->leaf.type)));
+  set(b, column, "list", bool_of(b, ask->list));
   set(b, map, "column", column);
   if (b->rc == GDEFCORE_OK) {
     said(b, gltang_value_set_root(out, map));
@@ -950,8 +951,8 @@ void gdefcore_viewdraw_cell_size(VdBuild * build, const VdCellAsk * ask,
   const Draw * b = &build->b;
   const VdShown * shown = &b->q->view->fields[ask->field];
   size_t i;
-  *nodes = 12;
-  *bytes = 12 * 16 + 96 + 2 * strlen(shown->path) +
+  *nodes = 13;
+  *bytes = 13 * 16 + 101 + 2 * strlen(shown->path) +
            (shown->label != NULL ? strlen(shown->label) : 0);
   /* The value appears twice: on the cell and among its values. */
   if (!ask->list) {

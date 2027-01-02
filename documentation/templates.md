@@ -201,7 +201,7 @@ its row and prints the cell's text:
 
 | Name | What it is |
 |---|---|
-| `cell` | `{value, lang, locked, values: [{value, lang, locked}], total, index, column: {key, label, type}}` |
+| `cell` | `{value, lang, locked, values: [{value, lang, locked}], total, index, column: {key, label, type, list}}` |
 | `row` | The row the value is in, as `view.rows[i]` of a page is: the shown columns, as the reader may see them |
 
 The functions are `url`, `url_in`, `upper` and `lower`, and what modules
@@ -217,14 +217,25 @@ contribute; there is no `asset`.
   are null and `values` holds every item in order; the result is one string,
   in JSON too. With `value_each`, `value`, `lang` and `index` are the item's
   and `values` still holds them all. A column of one value has one entry.
-- `locked` is true when the cell is, or when any list on the column's path is;
-  a refused value is in neither `cell` nor `row`. `total` counts the items
-  before any cap. The items of nested lists are one sequence, in the file's
-  order.
+- `column.list` is true when the column goes through a list, which tells a
+  column of one empty value from a list of one.
+- `locked` is true when the cell is, when any list on the column's path is, and
+  for a list taken whole when every one of its values is (with some refused,
+  each entry of `values` says which). A refused value is in neither `cell` nor
+  `row`.
+- `total` is 1 for a column of one value, else the number of items each fetched
+  list has, before its own cap, added over the lists that hold the column's
+  values. With nested lists, the items under an entry that an outer list's cap
+  left out are not fetched and not counted. The items of nested lists are one
+  sequence, in the file's order.
+- A field that holds personal data is `text` to a template, whatever it is
+  declared as.
 - **Plain text.** Nothing is encoded for HTML. A `.percent` or `.javascript`
   segment is encoded as the engine encodes it (a space in `percent` is `+`).
   Leading and trailing ASCII white space of the template's own text, string
-  literals included, is dropped; that of data is kept. The file's writer then
+  literals included, is dropped; that of data, and of a contributed `markup`
+  variable, is kept. A literal that must keep its own is tagged, as
+  `", ".html`. The file's writer then
   guards, quotes and escapes the text as it does any value, so a template
   reaches neither the separators nor the headings.
 - **A file is whole or there is none.** Any error fails the run, one the
@@ -238,17 +249,17 @@ contribute; there is no `asset`.
 
 The starter kit stores one template of this kind for each common format, where
 no template has the name. Each writes the items of a list joined by `, ` when
-the column is not taken item by item, and nothing for an empty or refused
-value.
+the column is not taken item by item, and (but for `value-count`) nothing for
+an empty or refused value.
 
 | Template | Writes |
 |---|---|
 | `value-upper`, `value-lower` | Text in upper or lower case; a boolean or integer as it is |
 | `value-truncate` | Text cut at 80 graphemes, followed by `...` when it was longer; a boolean or integer as it is |
-| `value-date` | The first 10 characters: the date of a date or datetime |
-| `value-yesno` | `yes` or `no` for a boolean |
+| `value-date` | Of a `date` or `datetime` column, the first 10 characters: the date; of any other, the value as it is |
+| `value-yesno` | Of a `boolean` column, `yes` or `no`; of any other, the value as it is |
 | `value-join` | Each value |
-| `value-count` | `cell.total`, the number of items; nothing when refused |
+| `value-count` | `cell.total`, the number of items, or for a column of one value `1`, and `0` when it is empty; nothing when refused |
 
 A template takes no argument: truncation at another length is another
 template, a copy of `value-truncate` with its number changed. Editing a stored
@@ -292,7 +303,9 @@ refusal says it. A `text`, `markup` or `number` contribution has a
 `provider` that answers one scalar. A `value` has a `value_provider` instead,
 which answers any lang-tang value: an instance of a type a module declares
 (modules.md, *Tang types*), an array, a bound native. A structure is
-contributed that way, as a value its module's type describes.
+contributed that way, as a value its module's type describes. The kind
+`core.viewvalue` takes no `value`: its templates run once for each cell of a
+file, and a value is made anew at each use.
 
 `gdefcore_template_contract_open()` builds the effective contract. With a
 changeset as its second argument it builds the contract that changeset would

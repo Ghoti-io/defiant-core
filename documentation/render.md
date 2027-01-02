@@ -191,14 +191,18 @@ of the column's list, and not at all for a list with none. It is given:
 
 | Name | What it is |
 |---|---|
-| `cell` | `{value, lang, locked, values: [{value, lang, locked}], total, index, column: {key, label, type}}` |
+| `cell` | `{value, lang, locked, values: [{value, lang, locked}], total, index, column: {key, label, type, list}}` |
 | `row` | The row the value is in, as `view.rows[i]` of a page is |
 
 `values` holds every item of the column's list, under `value_each` too, where
 `value`, `lang` and `index` are the item's; for a list taken whole those three
 are null. A column of one value has one entry. `locked` is true when the cell
-is, or when any list on the column's path is. `total` counts the items before
-any cap. Each is made only when the template `use`s it.
+is, when any list on the column's path is, and for a list taken whole when
+every one of its values is. `total` counts the items of each fetched list
+before its cap, so not those under an entry that an outer list's cap left out.
+Each is made only when the template `use`s it. A contributed `text`, `markup`
+or `number` variable is asked once for a file; the kind takes no `value`
+variable. A failed allocation is `GDEFCORE_ERR_OOM`, never a failed template.
 
 What the call prints is plain text, which the file's writer quotes. Nothing is
 encoded for HTML; a segment tagged `percent` or `javascript` is encoded as the

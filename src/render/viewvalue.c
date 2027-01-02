@@ -33,8 +33,8 @@
  * segments, which carry the tags that say which bytes are the template's own.
  *
  * What is given and what is written can be a person's plaintext, so every
- * buffer here, and the context's blocks and pages, are overwritten as they are
- * released.
+ * buffer here, the copy the engine's encoder is handed, and the context's
+ * blocks and pages, are overwritten as they are released.
  */
 
 #include <ghoti.io/defiant-core/macros.h>
@@ -63,10 +63,13 @@ static const char kWrap[] =
 
 static _Thread_local uint64_t g_ceiling;
 static _Thread_local size_t g_errors = SIZE_MAX;
+static _Thread_local uint64_t g_memory;
 
-void gdefcore_viewvalue_test_limits(uint64_t ceiling, size_t errors) {
+void gdefcore_viewvalue_test_limits(uint64_t ceiling, size_t errors,
+    uint64_t memory) {
   g_ceiling = ceiling;
   g_errors = errors;
+  g_memory = memory;
 }
 
 typedef struct Text {
@@ -191,6 +194,10 @@ static void look(Run * r) {
   if (failed(r)) {
     return;
   }
+  if (r->provider_failed == GDEFCORE_RENDER_NO_MEMORY) {
+    r->rc = GDEFCORE_ERR_OOM;
+    return;
+  }
   if (r->provider_failed) {
     fail(r, VD_VALUE_FAILED);
     return;
@@ -299,6 +306,8 @@ static void plain(Run * r, Text * to, const char * s, size_t n,
   tagged = gltang_unicode_string_create(s, n, type);
   if (tagged != NULL) {
     done = gltang_unicode_string_render(tagged);
+    /* Its copy of the text is freed as it is. */
+    gsec_wipe((char *)tagged->buffer, tagged->byte_length);
     gltang_unicode_string_destroy(tagged);
   }
   if (done.buffer == NULL) {
@@ -383,6 +392,19 @@ static bool more(GLTANG_NativeCall * call, void * user) {
 }
 
 /* ---- the calls ----------------------------------------------------------- */
+
+/* Whether every one of the @p n item rows holds a refused value of
+ * @p field: the whole list is then as refused as one of its values. */
+static int items_locked(const Run * r, size_t field, const size_t * items,
+    size_t n) {
+  size_t i;
+  for (i = 0; i < n; i++) {
+    if (!r->rows->rows[items[i]].cells[field].locked) {
+      return 0;
+    }
+  }
+  return n > 0;
+}
 
 /* Whether a callback refused a list on the path of @p field under base row
  * @p first, whose rows end before @p end. */
@@ -478,6 +500,8 @@ static void calls_of(Run * r, Column * c, const uint64_t * row_cost,
       }
       ask.items = c->items + start;
       ask.nitems = c->nitems - start;
+      ask.locked =
+          ask.locked || items_locked(r, c->field, ask.items, ask.nitems);
     }
     if (each && ask.nitems == 0) {
       continue;
@@ -591,7 +615,7 @@ static void run_column(Run * r, Column * c) {
     goto done;
   }
   rc = gdefcore_render_ctx_open_wiping(r->fuel - r->failure->fuel,
-      VD_VALUE_MEMORY, &r->ctx);
+      g_memory != 0 ? g_memory : VD_VALUE_MEMORY, &r->ctx);
   if (rc != GDEFCORE_OK) {
     r->rc = rc;
     goto done;
@@ -892,12 +916,29 @@ GDEFCORE_Result gdefcore_viewvalue_run(GDEFCORE_Catalog * catalog,
 
 /* ---- the sample ---------------------------------------------------------- */
 
-enum { kFilled, kEmpty, kList, kLocked, kSamples };
+/* The made-up columns a sample is run over: a template is written for some
+ * type of column, whole or item by item, and a sample cannot know which. */
+enum {
+  kText,
+  kInteger,
+  kBoolean,
+  kDate,
+  kEmpty,
+  kList,
+  kItem,
+  kLocked,
+  kSamples
+};
 
 static void sample_text(VdCell * cell, const char * text) {
   cell->value.type = GDEFSTOR_FIELD_TEXT;
   cell->value.bytes = (const uint8_t *)text;
   cell->value.len = strlen(text);
+}
+
+static void sample_number(VdCell * cell, int type, int64_t value) {
+  cell->value.type = type;
+  cell->value.integer = value;
 }
 
 /* One made-up column of one row, by @p which, run as a run's is. */
@@ -909,6 +950,7 @@ static GDEFCORE_Result sample_one(GDEFCORE_Catalog * catalog,
   static const VdPathStep two[] = {
       {"tags", 1, 1, 1}, {"label", 0, 0, SIZE_MAX}};
   static const size_t record_nodes[] = {0, 1};
+  const int list = which == kList || which == kItem;
   VdRowRecord base[] = {{0, "sample-row", "sample.type", 0}};
   VdRowRecord first[] = {{1, "sample-tag", "sample.tag", 0}};
   VdRowRecord second[] = {{1, "sample-tag-2", "sample.tag", 0}};
@@ -925,15 +967,19 @@ static GDEFCORE_Result sample_one(GDEFCORE_Catalog * catalog,
   memset(failure, 0, sizeof *failure);
   *out = NULL;
   memset(&shown, 0, sizeof shown);
-  shown.path = which == kList ? "tags.label" : "title";
-  shown.label = which == kList ? "Tags" : "Title";
-  shown.leaf.type = GDEFSTOR_FIELD_TEXT;
+  shown.path = list ? "tags.label" : "title";
+  shown.label = list ? "Tags" : "Title";
+  shown.leaf.type = which == kInteger   ? GDEFSTOR_FIELD_INTEGER
+                    : which == kBoolean ? GDEFSTOR_FIELD_BOOLEAN
+                    : which == kDate    ? GDEFSTOR_FIELD_DATE
+                                        : GDEFSTOR_FIELD_TEXT;
+  shown.value_each = which == kItem;
   memset(&view, 0, sizeof view);
   view.name = "sample";
   view.fields = &shown;
   view.field_count = 1;
-  path.steps = which == kList ? two : one;
-  path.count = which == kList ? 2 : 1;
+  path.steps = list ? two : one;
+  path.count = list ? 2 : 1;
   memset(cells, 0, sizeof cells);
   memset(row, 0, sizeof row);
   for (i = 0; i < 3; i++) {
@@ -951,17 +997,34 @@ static GDEFCORE_Result sample_one(GDEFCORE_Catalog * catalog,
     row[i].item[0] = i;
     row[i].list_total = 2;
   }
-  if (which == kFilled) {
+  switch (which) {
+  case kText:
     sample_text(&cells[0], "Sample value");
-  } else if (which == kList) {
+    break;
+  case kInteger:
+    sample_number(&cells[0], GDEFSTOR_FIELD_INTEGER, 42);
+    break;
+  case kBoolean:
+    sample_number(&cells[0], GDEFSTOR_FIELD_BOOLEAN, 1);
+    break;
+  case kDate:
+    /* Days since 1970-01-01. */
+    sample_number(&cells[0], GDEFSTOR_FIELD_DATE, 20000);
+    break;
+  case kList:
+  case kItem:
     sample_text(&cells[1], "Sample item");
     sample_text(&cells[2], "Another item");
-  } else if (which == kLocked) {
+    break;
+  case kLocked:
     cells[0].locked = 1;
+    break;
+  default:
+    break;
   }
   memset(&rows, 0, sizeof rows);
   rows.rows = row;
-  rows.count = which == kList ? 3 : 1;
+  rows.count = list ? 3 : 1;
   rows.cell_count = 1;
   memset(&query, 0, sizeof query);
   query.view = &view;
@@ -986,11 +1049,16 @@ static GDEFCORE_Result sample_one(GDEFCORE_Catalog * catalog,
   return GDEFCORE_OK;
 }
 
+static void say_text(Run * r, Text * t, const char * s) {
+  (void)add(r, t, s, strlen(s));
+}
+
 GDEFCORE_Result gdefcore_viewvalue_sample(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * body, size_t body_len,
     uint64_t fuel, char ** out, size_t * out_len) {
-  static const char * const labels[kSamples] = {
-      "filled: ", "empty: ", "list: ", "locked: "};
+  static const char * const labels[kSamples] = {"text: ", "integer: ",
+      "boolean: ", "date: ", "empty: ", "list: ", "item by item: ",
+      "locked: "};
   GDEFCORE_Contract * contract = NULL;
   GLTANG_Tree * tree = NULL;
   char * source = NULL;
@@ -1012,11 +1080,12 @@ GDEFCORE_Result gdefcore_viewvalue_sample(GDEFCORE_Catalog * catalog,
     if (source == NULL) {
       rc = GDEFCORE_ERR_OOM;
     } else {
+      GLTANG_Result step;
       memcpy(source, body, body_len);
       source[body_len] = '\0';
-      if (gltang_parse(source, GLTANG_PARSE_TEMPLATE, &error, &tree) !=
-          GLTANG_OK) {
-        rc = GDEFCORE_ERR_FORMAT;
+      step = gltang_parse(source, GLTANG_PARSE_TEMPLATE, &error, &tree);
+      if (step != GLTANG_OK) {
+        rc = step == GLTANG_ERR_OOM ? GDEFCORE_ERR_OOM : GDEFCORE_ERR_FORMAT;
       }
       gltang_tree_destroy(tree);
       gcu_allocator_free(gdefcore_ent_catalog_allocator(catalog), source);
@@ -1028,35 +1097,46 @@ GDEFCORE_Result gdefcore_viewvalue_sample(GDEFCORE_Catalog * catalog,
     say.values = holder;
     say.rc = GDEFCORE_OK;
   }
+  if (rc == GDEFCORE_OK) {
+    say_text(&say, &text,
+        "Each line is a made-up column, and its row holds that column alone. "
+        "A line that fails says that a column of that shape would.\n");
+    rc = say.rc;
+  }
   for (which = 0; rc == GDEFCORE_OK && which < kSamples; which++) {
     VdValues * values = NULL;
     VdValueFailure failure;
     const char * why = NULL;
     const char * p = "";
     size_t n = 0;
+    size_t i;
+    size_t shown = 0;
     rc = sample_one(catalog, request, contract, body, body_len, fuel, which,
         &values, &failure);
     if (failure.why == VD_VALUE_FAILED) {
-      why = "the template failed";
+      why = "(fails on this sample: the template failed)";
     } else if (failure.why == VD_VALUE_TOO_LARGE) {
-      why = "it passes a limit";
+      why = "(fails on this sample: it passes a limit)";
     }
     if (why != NULL) {
       rc = GDEFCORE_OK;
-    } else if (rc == GDEFCORE_OK) {
-      (void)gdefcore_viewvalue_text(values, 0, 0, &p, &n);
-      why = ok ? NULL : "the template does not validate";
+    } else if (rc == GDEFCORE_OK && !ok) {
+      why = "(an export would fail: the template does not validate)";
     }
     if (rc == GDEFCORE_OK) {
-      (void)add(&say, &text, labels[which], strlen(labels[which]));
-      (void)add(&say, &text, p, n);
-      if (why != NULL) {
-        (void)add(&say, &text, n > 0 ? " " : "", n > 0 ? 1 : 0);
-        (void)add(&say, &text, "(an export would fail: ", 23);
-        (void)add(&say, &text, why, strlen(why));
-        (void)add(&say, &text, ")", 1);
+      say_text(&say, &text, labels[which]);
+      for (i = 0; gdefcore_viewvalue_text(values, 0, i, &p, &n); i++) {
+        if (i > 0) {
+          say_text(&say, &text, ", ");
+        }
+        (void)add(&say, &text, p, n);
+        shown += n;
       }
-      (void)add(&say, &text, "\n", 1);
+      if (why != NULL) {
+        say_text(&say, &text, shown > 0 ? " " : "");
+        say_text(&say, &text, why);
+      }
+      say_text(&say, &text, "\n");
       rc = say.rc;
     }
     gdefcore_viewvalue_free(values);

@@ -674,6 +674,17 @@ TEST_P(ViewExport, EveryOldFormatIsAValueTemplate) {
   EXPECT_EQ((Strings{"true", "false", ""}),
       written("featured", "value-lower"));
   EXPECT_EQ((Strings{"1", "2", "3"}), written("rank", "value-truncate"));
+  /* A formatter that does not fit a column's type writes the value as it is,
+   * and neither fails nor cuts. */
+  EXPECT_EQ((Strings{"MiXed \xc3\xa9", long_title, ""}),
+      written("title", "value-date"));
+  EXPECT_EQ((Strings{"1", "2", "3"}), written("rank", "value-date"));
+  EXPECT_EQ((Strings{"MiXed \xc3\xa9", long_title, ""}),
+      written("title", "value-yesno"));
+  EXPECT_EQ((Strings{"1", "2", "3"}), written("rank", "value-yesno"));
+  /* A column of one value counts what it has, a false one included. */
+  EXPECT_EQ((Strings{"1", "1", "0"}), written("title", "value-count"));
+  EXPECT_EQ((Strings{"1", "1", "0"}), written("featured", "value-count"));
   /* The count is of what is there, however many are shown. */
   v.lists = {{"words", 2, {}, "", 0}};
   EXPECT_EQ((Strings{"k1, k2", "", ""}), written("words", "value-join"));
@@ -752,6 +763,16 @@ TEST_P(ViewExport, AFailingTemplateWritesNothing) {
     SCOPED_TRACE(name);
     IsNotFound(with(name));
   }
+  /* A heading of many bytes a character is named whole. */
+  std::string heading;
+  for (int i = 0; i < 40; i++) {
+    heading += "\xe2\x82\xac";
+  }
+  v.labels = {"", heading};
+  v.values = {"", "error"};
+  EXPECT_EQ("The template for column `" + heading + "` failed.",
+      RunDef(v, As(exporter_)).text);
+  v.labels = {"", "The tags"};
   /* Found with no row to write. */
   v.args = {{"n", GDEFCORE_VIEW_SOURCE_URL, ""}};
   v.Filter("(= field.title $n)");

@@ -25,6 +25,7 @@
  * each is given, what it may write, and everything that stops a run.
  */
 
+#include "alloc_probe.h"
 #include "viewdef_fixture.h"
 
 #include "declare_languages.h"
@@ -71,16 +72,24 @@ struct Said {
   int calls = 0;
   GDEFCORE_Result result = GDEFCORE_OK;
   const char * text = "someone";
+  int kind = GDEFCORE_CONTRIBUTION_TEXT;
 };
 
 extern "C" GDEFCORE_Result Say(GDEFCORE_Request *, void * user,
     GDEFCORE_Contribution_Value * out) {
   Said * said = static_cast<Said *>(user);
   said->calls += 1;
-  out->kind = GDEFCORE_CONTRIBUTION_TEXT;
+  out->kind = said->kind;
   out->text = said->text;
   out->text_len = strlen(said->text);
+  out->integer = 41;
+  out->real = 1.5;
   return said->result;
+}
+
+extern "C" GDEFCORE_Result NoValue(GDEFCORE_Request *, void *,
+    GLTANG_NativeCall *) {
+  return GDEFCORE_OK;
 }
 
 typedef std::map<std::string, std::vector<std::string>> Content;
@@ -106,10 +115,21 @@ class ViewValue : public vdfx::ViewDefFixture,
   int made_ = 0;
   /* Changes the fetched rows before the templates see them. */
   std::function<void(VdRows *)> alter_;
+  /* Told true before the templates run, and their values are freed, and false
+   * after each. */
+  std::function<void(bool)> around_;
 
   void SetUp() override {
-    use_sqlite_ = GetParam() != 0;
-    vdfx::ViewDefFixture::SetUp();
+    use_sqlite_ = GetParam() == vdfx::kSqlite;
+    if (GetParam() == vdfx::kPostgres) {
+      Defs().clear();
+      OpenPostgres();
+      if (!HasFatalFailure()) {
+        DefineTypes();
+      }
+    } else {
+      vdfx::ViewDefFixture::SetUp();
+    }
     if (HasFatalFailure()) {
       return;
     }
@@ -117,7 +137,7 @@ class ViewValue : public vdfx::ViewDefFixture,
   }
 
   void TearDown() override {
-    gdefcore_viewvalue_test_limits(0, SIZE_MAX);
+    gdefcore_viewvalue_test_limits(0, SIZE_MAX, 0);
     gdefcore_render_fail_allocations(-1);
     gdefcore_render_jit_threshold(-1);
     vdfx::ViewDefFixture::TearDown();
@@ -276,8 +296,14 @@ class ViewValue : public vdfx::ViewDefFixture,
       alter_(rows);
     }
     VdValues * values = NULL;
+    if (around_) {
+      around_(true);
+    }
     out.rc = gdefcore_viewvalue_run(catalog_, query, rows, fuel_, &values,
         &out.failure);
+    if (around_) {
+      around_(false);
+    }
     if (out.rc != GDEFCORE_OK) {
       EXPECT_EQ(nullptr, values);
     } else {
@@ -293,7 +319,13 @@ class ViewValue : public vdfx::ViewDefFixture,
         out.columns.push_back(column);
       }
     }
+    if (around_) {
+      around_(true);
+    }
     gdefcore_viewvalue_free(values);
+    if (around_) {
+      around_(false);
+    }
     gdefcore_viewdef_rows_free(catalog_, rows);
     gdefcore_viewdef_query_free(query);
     return out;
@@ -410,6 +442,13 @@ TEST_P(ViewValue, AWholeListIsOneCall) {
           "<%= cell.column.key %> <%= cell.column.type %>]"));
 }
 
+/* A column of one empty value and a list of one are told apart. */
+TEST_P(ViewValue, AColumnSaysWhetherItGoesThroughAList) {
+  const char * body = "<% use cell; %><%= cell.column.list %>";
+  EXPECT_EQ((Texts{"false", "false"}), Written("title", body));
+  EXPECT_EQ((Texts{"true", "true"}), Written("tags.label", body));
+}
+
 TEST_P(ViewValue, EachItemIsACallAndAnEmptyListIsNone) {
   const Got g = One("tags.label",
       "<% use cell; use upper; %><%= cell.index %>:<%= upper(cell.value) %>"
@@ -523,7 +562,7 @@ TEST_P(ViewValue, AnErrorFailsTheRunAndNothingMoreIsCalled) {
 }
 
 TEST_P(ViewValue, AnErrorPastTheListsCapFailsToo) {
-  gdefcore_viewvalue_test_limits(0, 0);
+  gdefcore_viewvalue_test_limits(0, 0, 0);
   Fails(One("title", "<% x = 1 / 0; if (x) {} %>a"), VD_VALUE_FAILED);
 }
 
@@ -719,26 +758,289 @@ TEST_P(ViewValue, ASampleRunsEveryShapeAndSaysWhatWouldFail) {
       sample("<% use cell; %><% for (v : cell.values) { %><%= v.value %>;<% } "
              "%><%= cell.locked %>",
           &got));
-  EXPECT_EQ("filled: Sample value;false\nempty: ;false\n"
-            "list: Sample item;Another item;false\nlocked: ;true\n",
+  const std::string head = got.substr(0, got.find('\n') + 1);
+  EXPECT_NE(std::string::npos, head.find("made-up column")) << got;
+  EXPECT_EQ(head +
+          "text: Sample value;false\ninteger: 42;false\n"
+          "boolean: true;false\ndate: 2024-10-04;false\nempty: ;false\n"
+          "list: Sample item;Another item;false\n"
+          "item by item: Sample item;Another item;false, "
+          "Sample item;Another item;false\nlocked: ;true\n",
       got);
+  /* A template for one type, or for items, is shown to work for its own. */
+  ASSERT_EQ(GDEFCORE_OK, sample("<% use cell; %><%= cell.value + 1 %>", &got));
+  EXPECT_NE(std::string::npos, got.find("integer: 43\n")) << got;
+  ASSERT_EQ(GDEFCORE_OK, sample("<% use cell; %><%= cell.index + 1 %>", &got));
+  EXPECT_NE(std::string::npos, got.find("item by item: 1, 2\n")) << got;
   ASSERT_EQ(GDEFCORE_OK,
       sample("<% use cell; %><%= cell.value[0:6] %>", &got));
-  EXPECT_NE(std::string::npos, got.find("filled: Sample\n")) << got;
+  EXPECT_NE(std::string::npos, got.find("text: Sample\n")) << got;
   EXPECT_NE(std::string::npos,
-      got.find("empty: (an export would fail: the template failed)\n"))
+      got.find("empty: (fails on this sample: the template failed)\n"))
       << got;
   ASSERT_EQ(GDEFCORE_OK, sample("<% while (true) {} %>", &got));
   EXPECT_NE(std::string::npos,
-      got.find("filled: (an export would fail: it passes a limit)\n"))
+      got.find("text: (fails on this sample: it passes a limit)\n"))
       << got;
   ASSERT_EQ(GDEFCORE_OK, sample("<% use more; %>x", &got));
   EXPECT_NE(std::string::npos,
-      got.find("filled: x (an export would fail: the template does not "
+      got.find("text: x (an export would fail: the template does not "
                "validate)\n"))
       << got;
   EXPECT_EQ(GDEFCORE_ERR_FORMAT, sample("<% if %>", &got));
   EXPECT_EQ("", got);
+  /* Offered to a shared cache under the live overlay and under no other. */
+  for (const char * overlay : {"preview", "live"}) {
+    const uint64_t before = gdefcore_render_shareable_count();
+    char * p = NULL;
+    size_t n = 0;
+    int shared = -1;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_render_sample(catalog_, Req(editor), "core.viewvalue", 14,
+            "x", 1, overlay, strlen(overlay), 100000, &p, &n, &shared));
+    gdefcore_text_free(catalog_, p);
+    const int live = strcmp(overlay, "live") == 0;
+    EXPECT_EQ(live, shared) << overlay;
+    EXPECT_EQ(before + live, gdefcore_render_shareable_count()) << overlay;
+  }
+}
+
+/* A list whose values are each refused is as refused as the list would be;
+ * with one to be read it is not. */
+TEST_P(ViewValue, AWholeListOfRefusedValuesIsLocked) {
+  ModDef * m = NewMod("billing");
+  m->Perm("Paid label", "read", GDEFCORE_ACCESS_ANY, "blog.tag", "label");
+  m->Callback("label", GDEFCORE_CALLBACK_FIELD, "Paid label", "blog.tag",
+      "label", OnlyNamed, &allowed_, GDEFCORE_CALLBACK_CACHE_TOKEN,
+      GDEFCORE_CALLBACK_LOCKED);
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK,
+      Enable("billing",
+          {"Module billing decides Paid label per entity with its callback "
+           "label (field scope, high risk): its breadth cannot be judged."}))
+      << last_error_;
+  allowed_ = {red_};
+  Make("blog.post",
+      {{"title", {"third"}}, {"rank", {"3"}}, {"tags", {blue_}}});
+  const Texts got = Written("tags.label",
+      "<% use cell; %><%= cell.locked %><% for (v : cell.values) { %>|"
+      "<%= v.value %>,<%= v.locked %><% } %>");
+  EXPECT_EQ((Texts{"false|red,false|,true", "false", "true|,true"}), got);
+  /* A refused value writes nothing, and its list has nothing to count. */
+  Got g = Run(Posts({"tags.label"}, {"value-count"}));
+  ASSERT_EQ(GDEFCORE_OK, g.rc) << g.failure.why;
+  EXPECT_EQ((Texts{"2", "0", ""}), g.columns[0]);
+  g = Run(Posts({"tags.label"}, {"value-join"}));
+  ASSERT_EQ(GDEFCORE_OK, g.rc) << g.failure.why;
+  EXPECT_EQ((Texts{"red", "", ""}), g.columns[0]);
+}
+
+TEST_P(ViewValue, TheStoredFormattersTakeAListItemByItem) {
+  const Texts keys = {"k1", "k2", "k3", "k4", "k5"};
+  const struct {
+    const char * name;
+    Texts want;
+  } cases[] = {{"value-upper", {"K1", "K2", "K3", "K4", "K5"}},
+      {"value-lower", keys}, {"value-truncate", keys}, {"value-date", keys},
+      {"value-yesno", keys}, {"value-join", keys},
+      {"value-count", {"5", "5", "5", "5", "5"}}};
+  for (const auto & c : cases) {
+    SCOPED_TRACE(c.name);
+    const Got g = Run(Posts({"keywords"}, {c.name}, {1}));
+    ASSERT_EQ(GDEFCORE_OK, g.rc) << g.failure.why;
+    EXPECT_EQ(c.want, g.columns[0]);
+  }
+}
+
+/* The separator is the formatter's own, and stays before an empty text. */
+TEST_P(ViewValue, AStoredFormattersSeparatorIsNotTrimmed) {
+  alter_ = [](VdRows * rows) {
+    int item = 0;
+    for (size_t i = 0; i < rows->count; i++) {
+      if (rows->rows[i].node != 0 && ++item == 5) {
+        const_cast<VdCell *>(rows->rows[i].cells)[0].value.len = 0;
+      }
+    }
+  };
+  const Got g = Run(Posts({"keywords"}, {"value-join"}));
+  ASSERT_EQ(GDEFCORE_OK, g.rc) << g.failure.why;
+  EXPECT_EQ((Texts{"k1, k2, k3, k4, ", ""}), g.columns[0]);
+}
+
+/* `markup` is data here, whatever a page makes of it, and a `number` is one. */
+TEST_P(ViewValue, AContributionsOwnWhiteSpaceAndNumbersAreWritten) {
+  ModDef * m = NewMod("side");
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK, Contribute("side.who", "markup"));
+  ASSERT_EQ(GDEFCORE_OK, Contribute("side.count", "number"));
+  ASSERT_EQ(GDEFCORE_OK, Enable("side", {})) << last_error_;
+  Template("m", "\n<% use side.who as w; %><%= w %>\n");
+  said_.text = "  <b>\n";
+  Got g = Run(Posts({"title"}, {"m"}));
+  ASSERT_EQ(GDEFCORE_OK, g.rc) << g.failure.why;
+  EXPECT_EQ((Texts{"  <b>\n", "  <b>\n"}), g.columns[0]);
+  Template("n", "<% use side.count as n; %><%= n + 1 %>");
+  said_.kind = GDEFCORE_CONTRIBUTION_INTEGER;
+  g = Run(Posts({"title"}, {"n"}));
+  ASSERT_EQ(GDEFCORE_OK, g.rc) << g.failure.why;
+  EXPECT_EQ((Texts{"42", "42"}), g.columns[0]);
+  said_.kind = GDEFCORE_CONTRIBUTION_FLOAT;
+  g = Run(Posts({"title"}, {"n"}));
+  ASSERT_EQ(GDEFCORE_OK, g.rc) << g.failure.why;
+  ASSERT_EQ(2u, g.columns[0].size());
+  EXPECT_EQ(0u, g.columns[0][0].find("2.5")) << g.columns[0][0];
+  said_.kind = GDEFCORE_CONTRIBUTION_TEXT;
+  Fails(Run(Posts({"title"}, {"n"})), VD_VALUE_FAILED);
+}
+
+/* What a `value` variable reads would grow with the rows of a file. */
+TEST_P(ViewValue, AValueVariableIsNotContributedToTheKind) {
+  ASSERT_EQ(GDEFCORE_OK, Install(NewMod("side")));
+  GDEFCORE_Module_Contribution c;
+  memset(&c, 0, sizeof c);
+  c.size = sizeof c;
+  c.kind = "core.viewvalue";
+  c.kind_len = 14;
+  c.name = "side.obj";
+  c.name_len = 8;
+  c.type = "value";
+  c.type_len = 5;
+  c.value_provider = NoValue;
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      gdefcore_module_contribute(host_, "side", 4, &c));
+  c.kind = "core.pane";
+  c.kind_len = 9;
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_module_contribute(host_, "side", 4, &c))
+      << "another kind takes it";
+}
+
+/* Over two inner lists the total is of both, and nothing under an entry an
+ * outer cap left out is fetched or counted. */
+TEST_P(ViewValue, TheTotalOverInnerListsIsOfThoseFetched) {
+  const std::string p2 = Make("blog.post",
+      {{"title", {"third"}}, {"rank", {"3"}}, {"tags", {red_, blue_}}});
+  Make("blog.post",
+      {{"title", {"fourth"}}, {"rank", {"4"}}, {"related", {p0_, p2}}});
+  const char * body =
+      "<% use cell; %><%= cell.total %>:<%= cell.values.size %>";
+  EXPECT_EQ((Texts{"0:0", "0:0", "0:0", "4:4"}),
+      Written("related.tags.label", body));
+  EXPECT_EQ((Texts{"0:0", "0:0", "0:0", "2:1"}),
+      Written("related.tags.label", body, 0, 1));
+}
+
+/* The run's budget has a ceiling, whatever its calls would add up to. */
+TEST_P(ViewValue, TheRunsFuelHasACeiling) {
+  fuel_ = 100000000;
+  Template("spin", "<% for (i = 0; i < 100000; i = i + 1) {} %>a");
+  const V v = Posts({"title"}, {"spin"});
+  const Got free_run = Run(v);
+  ASSERT_EQ(GDEFCORE_OK, free_run.rc) << free_run.failure.why;
+  gdefcore_viewvalue_test_limits(free_run.failure.fuel / 4, SIZE_MAX, 0);
+  Fails(Run(v), VD_VALUE_TOO_LARGE);
+}
+
+TEST_P(ViewValue, AColumnsMemoryHasABudget) {
+  Template("hold",
+      "<% a = [1]; for (i = 0; i < 18; i = i + 1) { a = a + a; } %>x");
+  const V v = Posts({"title"}, {"hold"});
+  fuel_ = 100000000;
+  const Got free_run = Run(v);
+  ASSERT_EQ(GDEFCORE_OK, free_run.rc) << free_run.failure.why;
+  ASSERT_GT(free_run.failure.memory, (uint64_t)1 << 20);
+  gdefcore_viewvalue_test_limits(0, SIZE_MAX, free_run.failure.memory / 2);
+  Fails(Run(v), VD_VALUE_TOO_LARGE);
+}
+
+/* A person's value goes through these: no block that held one is given back
+ * with it still there. Each mark is text only the copy under test makes. */
+TEST_P(ViewValue, NoCopyOfAValueIsFreedUnwiped) {
+#ifndef GDEFCORE_ALLOC_PROBE
+  GTEST_SKIP() << "the allocator cannot be watched in this build";
+#else
+  Make("blog.post", {{"title", {"zqxsecretvalue"}}, {"rank", {"3"}}});
+  const struct {
+    const char * body, * mark, * wrote;
+  } cases[] = {
+      {"<% use cell; %>mark[<%= cell.value %>", "mark[zqxsecret",
+          "mark[zqxsecretvalue"},
+      {"<% use cell; %><%= (\"pre \" + cell.value).percent %>",
+          "pre zqxsecret", "pre+zqxsecretvalue"},
+      {"<% use cell; use upper; %><%= upper(cell.value) %>", "ZQXSECRET",
+          "ZQXSECRETVALUE"}};
+  /* The watch sees what it is there to see. */
+  allocprobe::mark = "zqxcontrol";
+  allocprobe::found = 0;
+  allocprobe::armed = 1;
+  char * volatile block = (char *)malloc(64);
+  strcpy(block, "zqxcontrol");
+  free(block);
+  allocprobe::armed = 0;
+  ASSERT_EQ(1, allocprobe::found);
+  for (const auto & c : cases) {
+    SCOPED_TRACE(c.body);
+    const std::string name = "w" + std::to_string(++made_);
+    Template(name.c_str(), c.body);
+    allocprobe::mark = c.mark;
+    allocprobe::found = 0;
+    around_ = [](bool on) { allocprobe::armed = on; };
+    const Got g = Run(Posts({"title"}, {name}));
+    around_ = nullptr;
+    allocprobe::mark = NULL;
+    ASSERT_EQ(GDEFCORE_OK, g.rc) << g.failure.why;
+    ASSERT_EQ(3u, g.columns[0].size());
+    EXPECT_EQ(c.wrote, g.columns[0][2]);
+    EXPECT_EQ(0, allocprobe::found);
+  }
+#endif
+}
+
+/* Whichever allocation fails, the run is whole or it is out of memory: never a
+ * template that failed, or one too large. */
+TEST_P(ViewValue, AFailedAllocationIsNeverATemplatesFailure) {
+#ifndef GDEFCORE_ALLOC_PROBE
+  GTEST_SKIP() << "the allocator cannot be watched in this build";
+#else
+  if (GetParam() != vdfx::kMemory) {
+    GTEST_SKIP() << "one store is enough: the run reads only templates";
+  }
+  ModDef * m = NewMod("side");
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  ASSERT_EQ(GDEFCORE_OK, Contribute("side.who", "text"));
+  ASSERT_EQ(GDEFCORE_OK, Enable("side", {})) << last_error_;
+  Template("all",
+      "<% use cell; use side.who as w; use upper; use url; %>"
+      "<%= upper(cell.value) %> <%= w %> <%= url(\"/a\") %>");
+  const V v = Posts({"title"}, {"all"});
+  const Got whole = Run(v);
+  ASSERT_EQ(GDEFCORE_OK, whole.rc) << whole.failure.why;
+  allocprobe::fail_at = -1;
+  allocprobe::count = 0;
+  around_ = [](bool on) { allocprobe::armed = on; };
+  (void)Run(v);
+  const long total = allocprobe::count;
+  ASSERT_GT(total, 0);
+  int out_of_memory = 0;
+  for (long k = 0; k < total; k++) {
+    allocprobe::fail_at = k;
+    allocprobe::count = 0;
+    allocprobe::fired = 0;
+    const Got g = Run(v);
+    allocprobe::armed = 0;
+    if (!allocprobe::fired) {
+      continue;
+    }
+    ASSERT_EQ(VD_VALUE_OK, g.failure.why) << "allocation " << k;
+    if (g.rc == GDEFCORE_OK) {
+      ASSERT_EQ(whole.columns, g.columns) << "allocation " << k;
+    } else {
+      out_of_memory += g.rc == GDEFCORE_ERR_OOM;
+    }
+  }
+  around_ = nullptr;
+  allocprobe::fail_at = -1;
+  EXPECT_GT(out_of_memory, 0);
+#endif
 }
 
 INSTANTIATE_TEST_SUITE_P(Backends, ViewValue,

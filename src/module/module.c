@@ -1958,6 +1958,15 @@ GDEFCORE_Result gdefcore_module_contribute(GDEFCORE_Host * host,
     set_error(host, "Module is not installed.");
     return GDEFCORE_ERR_INVALID;
   }
+  /* A value template is run once for each cell of a file, and a `value` is
+   * made anew at each use: what its provider reads would grow with the rows,
+   * and one answer shared by the calls would carry state between them. */
+  if (is_value && c->kind_len == 14 &&
+      memcmp(c->kind, "core.viewvalue", 14) == 0) {
+    set_error2(host, "Module ", mod->name,
+        " cannot contribute a value variable to core.viewvalue.", "", "");
+    return GDEFCORE_ERR_INVALID;
+  }
   if (!path_ok(c->kind, c->kind_len) || !path_ok(c->name, c->name_len) ||
       !under_module(c->name, c->name_len, module, module_len) ||
       memchr(c->name + module_len + 1, '.', c->name_len - module_len - 1) !=

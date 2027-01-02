@@ -87,6 +87,14 @@
 #   value-provider-blank          so does a contribution that fails
 #   value-total-of-shown          `total` counts what the cap left
 #   value-missing-left-out        a template that is gone leaves its column
+#   value-items-refused-not-locked  a list of refused values says nothing is
+#   value-encoder-copy-kept       a copy of a value is freed as it is
+#   value-case-copy-kept          so is the one upper() and lower() make
+#   value-answered-as-a-string    the engine keeps an unwiped copy of an answer
+#   value-run-buffers-kept        or the run's own buffers
+#   value-ceiling-ignored         the run's fuel has no ceiling
+#   value-memory-unbounded        a column's context has no memory budget
+#   value-kind-takes-a-value-variable  a file's provider is asked per cell
 #
 
 # Usage: check-viewrun.sh <make> <build-dir> [make args]
@@ -537,6 +545,47 @@ plant value-missing-left-out "$V" testViewvalue \
         values->count -= 1;
         rc = GDEFCORE_OK;
       }'
+
+plant value-items-refused-not-locked "$V" testViewvalue \
+  "$VT.AWholeListOfRefusedValuesIsLocked/0," \
+  'ask.locked || items_locked(r, c->field, ask.items, ask.nitems);' \
+  'ask.locked;'
+
+plant value-encoder-copy-kept "$V" testViewvalue \
+  "$VT.NoCopyOfAValueIsFreedUnwiped/0," \
+  '    gsec_wipe((char *)tagged->buffer, tagged->byte_length);' \
+  ''
+
+plant value-case-copy-kept src/render/render.c testViewvalue \
+  "$VT.NoCopyOfAValueIsFreedUnwiped/0," \
+  '  gsec_wipe(out, room);' \
+  ''
+
+plant value-answered-as-a-string src/render/render.c testViewvalue \
+  "$VT.NoCopyOfAValueIsFreedUnwiped/0," \
+  '    answer_text(call, out, need);' \
+  '    gltang_call_return_string(call, out, need,
+        GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE);'
+
+plant value-run-buffers-kept "$V" testViewvalue \
+  "$VT.NoCopyOfAValueIsFreedUnwiped/0," \
+  'v->wiping = gcu_allocator_wiping_over(alloc);' \
+  'v->wiping = *alloc;'
+
+plant value-ceiling-ignored "$V" testViewvalue \
+  "$VT.TheRunsFuelHasACeiling/0," \
+  'r->fuel = run_fuel > ceiling ? ceiling : run_fuel;' \
+  'r->fuel = run_fuel > 0 ? run_fuel : ceiling;'
+
+plant value-memory-unbounded "$V" testViewvalue \
+  "$VT.AColumnsMemoryHasABudget/0," \
+  'g_memory != 0 ? g_memory : VD_VALUE_MEMORY, &r->ctx);' \
+  '0, &r->ctx);'
+
+plant value-kind-takes-a-value-variable src/module/module.c testViewvalue \
+  "$VT.AValueVariableIsNotContributedToTheKind/0," \
+  '  if (is_value && c->kind_len == 14 &&' \
+  '  if (0 && c->kind_len == 14 &&'
 
 # The view as a layout widget.
 plant_control testLayout 'Layouts.AViewPlacedInARegion*'

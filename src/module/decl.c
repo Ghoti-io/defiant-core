@@ -2327,6 +2327,14 @@ static int check_vars(const DeclRef * refs, size_t n, Say * say) {
             d->module, show(a, p->name, p->name_len));
         return 1;
       }
+      /* As gdefcore_module_contribute() refuses it. */
+      if (span_is(p->type, p->type_len, "value", 5) &&
+          span_is(p->kind, p->kind_len, "core.viewvalue", 14)) {
+        SAY(say, "Module %s: template variable '%s' is a value variable, which "
+                 "core.viewvalue does not take.",
+            d->module, show(a, p->name, p->name_len));
+        return 1;
+      }
       if (p->description_len > kVarDescMax ||
           !text_ok(p->description, p->description_len, 1)) {
         SAY(say, "Module %s: template variable '%s' has a description over %d "

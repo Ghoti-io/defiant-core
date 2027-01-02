@@ -1724,7 +1724,8 @@ GDEFCORE_API GDEFCORE_Result gdefcore_module_fire_write(GDEFCORE_Host * host,
  * Begins with @ref size. @ref name is exactly `<module>.<name>` (AD-35; a
  * hyphen in the module's name is an underscore here, because Tang cannot
  * spell it) and is used in a template as `use m.count as count;`. @ref type is `text`,
- * `markup`, `number` or `value`. `markup` is already-safe markup and is the one type
+ * `markup`, `number` or `value` (which the kind `core.viewvalue` does not
+ * take). `markup` is already-safe markup and is the one type
  * a template prints unescaped: the module vouches for it. @ref principal_free
  * says the answer does not depend on who is asking; when it is not set, a page
  * that reads the variable is recorded as principal-dependent in the render key

@@ -116,18 +116,21 @@ int gdefcore_viewvalue_text(const VdValues * values, size_t field, size_t at,
 void gdefcore_viewvalue_free(VdValues * values);
 
 /**
- * A `core.viewvalue` body that is not stored, run over a filled, an empty, a
- * list and a locked sample cell: one labelled line each, which says when that
- * cell would fail an export. Plain text, not safe as HTML. Free @p out with
- * gdefcore_text_free().
+ * A `core.viewvalue` body that is not stored, run over made-up columns: a
+ * text, an integer, a boolean, a date, an empty value, a list taken whole and
+ * item by item, and a locked cell. A heading line, then one labelled line
+ * each, which says when a column of that shape would fail an export. Plain
+ * text, not safe as HTML. Free @p out with gdefcore_text_free().
  */
 GDEFCORE_Result gdefcore_viewvalue_sample(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * body, size_t body_len,
     uint64_t fuel, char ** out, size_t * out_len);
 
-/* For tests: on this thread, the run's fuel ceiling (0: the default) and the
- * errors an execution keeps (SIZE_MAX: the default). */
-void gdefcore_viewvalue_test_limits(uint64_t ceiling, size_t errors);
+/* For tests: on this thread, the run's fuel ceiling (0: the default), the
+ * errors an execution keeps (SIZE_MAX: the default) and the memory of one
+ * column's context (0: the default). */
+void gdefcore_viewvalue_test_limits(uint64_t ceiling, size_t errors,
+    uint64_t memory);
 
 #ifdef __cplusplus
 }

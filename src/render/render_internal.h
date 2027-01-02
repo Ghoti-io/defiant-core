@@ -315,6 +315,9 @@ GDEFCORE_Result gdefcore_render_template_load(GDEFCORE_Catalog * catalog,
     const char * name, size_t name_len, char ** body, size_t * body_len,
     char ** kind, size_t * kind_len);
 
+/* What @p failed of a value library says where memory ran out. */
+#define GDEFCORE_RENDER_NO_MEMORY 2
+
 /* The library a value template is handed, with the modules' types. */
 typedef struct GDEFCORE_RenderValueLibrary GDEFCORE_RenderValueLibrary;
 
@@ -323,7 +326,8 @@ typedef struct GDEFCORE_RenderValueLibrary GDEFCORE_RenderValueLibrary;
  * contributed variables, and `cell` and `row` made by the two factories each
  * time a `use` reaches them. A scalar contribution is asked once and its
  * answer reused. A provider that does not answer ::GDEFCORE_OK with a value of
- * its type sets @p failed, where a page binds null. @p request, @p contract
+ * its type sets @p failed to 1, or to ::GDEFCORE_RENDER_NO_MEMORY where it
+ * was memory that ran out, where a page binds null. @p request, @p contract
  * and @p user are the caller's until the close.
  */
 GDEFCORE_Result gdefcore_render_value_library_open(GDEFCORE_Catalog * catalog,

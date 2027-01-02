@@ -320,12 +320,15 @@ static const char * const kViewValueVars[] = {
     "cell structure The value being written: a map with value (a boolean, an "
     "integer, else the canonical text, or null), lang, locked, values (a list "
     "of maps with value, lang and locked), total, index and column (a map "
-    "with key, label and type). For a list column not taken item by item, "
+    "with key, label, type and list, which says that the column goes through "
+    "a list). For a list column not taken item by item, "
     "value, lang and index are null and values holds every item in order; "
     "taken item by item, value, lang and index are the item's. A column of "
     "one value has one entry in values. locked is true when the cell is, or "
-    "when any list on the column's path is. total is the number of items "
-    "before any cap.",
+    "when any list on the column's path is, and for a list taken whole when "
+    "every one of its values is. total is 1 for a column of one value, else "
+    "the number of items, before its cap, of each list that was fetched: the "
+    "items under an entry that an outer list's cap left out are not counted.",
     "row structure The row the value is in: the record view.rows[i] is for a "
     "page, with the shown columns only, as the viewer may see them."};
 static const char * const kViewValueFns[] = {
@@ -334,7 +337,10 @@ static const char * const kViewValueFns[] = {
 /* The value templates the kit stores, one for each format a column could be
  * given. Each is given a column of one value, an item (`value_each`) or a
  * whole list, whose items it writes joined by ", ": `x` is one of them. A
- * refused or empty value writes nothing. */
+ * refused or empty value writes nothing. A formatter that does not fit the
+ * column's type writes the value as it is. The separator is tagged so that it
+ * is not trimmed as the template's own white space where the value after it is
+ * the empty text. */
 #define VALUE_WALK_OPEN                                                    \
   "<% use cell; items = cell.values;\n"                                    \
   "if (cell.index != null) { items = [cell]; }\n"                          \
@@ -344,7 +350,7 @@ static const char * const kViewValueFns[] = {
   "  if (v != null) {\n"                                                   \
   "    print(sep);\n"
 #define VALUE_WALK_CLOSE                                                   \
-  "    sep = \", \";\n"                                                      \
+  "    sep = \", \".html;\n"                                                 \
   "  }\n"                                                                  \
   "} %>"
 /* upper() and lower() give nothing for what is not text. */
@@ -362,14 +368,20 @@ static const char kValueTruncateBody[] = VALUE_WALK_OPEN
     "    else { if (v.length > 80) { print(v[0:80]); print(\"...\"); } "
     "else { print(v); } }\n" VALUE_WALK_CLOSE;
 static const char kValueDateBody[] = VALUE_WALK_OPEN
-    "    print(v[0:10]);\n" VALUE_WALK_CLOSE;
+    "    if (cell.column.type == \"date\" || cell.column.type == "
+    "\"datetime\") { print(v[0:10]); } else { print(v); }\n" VALUE_WALK_CLOSE;
 static const char kValueYesNoBody[] = VALUE_WALK_OPEN
-    "    print(v ? \"yes\" : \"no\");\n" VALUE_WALK_CLOSE;
+    "    if (cell.column.type == \"boolean\") { print(v ? \"yes\" : \"no\"); } "
+    "else { print(v); }\n" VALUE_WALK_CLOSE;
 static const char kValueJoinBody[] = VALUE_WALK_OPEN
     "    print(v);\n" VALUE_WALK_CLOSE;
-/* A refused list has nothing to count, which is not none. */
+/* A refused list has nothing to count, which is not none. A column of one
+ * empty value counts none. */
 static const char kValueCountBody[] =
-    "<% use cell; if (!cell.locked) { print(cell.total); } %>";
+    "<% use cell; if (!cell.locked) {\n"
+    "  if (cell.column.list || cell.value != null) { print(cell.total); }\n"
+    "  else { print(0); }\n"
+    "} %>";
 
 static const char * const kSiteNameVars[] = {
     "name text The name of the site: the setting core.site_title.",
@@ -880,6 +892,30 @@ static GUNI_CaseTailoring case_rules(GLTANG_NativeCall * call) {
 typedef GUNI_Result (*CaseMap)(const char *, size_t, GUNI_Invalid,
     GUNI_CaseTailoring, const GUNI_Limits *, char *, size_t, size_t *);
 
+/* Answer with a string of data. It is handed over in a description, whose
+ * memory is the context's own: the engine's copy of a string answered as one
+ * is freed as it is, and this one can be a person's plaintext. */
+static void answer_text(GLTANG_NativeCall * call, const char * text,
+    size_t n) {
+  GLTANG_ValueDescription * d = NULL;
+  GLTANG_ValueRef root;
+  GLTANG_Result rc = gltang_call_description(call, &d);
+  if (rc == GLTANG_OK) {
+    rc = gltang_value_string(d, text, n,
+        GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE, &root);
+  }
+  if (rc == GLTANG_OK) {
+    rc = gltang_value_set_root(d, root);
+  }
+  if (rc != GLTANG_OK) {
+    gltang_call_return_error(call, rc == GLTANG_ERR_OOM
+                                       ? GLTANG_ERROR_OUT_OF_MEMORY
+                                       : GLTANG_ERROR_HOST_FAILED);
+    return;
+  }
+  gltang_call_return_value(call, d);
+}
+
 static bool case_native(GLTANG_NativeCall * call, CaseMap map) {
   size_t n = 0;
   size_t need = 0;
@@ -913,13 +949,15 @@ static bool case_native(GLTANG_NativeCall * call, CaseMap map) {
     gltang_call_return_error(call, GLTANG_ERROR_OUT_OF_MEMORY);
     return true;
   }
-  rc = map(text, n, GUNI_INVALID_REFUSE, rules, NULL, out, need + 1, &need);
+  const size_t room = need + 1;
+  rc = map(text, n, GUNI_INVALID_REFUSE, rules, NULL, out, room, &need);
   if (rc != GUNI_OK) {
     gltang_call_return_error(call, GLTANG_ERROR_HOST_FAILED);
   } else {
-    gltang_call_return_string(call, out, need,
-        GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE);
+    answer_text(call, out, need);
   }
+  /* What is cased can be a person's plaintext. */
+  gsec_wipe(out, room);
   free(out);
   return true;
 }
@@ -1028,8 +1066,7 @@ typedef struct {
 } TangJob;
 
 static bool url_answer(GLTANG_NativeCall * call, const char * text, size_t n) {
-  gltang_call_return_string(call, text, n,
-      GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE);
+  answer_text(call, text, n);
   return true;
 }
 
@@ -1054,6 +1091,11 @@ static bool url_localized(GLTANG_NativeCall * call, const TangJob * job,
   if (rc != GDEFCORE_OK) {
     /* A link that could not be written is not one to keep. */
     gdefcore_request_mark_uncacheable(job->request);
+    /* A file run must tell this from a template that failed. */
+    if (rc == GDEFCORE_ERR_OOM && job->failed != NULL) {
+      gltang_call_return_error(call, GLTANG_ERROR_OUT_OF_MEMORY);
+      return true;
+    }
     return false;
   }
   url_answer(call, out, len);
@@ -1117,6 +1159,7 @@ typedef struct Adapter {
   int answered;
   GDEFCORE_Contribution_Value kept;
   char * text; /* what @ref kept points at */
+  int no_memory; /* the provider, or the copy of its answer, had none */
 } Adapter;
 
 /*
@@ -1140,19 +1183,26 @@ static bool contrib_answer(void * user, GLTANG_HostValue * out) {
       return false;
     }
     v = a->kept;
-  } else if (a->item->provider(a->request, a->item->user, &v) !=
-                 GDEFCORE_OK ||
-             v.size != sizeof v) {
-    return false;
+  } else {
+    const GDEFCORE_Result rc =
+        a->item->provider(a->request, a->item->user, &v);
+    if (rc != GDEFCORE_OK || v.size != sizeof v) {
+      a->no_memory = rc == GDEFCORE_ERR_OOM;
+      return false;
+    }
   }
   memset(out, 0, sizeof *out);
   if (!number && v.kind == GDEFCORE_CONTRIBUTION_TEXT && v.text != NULL) {
     out->kind = GLTANG_HOST_STRING;
     out->text = v.text;
     out->length = v.text_len;
-    /* markup is the one trusted type; text is as inert as a field. */
-    out->encoding = markup ? GLTANG_UNICODE_STRING_TYPE_TRUSTED
-                           : GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE;
+    /* markup is the one trusted type; text is as inert as a field. A value
+     * template writes no HTML and takes the white space off what is tagged
+     * trusted, the template's own text: markup is data there, so it carries
+     * the other tag that is written as it is. */
+    out->encoding = !markup ? GLTANG_UNICODE_STRING_TYPE_HTML_ATTRIBUTE
+                    : a->failed != NULL ? GLTANG_UNICODE_STRING_TYPE_HTML
+                                        : GLTANG_UNICODE_STRING_TYPE_TRUSTED;
     return true;
   }
   if (number && v.kind == GDEFCORE_CONTRIBUTION_INTEGER) {
@@ -1183,12 +1233,16 @@ static bool contrib_factory(void * user, GLTANG_HostValue * out) {
   if (!answered) {
     *a->failed = 1;
   }
+  if (a->no_memory) {
+    *a->failed = GDEFCORE_RENDER_NO_MEMORY;
+  }
   if (!a->asked) {
     a->asked = 1;
     if (answered && out->kind == GLTANG_HOST_STRING) {
       a->text = (char *)malloc(out->length + 1);
       if (a->text == NULL) {
-        *a->failed = 1;
+        a->no_memory = 1;
+        *a->failed = GDEFCORE_RENDER_NO_MEMORY;
         return false;
       }
       memcpy(a->text, out->text, out->length);
@@ -1224,13 +1278,7 @@ static bool value_factory(GLTANG_NativeCall * call, void * user) {
   if (!a->item->principal_free) {
     gdefcore_request_mark_principal_dependent(a->request);
   }
-  if (value_answer(a, call)) {
-    return true;
-  }
-  if (a->failed != NULL) {
-    *a->failed = 1;
-  }
-  return false;
+  return value_answer(a, call);
 }
 
 typedef struct Group {
