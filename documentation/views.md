@@ -65,6 +65,7 @@ A module may declare named paths and filters for definitions to use; see
 ### Storing one
 
 A stored definition is an entity of the configuration type `core.viewdef`.
+A view's name is 1 to 64 of `a-z`, `0-9`, `-` and `_`.
 `gdefcore_viewdef_stage()` stages one into a changeset under its name,
 replacing a view of that name; `gdefcore_viewdef_get()`,
 `gdefcore_viewdef_names()` and `gdefcore_viewdef_resolve()` read them back.
@@ -419,7 +420,10 @@ View `bylines`: access checks are off for `author`.
 ```
 
 `gdefcore_changeset_confirmation()` gives that whole text, which is what an
-editor shows before it applies.
+editor shows before it applies: the apply of a high-risk change takes exactly
+those bytes. It asks no permission, and refuses a changeset that was applied.
+An editor that builds only a `GDEFCORE_ViewDef`, such as the web host's
+`/admin/views`, can therefore write any view code can.
 
 Unpublishing a view is never refused for its draft. A view is configuration, so
 the draft goes into the history and what is current stays; reverting to it, or
