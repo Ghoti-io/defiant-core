@@ -285,6 +285,11 @@ more than two thousand types. The bound is on the role's stored list, and it
 replaces the catalog's `max_values` for that field alone. Granting past it is
 `GDEFCORE_ERR_LIMIT` and writes nothing. A role that holds more all the same
 grants nothing: what needs it is refused, never answered from part of the list.
+A save, a tree save and a patch all hold it, also when `max_values` is set
+higher. Enabling a module adds its permissions to the admin role, so an enable
+that the role has no room for is `GDEFCORE_ERR_LIMIT` before anything is
+written. The catalog does not keep a model of more than 65536 roles,
+permissions and role grants between requests.
 A principal has at most eight assigned roles beside its state. Permissions,
 field permissions, module grants and the grants of an acting principal have no
 bound of their own.

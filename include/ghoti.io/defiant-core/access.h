@@ -1138,6 +1138,17 @@ GDEFCORE_API GDEFCORE_Result gdefcore_access_stage_module_suspensions(
     GDEFCORE_Changeset * changeset, const char * module_name,
     size_t module_name_len);
 
+/**
+ * @brief Whether the admin role has room for the permissions staged on
+ * @p changeset, which gdefcore_changeset_apply() asks before it writes.
+ *
+ * @return ::GDEFCORE_OK (also with none staged); ::GDEFCORE_ERR_LIMIT, with the
+ *   changeset's refusal set, when the role would pass
+ *   ::GDEFCORE_ACCESS_ROLE_GRANTS_MAX; or why the role could not be read.
+ */
+GDEFCORE_API GDEFCORE_Result gdefcore_access_check_staged(
+    GDEFCORE_Changeset * changeset);
+
 /** @brief Grant staged module permissions to admin. A changeset with none is success. */
 GDEFCORE_API GDEFCORE_Result gdefcore_access_commit_staged(
     GDEFCORE_Changeset * changeset);

@@ -34,6 +34,35 @@
 
 #include <set>
 
+/* The library's default allocator is the C library's. Under glibc the program
+ * may stand in front of it, and so fail the Nth of the allocations that no
+ * catalog allocator sees. Not under a sanitizer, which stands there itself. */
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && \
+    !defined(__SANITIZE_THREAD__)
+#define GDEFCORE_TEST_FAIL_DEFAULT 1
+static long g_default_fail_at = 0; /* 0: none */
+static long g_default_seen = 0;
+
+static bool DefaultFails() {
+  return g_default_fail_at > 0 && ++g_default_seen == g_default_fail_at;
+}
+
+extern "C" {
+void * __libc_malloc(size_t n);
+void * __libc_calloc(size_t count, size_t n);
+void * __libc_realloc(void * p, size_t n);
+void * malloc(size_t n) noexcept {
+  return DefaultFails() ? NULL : __libc_malloc(n);
+}
+void * calloc(size_t count, size_t n) noexcept {
+  return DefaultFails() ? NULL : __libc_calloc(count, n);
+}
+void * realloc(void * p, size_t n) noexcept {
+  return DefaultFails() ? NULL : __libc_realloc(p, n);
+}
+}
+#endif
+
 namespace {
 
 using namespace gfx;
@@ -447,6 +476,27 @@ TEST_F(ViewAccess, ARelationAGrantReadsIsNotedAndIsTheReadersOwn) {
   EXPECT_EQ(before + 1, gdefcore_request_dependency_count(request_));
   EXPECT_TRUE(gdefcore_request_principal_dependent(request_));
 }
+
+#ifdef GDEFCORE_TEST_FAIL_DEFAULT
+TEST_F(ViewAccess, RunningOutOfMemoryIsNeverToldAsALimit) {
+  bool failed_one = true;
+  int ooms = 0;
+  for (long at = 1; failed_one; at++) {
+    Make(wide_);
+    const GDEFSTOR_QueryNode * out = NULL;
+    g_default_seen = 0;
+    g_default_fail_at = at;
+    GDEFCORE_Result rc =
+        gdefcore_view_access_rows(access_, kPost, strlen(kPost), &out);
+    g_default_fail_at = 0;
+    failed_one = g_default_seen >= at;
+    ooms += rc == GDEFCORE_ERR_OOM;
+    ASSERT_TRUE(rc == GDEFCORE_OK || rc == GDEFCORE_ERR_OOM)
+        << "allocation " << at << " gave " << (int)rc;
+  }
+  EXPECT_GT(ooms, 0);
+}
+#endif
 
 } // namespace
 

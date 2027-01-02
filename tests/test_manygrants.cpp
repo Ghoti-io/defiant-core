@@ -25,9 +25,12 @@
  * matrix with hundreds of grants, and the bound each leaves.
  */
 
+#include "fail_nth.h"
 #include "grants_fixture.h"
 
 #include <ghoti.io/defiant-core/entity.h>
+
+#include <limits>
 
 using namespace gfx;
 
@@ -229,7 +232,289 @@ TEST_P(ManyGrants, APatchCarriesARolesWholeList) {
   gdefcore_changeset_destroy(cs);
 }
 
+/* Roles whose lists are written as records, for lists no test could grant one
+ * at a time. */
+class LongList : public GrantsFixture {
+ protected:
+  static std::vector<std::string> Texts(size_t n, const char * stem = "g") {
+    std::vector<std::string> out;
+    for (size_t i = 0; i < n; i++) {
+      out.push_back(std::string(stem) + std::to_string(i) +
+                    "\x1f" "read\x1f" "core\x1f" "any\x1f"
+                    "many.none\x1f");
+    }
+    return out;
+  }
+
+  std::string NewRole(const char * name) {
+    char id[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_access_role_create(catalog_, name, strlen(name), id));
+    return std::string(id);
+  }
+
+  /* Stage the role's list, and apply it when it was staged. */
+  GDEFCORE_Result SetList(const std::string & id,
+      const std::vector<std::string> & values) {
+    std::vector<const char *> texts;
+    std::vector<size_t> lens;
+    for (const std::string & v : values) {
+      texts.push_back(v.data());
+      lens.push_back(v.size());
+    }
+    GDEFCORE_Value value;
+    memset(&value, 0, sizeof value);
+    value.size = sizeof value;
+    value.field = "grant";
+    value.field_len = 5;
+    value.texts = texts.data();
+    value.text_lens = lens.data();
+    value.count = texts.size();
+    GDEFCORE_Changeset * cs = NULL;
+    GDEFCORE_Result rc = gdefcore_changeset_prepare(catalog_, NULL, 0, &cs);
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_entity_save(cs, id.data(), id.size(), "en", 2, &value, 1);
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_changeset_apply(cs, "core.role", 9);
+    }
+    gdefcore_changeset_destroy(cs);
+    return rc;
+  }
+
+  size_t ListSize(const std::string & id) {
+    char ** texts = NULL;
+    size_t * lens = NULL;
+    size_t n = 0;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_values(catalog_, NULL, GDEFCORE_VIEW_CURRENT,
+            id.data(), id.size(), "en", 2, "grant", 5, &texts, &lens, &n));
+    gdefcore_values_free(catalog_, texts, lens, n);
+    return n;
+  }
+
+  /* Save the role as the tree it reads as, with @p more items added. */
+  GDEFCORE_Result SaveTree(const std::string & id, size_t more) {
+    GDEFCORE_Tree * tree = NULL;
+    GDEFCORE_Changeset * cs = NULL;
+    GDEFCORE_Result rc = gdefcore_entity_tree(catalog_, NULL,
+        GDEFCORE_VIEW_CURRENT, id.data(), id.size(), "en", 2, &tree);
+    for (size_t i = 0; rc == GDEFCORE_OK && i < more; i++) {
+      size_t item = 0;
+      const std::string v = Texts(1, ("more" + std::to_string(i)).c_str())[0];
+      rc = gdefcore_tree_add(tree, 0, "grant", 5, 0, &item);
+      if (rc == GDEFCORE_OK) {
+        rc = gdefcore_tree_set(tree, item, "", 0, v.data(), v.size());
+      }
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_changeset_prepare(catalog_, NULL, 0, &cs);
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_tree_save(cs, id.data(), id.size(), "en", 2, tree);
+    }
+    if (rc == GDEFCORE_OK) {
+      rc = gdefcore_changeset_apply(cs, "core.role", 9);
+    }
+    gdefcore_changeset_destroy(cs);
+    gdefcore_tree_free(tree);
+    return rc;
+  }
+
+  std::string AdminRole() {
+    char ** ids = NULL;
+    size_t n = 0;
+    std::string out;
+    (void)Admin();
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_ids(catalog_, "core.role", 9, &ids, &n));
+    for (size_t i = 0; i < n; i++) {
+      char ** texts = NULL;
+      size_t * lens = NULL;
+      size_t count = 0;
+      EXPECT_EQ(GDEFCORE_OK,
+          gdefcore_entity_values(catalog_, NULL, GDEFCORE_VIEW_CURRENT, ids[i],
+              strlen(ids[i]), "en", 2, "name", 4, &texts, &lens, &count));
+      if (count == 1 && std::string(texts[0], lens[0]) == "admin") {
+        out = ids[i];
+      }
+      gdefcore_values_free(catalog_, texts, lens, count);
+    }
+    gdefcore_ids_free(catalog_, ids, n);
+    return out;
+  }
+};
+
+TEST_F(LongList, ATreeSaveTakesALongGrantList) {
+  const std::string role = NewRole("editor");
+  ASSERT_EQ(GDEFCORE_OK, SetList(role, Texts(100)));
+  EXPECT_EQ(GDEFCORE_OK, SaveTree(role, 1));
+  EXPECT_EQ(101u, ListSize(role));
+}
+
+TEST_F(LongList, NoCatalogLimitLetsAWritePassTheRolesBound) {
+  GDEFCORE_Limits limits;
+  gdefcore_limits_default(&limits);
+  limits.max_values = 2 * GDEFCORE_ACCESS_ROLE_GRANTS_MAX;
+  Close();
+  catalog_limits_ = &limits;
+  Open();
+  const std::string role = NewRole("editor");
+  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+      SetList(role, Texts(GDEFCORE_ACCESS_ROLE_GRANTS_MAX + 1)));
+  ASSERT_EQ(GDEFCORE_OK,
+      SetList(role, Texts(GDEFCORE_ACCESS_ROLE_GRANTS_MAX)));
+  EXPECT_EQ(GDEFCORE_ERR_LIMIT, SaveTree(role, 1));
+  EXPECT_EQ((size_t)GDEFCORE_ACCESS_ROLE_GRANTS_MAX, ListSize(role));
+}
+
+TEST_F(LongList, AnEnableTheAdminRoleHasNoRoomForWritesNothing) {
+  DefinePost();
+  ModDef * m = NewMod("blog");
+  m->Perm("blog.read", "read", GDEFCORE_ACCESS_ANY, kPost);
+  m->Perm("blog.edit", "update", GDEFCORE_ACCESS_ANY, kPost);
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  const std::string admin = AdminRole();
+  ASSERT_FALSE(admin.empty());
+  ASSERT_EQ(GDEFCORE_OK,
+      SetList(admin, Texts(GDEFCORE_ACCESS_ROLE_GRANTS_MAX - 1)));
+  EXPECT_EQ(GDEFCORE_ERR_LIMIT, Enable("blog", {}));
+  int on = 1;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_module_enabled(host_, Req(), "blog", 4, &on));
+  EXPECT_EQ(0, on);
+  EXPECT_EQ((size_t)GDEFCORE_ACCESS_ROLE_GRANTS_MAX - 1, ListSize(admin));
+  /* Room for exactly both: the control. */
+  ASSERT_EQ(GDEFCORE_OK,
+      SetList(admin, Texts(GDEFCORE_ACCESS_ROLE_GRANTS_MAX - 2)));
+  ASSERT_EQ(GDEFCORE_OK, Enable("blog", {})) << last_error_;
+  EXPECT_EQ((size_t)GDEFCORE_ACCESS_ROLE_GRANTS_MAX, ListSize(admin));
+}
+
+TEST_F(LongList, APatchIndexPastItsFilesIsNoPatchUnderAnyLimit) {
+  DefinePost();
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_create(catalog_, kPost, strlen(kPost), id, NULL));
+  const char * texts = "A";
+  const size_t len = 1;
+  GDEFCORE_Value value;
+  memset(&value, 0, sizeof value);
+  value.size = sizeof value;
+  value.field = "title";
+  value.field_len = 5;
+  value.texts = &texts;
+  value.text_lens = &len;
+  value.count = 1;
+  GDEFCORE_Changeset * cs = NULL;
+  GDEFCORE_Patch * files = NULL;
+  size_t count = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_save(cs, id, strlen(id), "en", 2, &value, 1));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_serialize(cs, &files, &count));
+  GDEFCORE_Limits limits;
+  gdefcore_limits_default(&limits);
+  limits.max_values = std::numeric_limits<size_t>::max();
+  size_t hit = count;
+  for (size_t i = 0; i < count; i++) {
+    const std::string path((const char *)files[i].path, files[i].path_len);
+    if (path.size() > 8 &&
+        path.compare(path.size() - 8, 8, "/title/0") == 0) {
+      hit = i;
+    }
+  }
+  ASSERT_LT(hit, count);
+  const auto path = files[hit].path;
+  const size_t path_len = files[hit].path_len;
+  const std::string stem((const char *)path, path_len - 1);
+  /* 2^40 asks for more room than there is; 2^63 for more than a size holds. */
+  for (const char * index : {"1099511627776", "9223372036854775808"}) {
+    const std::string far = stem + index;
+    files[hit].path = (decltype(files[hit].path))far.c_str();
+    files[hit].path_len = far.size();
+    GDEFCORE_Changeset * parsed = NULL;
+    ASSERT_EQ(GDEFCORE_ERR_CORRUPT,
+        gdefcore_changeset_parse(catalog_, files, count, &limits, &parsed))
+        << index;
+    gdefcore_changeset_destroy(parsed);
+  }
+  files[hit].path = path;
+  files[hit].path_len = path_len;
+  gdefcore_patch_free(catalog_, files, count);
+  gdefcore_changeset_destroy(cs);
+}
+
+TEST_F(LongList, AModelOfLongListsIsNotKeptBetweenRequests) {
+  FailNth counting; /* target 0: counts, fails none */
+  Close();
+  catalog_alloc_ = &counting.alloc;
+  Open();
+  Role("reader");
+  const std::string who = Principal("reader");
+  auto asked = [&](GDEFCORE_Request * req) {
+    counting.seen = 0;
+    counting.armed = true;
+    EXPECT_EQ(0, gdefcore_access_permits(catalog_, req, "read", 4));
+    counting.armed = false;
+    return counting.seen;
+  };
+  (void)asked(Req(who));
+  EXPECT_LT(asked(Req(who)), 1000); /* the control: kept, nothing read */
+  /* Four full lists: with the roles and permissions, past what is kept. */
+  for (int i = 0; i < 4; i++) {
+    const std::string name = "long" + std::to_string(i);
+    ASSERT_EQ(GDEFCORE_OK, SetList(NewRole(name.c_str()),
+                               Texts(GDEFCORE_ACCESS_ROLE_GRANTS_MAX)));
+  }
+  (void)asked(Req(who));
+  GDEFCORE_Request * req = Req(who);
+  EXPECT_GT(asked(req), 60000); /* read again */
+  EXPECT_LT(asked(req), 1000);  /* and once for a request */
+  Close(); /* before the counter goes out of scope */
+}
+
 class WideType : public GrantsFixture {};
+
+TEST_F(WideType, AFieldLookupThatFailsRefusesAListConditionOverThatField) {
+  FailNth fail;
+  Close();
+  catalog_alloc_ = &fail.alloc;
+  Open();
+  DefinePost();
+  Role("editor");
+  Declare(gfx::Perm("read posts", "read", GDEFCORE_ACCESS_ANY));
+  Grant("editor", "read posts");
+  Declare(gfx::Perm("read rank", "read", GDEFCORE_ACCESS_ANY, kPost, "rank"));
+  const std::string who = Principal("editor");
+  (void)Save(Admin(), "A", "a");
+  const std::string cond = "(= field.rank \"1\")";
+  GDEFCORE_Access_List q;
+  memset(&q, 0, sizeof q);
+  q.size = sizeof q;
+  q.type_name = kPost;
+  q.type_name_len = strlen(kPost);
+  q.lang = "en";
+  q.lang_len = 2;
+  q.condition = cond.data();
+  q.condition_len = cond.size();
+  bool failed_one = true;
+  for (long at = 1; failed_one; at++) {
+    GDEFCORE_Request * req = Req(who);
+    char ** ids = NULL;
+    size_t count = 0;
+    fail.target = at;
+    fail.seen = 0;
+    fail.armed = true;
+    GDEFCORE_Result rc =
+        gdefcore_access_list(catalog_, req, &q, &ids, &count);
+    fail.armed = false;
+    failed_one = fail.seen >= at;
+    /* The field is closed to the asker, so no failure lets the list run. */
+    ASSERT_NE(GDEFCORE_OK, rc) << "allocation " << at;
+  }
+  Close();
+}
 
 TEST_F(WideType, EveryFieldPermissionKeepsItsFieldClosed) {
   /* Two permissions on each of forty fields: more declarations than a

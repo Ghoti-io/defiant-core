@@ -103,6 +103,8 @@
 
 #define gdefcore_access_admin_principal                                        \
   GHOTIIO_DEFCORE(gdefcore_access_admin_principal)
+#define gdefcore_access_check_staged                                           \
+  GHOTIIO_DEFCORE(gdefcore_access_check_staged)
 #define gdefcore_access_clear_staged                                           \
   GHOTIIO_DEFCORE(gdefcore_access_clear_staged)
 #define gdefcore_access_commit_staged                                          \

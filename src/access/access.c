@@ -735,8 +735,8 @@ static int perm_grant(const GDEFCORE_Field_Values * f, const char * label,
 enum {
   /* Principals one model keeps; the oldest is replaced. */
   kModelPrincipals = 64,
-  /* Roles and permissions beyond which a model is used for one decision and
-   * not kept. */
+  /* Roles, permissions and roles' parsed grants, together, beyond which a
+   * model is not kept by the catalog. */
   kModelKept = 65536
 };
 
@@ -796,6 +796,7 @@ typedef struct AccessCache {
   GCU_MUTEX_T lock;
   int lock_made;
   Model * current;
+  uint64_t seeded; /* the last epoch the admin role was seen at; 0: none */
 } AccessCache;
 
 static const char kCacheKey[] = "defiant.access";
@@ -1107,6 +1108,17 @@ static GDEFCORE_Result model_build(GDEFCORE_Catalog * catalog, uint64_t epoch,
   return GDEFCORE_OK;
 }
 
+/* Whether a model is small enough for the catalog to hold between requests.
+ * The parsed grants are most of a large one. */
+static int model_keepable(const Model * m) {
+  size_t size = m->nroles + m->nperms;
+  size_t i;
+  for (i = 0; i < m->nroles; i++) {
+    size += m->roles[i].grants.n;
+  }
+  return size <= (size_t)kModelKept;
+}
+
 /*
  * The model for one decision, with a reference the caller releases with
  * model_release(). The epoch is read first. A request keeps the model it used
@@ -1158,7 +1170,7 @@ static GDEFCORE_Result model_acquire(GDEFCORE_Catalog * catalog,
     if (rc != GDEFCORE_OK) {
       return rc;
     }
-    if (epoch != 0 && m->nroles + m->nperms <= (size_t)kModelKept) {
+    if (epoch != 0 && model_keepable(m)) {
       /* Kept for the catalog when it is newer than the one it has: a decision
        * that read the store at an older epoch and finished late must not
        * replace the newer. */
@@ -1172,8 +1184,10 @@ static GDEFCORE_Result model_acquire(GDEFCORE_Catalog * catalog,
       model_release(replaced);
     }
   }
-  if (request != NULL && epoch != 0 &&
-      m->nroles + m->nperms <= (size_t)kModelKept) {
+  /* The request keeps it whatever its size: it goes when the request does, and
+   * a large model read again for each of a request's decisions would cost a
+   * large site the most. */
+  if (request != NULL && epoch != 0) {
     model_ref(m);
     if (gdefcore_request_attach(request, kModelKey, m,
             model_release_attached) != GDEFCORE_OK) {
@@ -1335,6 +1349,29 @@ static GDEFCORE_Result model_principal(Model * m, GDEFCORE_Catalog * catalog,
   return GDEFCORE_OK;
 }
 
+/* The catalog's cache and the epoch, and whether the admin role was already
+ * seen at that epoch. Asked ahead of the model, which a large tenant's catalog
+ * does not keep: ensure() would otherwise read it all on every call. */
+static int seeded_already(GDEFCORE_Catalog * catalog, AccessCache ** out_cache,
+    uint64_t * out_epoch) {
+  void * object = NULL;
+  AccessCache * cache;
+  int seen;
+  *out_cache = NULL;
+  *out_epoch = 0;
+  if (gdefcore_epoch(catalog, out_epoch) != GDEFCORE_OK || *out_epoch == 0 ||
+      gdefcore_catalog_cache(catalog, kCacheKey, access_cache_create,
+          access_cache_release, NULL, &object) != GDEFCORE_OK) {
+    return 0;
+  }
+  cache = (AccessCache *)object;
+  *out_cache = cache;
+  (void)GCU_MUTEX_LOCK(cache->lock);
+  seen = cache->seeded == *out_epoch;
+  (void)GCU_MUTEX_UNLOCK(cache->lock);
+  return seen;
+}
+
 static GDEFCORE_Result ensure(GDEFCORE_Catalog * catalog) {
   char admin_role[GDEFCORE_PUBLIC_ID_LEN + 1];
   char auth_role[GDEFCORE_PUBLIC_ID_LEN + 1];
@@ -1359,11 +1396,21 @@ static GDEFCORE_Result ensure(GDEFCORE_Catalog * catalog) {
      * not be read is a lookup that failed, and is answered as one: not as "no
      * such role", which is what seeds again (see the failure branch below). */
     Model * model = NULL;
+    AccessCache * cache = NULL;
+    uint64_t epoch = 0;
+    if (seeded_already(catalog, &cache, &epoch)) {
+      return GDEFCORE_OK;
+    }
     rc = model_acquire(catalog, NULL, &model);
     if (rc == GDEFCORE_OK) {
       rc = model_find_role(model, kAdmin, strlen(kAdmin), admin_role);
       model_release(model);
       if (rc == GDEFCORE_OK) {
+        if (cache != NULL) {
+          (void)GCU_MUTEX_LOCK(cache->lock);
+          cache->seeded = epoch;
+          (void)GCU_MUTEX_UNLOCK(cache->lock);
+        }
         return GDEFCORE_OK;
       }
     }
@@ -5447,6 +5494,17 @@ static void view_reads_principal(GDEFCORE_View_Access * va,
   }
 }
 
+/* Whether @p g is one view_any() asks of that permission. */
+static int view_grant_for(const Grant * g, const char * type, size_t type_len,
+    const char * action, size_t action_len, const char * field,
+    size_t field_len) {
+  return g->source != kSrcCallback &&
+         same(g->type_name, g->type_len, type, type_len) &&
+         same(g->action, g->action_len, action, action_len) &&
+         g->field_len == field_len &&
+         (field_len == 0 || same(g->field, g->field_len, field, field_len));
+}
+
 /* Some grant of @p grants for the permission (@p action, @p type, @p field)
  * holds: the callbacks apart, which no predicate says. Constant false for
  * none. The plan is over @p type. */
@@ -5455,34 +5513,34 @@ static const GDEFSTOR_QueryNode * view_any(GDEFCORE_View_Access * va,
     const char * action, size_t action_len, const char * field,
     size_t field_len) {
   const GDEFSTOR_QueryNode ** terms;
-  const GDEFSTOR_QueryNode * out;
   size_t n = 0;
+  size_t most = 0;
   size_t i;
-  terms = (const GDEFSTOR_QueryNode **)gcu_allocator_calloc(alloc_default(),
-      ngrants > 0 ? ngrants : 1, sizeof *terms);
+  for (i = 0; i < ngrants; i++) {
+    most += view_grant_for(&grants[i], type, type_len, action, action_len,
+        field, field_len);
+  }
+  /* The plan's memory, so that running out of it is told as that
+   * (view_why()) and not as a view past the query's bounds. */
+  terms = (const GDEFSTOR_QueryNode **)gdefcore_plan_memory(va->plan,
+      (most > 0 ? most : 1) * sizeof *terms);
   if (terms == NULL) {
     return NULL;
   }
   for (i = 0; i < ngrants; i++) {
     const Grant * g = &grants[i];
-    if (g->source == kSrcCallback ||
-        !same(g->type_name, g->type_len, type, type_len) ||
-        !same(g->action, g->action_len, action, action_len) ||
-        g->field_len != field_len ||
-        (field_len != 0 && !same(g->field, g->field_len, field, field_len))) {
+    if (!view_grant_for(g, type, type_len, action, action_len, field,
+            field_len)) {
       continue;
     }
     view_reads_principal(va, g);
     terms[n] = grant_base(&va->ev, va->plan, g);
     if (terms[n] == NULL) {
-      gcu_allocator_free(alloc_default(), terms);
       return NULL;
     }
     n += 1;
   }
-  out = gdefcore_plan_or(va->plan, terms, n);
-  gcu_allocator_free(alloc_default(), terms);
-  return out;
+  return gdefcore_plan_or(va->plan, terms, n);
 }
 
 /* The held and ceiling predicates of one permission, over @p type. */
@@ -6396,9 +6454,17 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
       size_t name_len = 0;
       int required = 0;
       int many = 0;
-      if (gdefcore_type_field(catalog, local.type_name, local.type_name_len, i,
-              &name, &name_len, &required, &many) != GDEFCORE_OK) {
-        break;
+      /* A field that cannot be looked up is one the condition may test: the
+       * list is refused, never run with that field unchecked. */
+      rc = gdefcore_type_field(catalog, local.type_name, local.type_name_len, i,
+          &name, &name_len, &required, &many);
+      if (rc != GDEFCORE_OK) {
+        for (i = 0; i < ncond; i++) {
+          gdefcore_text_free(catalog, cond_names[i]);
+        }
+        gdefcore_condition_free(cond);
+        ncond = 0;
+        goto done;
       }
       if (gdefcore_condition_tests_field(cond, name, name_len)) {
         if (!grant_names_field(grants, ngrants, decls, ndecls, local.type_name,
@@ -7171,6 +7237,62 @@ void gdefcore_access_clear_staged(GDEFCORE_Changeset * changeset) {
     gcu_allocator_free(alloc_default(), slot->perms);
     memset(slot, 0, sizeof *slot);
   }
+}
+
+GDEFCORE_Result gdefcore_access_check_staged(GDEFCORE_Changeset * changeset) {
+  static const char why[] =
+      "The admin role has no room for the permissions this would add to it.";
+  char role_id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  Grants held = {0};
+  StageSlot * slot;
+  GDEFCORE_Catalog * catalog;
+  GDEFCORE_Result rc;
+  size_t total;
+  size_t i;
+  if (changeset == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  if (g_committing) {
+    return GDEFCORE_OK;
+  }
+  slot = find_slot(changeset, 0);
+  if (slot == NULL || slot->n == 0) {
+    return GDEFCORE_OK;
+  }
+  catalog = gdefcore_changeset_catalog(changeset);
+  if (catalog == NULL) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  rc = find_role(catalog, kAdmin, strlen(kAdmin), role_id);
+  if (rc == GDEFCORE_OK) {
+    rc = load_role_grants(catalog, role_id, &held);
+  } else if (rc == GDEFCORE_ERR_INVALID) {
+    rc = GDEFCORE_OK; /* not seeded yet: it holds nothing */
+  }
+  total = held.n;
+  for (i = 0; rc == GDEFCORE_OK && i < slot->n; i++) {
+    const char * label = slot->perms[i].label;
+    size_t len = slot->perms[i].label_len;
+    size_t k;
+    int have = 0;
+    for (k = 0; !have && k < held.n; k++) {
+      have = same(held.v[k].label, held.v[k].label_len, label, len);
+    }
+    for (k = 0; !have && k < i; k++) {
+      have = same(slot->perms[k].label, slot->perms[k].label_len, label, len);
+    }
+    total += have ? 0u : 1u;
+  }
+  grants_free(&held);
+  if (rc == GDEFCORE_OK && total > GDEFCORE_ACCESS_ROLE_GRANTS_MAX) {
+    rc = GDEFCORE_ERR_LIMIT;
+  }
+  if (rc == GDEFCORE_ERR_LIMIT &&
+      gdefcore_changeset_set_refusal(changeset, why, sizeof why - 1) !=
+          GDEFCORE_OK) {
+    rc = GDEFCORE_ERR_OOM;
+  }
+  return rc;
 }
 
 GDEFCORE_Result gdefcore_access_commit_staged(GDEFCORE_Changeset * changeset) {

@@ -2501,13 +2501,14 @@ static int doc_personal_sealed(const GDEFCORE_Doc * doc,
 }
 
 /* The values one field of a type may be given: the catalog's max_values,
- * except for the access kernel's list of a role's grants, which has its own
- * bound (access.h) and holds a site's whole set of permissions. */
+ * except for the access kernel's list of a role's grants, whose own bound
+ * (access.h) replaces it in both directions. It holds a site's whole set of
+ * permissions, and a stored list past it grants nothing, so no write may make
+ * one whatever the catalog allows. Every write path asks here. */
 static size_t field_values_max(const GDEFCORE_Catalog * cat, const char * type,
     size_t type_len, const char * field, size_t field_len) {
   if (span_eq(type, type_len, "core.role", 9) &&
-      span_eq(field, field_len, "grant", 5) &&
-      cat->limits.max_values < GDEFCORE_ACCESS_ROLE_GRANTS_MAX) {
+      span_eq(field, field_len, "grant", 5)) {
     return GDEFCORE_ACCESS_ROLE_GRANTS_MAX;
   }
   return cat->limits.max_values;
@@ -3149,9 +3150,11 @@ static int sib_cmp(const void * a, const void * b) {
 }
 
 /* No field holds more items under one parent than it may: one for a field
- * that is not multiple, the catalog's max_values for one that is. */
+ * that is not multiple, field_values_max() for one that is. @p type is the
+ * record's, or NULL for a tree of group items alone. */
 static GDEFCORE_Result sibling_counts(GDEFCORE_Catalog * cat,
-    const GDEFCORE_Decl * decls, size_t ndecls, const GDEFCORE_Tree * in) {
+    const char * type, size_t type_len, const GDEFCORE_Decl * decls,
+    size_t ndecls, const GDEFCORE_Tree * in) {
   size_t n = gdefcore_tree_item_count(in);
   Sib * sibs;
   size_t i;
@@ -3186,7 +3189,8 @@ static GDEFCORE_Result sibling_counts(GDEFCORE_Catalog * cat,
         rc = GDEFCORE_ERR_INVALID;
       } else if (!d->many && run > 1) {
         rc = GDEFCORE_ERR_INVALID;
-      } else if (run > cat->limits.max_values) {
+      } else if (run > field_values_max(cat, type, type_len, sibs[i].field,
+                           sibs[i].field_len)) {
         rc = GDEFCORE_ERR_LIMIT;
       }
     }
@@ -3203,7 +3207,7 @@ static GDEFCORE_Result sibling_counts(GDEFCORE_Catalog * cat,
  * declare where it sits is ::GDEFCORE_ERR_INVALID.
  */
 static GDEFCORE_Result tree_to_lang(GDEFCORE_Catalog * cat, int accept_personal,
-    const GDEFCORE_Decl * decls, size_t ndecls, const GDEFCORE_Tree * in,
+    const char * type, size_t type_len, const GDEFCORE_Decl * decls, size_t ndecls, const GDEFCORE_Tree * in,
     int with_root, GDEFCORE_Lang * l, Refuse * why) {
   size_t n = gdefcore_tree_item_count(in);
   size_t * map = NULL;
@@ -3216,7 +3220,7 @@ static GDEFCORE_Result tree_to_lang(GDEFCORE_Catalog * cat, int accept_personal,
   if (n > GDEFSTOR_MODEL_MAX_ITEMS) {
     return GDEFCORE_ERR_LIMIT;
   }
-  rc = sibling_counts(cat, decls, ndecls, in);
+  rc = sibling_counts(cat, type, type_len, decls, ndecls, in);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
@@ -3503,8 +3507,8 @@ static GDEFCORE_Result stage_tree(GDEFCORE_Changeset * changeset,
     return rc;
   }
   memset(&fresh, 0, sizeof fresh);
-  rc = tree_to_lang(cat, changeset->accept_sealed, st.decls, st.ndecls, tree,
-      1, &fresh, &refused);
+  rc = tree_to_lang(cat, changeset->accept_sealed, st.look.type,
+      st.look.type_len, st.decls, st.ndecls, tree, 1, &fresh, &refused);
   if (rc == GDEFCORE_ERR_INVALID && refused.text[0] != '\0') {
     (void)gdefcore_changeset_set_refusal(changeset, refused.text,
         strlen(refused.text));
@@ -5891,7 +5895,8 @@ static GDEFCORE_Result draft_fits(GDEFCORE_Changeset * cs,
       continue;
     }
     memset(&tmp, 0, sizeof tmp);
-    gr = tree_to_lang(cat, 1, decls, ndecls, l->groups, 0, &tmp, NULL);
+    gr = tree_to_lang(cat, 1, NULL, 0, decls, ndecls, l->groups, 0, &tmp,
+        NULL);
     lang_clear(cat->alloc, &tmp);
     if (gr == GDEFCORE_ERR_OOM) {
       decls_free(cat->alloc, decls, ndecls);
@@ -6567,6 +6572,18 @@ GDEFCORE_Result gdefcore_changeset_apply(GDEFCORE_Changeset * changeset,
     }
     if (rc != GDEFCORE_OK) {
       gdefcore_module_clear_pending(changeset->catalog->host);
+      return rc;
+    }
+  }
+  /* A module's permissions go to the admin role after the commit, so its
+   * room for them is asked for before anything is written. The epoch check
+   * above and inside the write holds what is read here. */
+  if (risk == GDEFCORE_RISK_HIGH) {
+    rc = gdefcore_access_check_staged(changeset);
+    if (rc != GDEFCORE_OK) {
+      if (changeset->catalog->host != NULL) {
+        gdefcore_module_clear_pending(changeset->catalog->host);
+      }
       return rc;
     }
   }
@@ -7876,6 +7893,13 @@ static GDEFCORE_Result stage_parsed_lang(GDEFCORE_Changeset * cs,
               field_len) > cat->limits.max_values) {
         most = field_values_max(cat, st.look.type, st.look.type_len, field,
             field_len);
+      }
+      /* Each value is a file and the indexes have no gap, so one at or past
+       * the number of files is no patch. It also keeps the room made for the
+       * list (bunch_room()) within what is held already, whatever the
+       * caller's limit is. */
+      if (most > count) {
+        most = count;
       }
       if (!u64_get(index, index_len, &n) || n >= most ||
           (n < bunch[slot].cap && bunch[slot].texts[n] != NULL)) {

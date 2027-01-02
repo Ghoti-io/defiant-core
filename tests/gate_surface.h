@@ -119,6 +119,7 @@ static const Surface kSurface[] = {
     {"gdefcore_access_field_governed", "RA"},
     {"gdefcore_access_row_action", "P"},
     {"gdefcore_access_commit_staged", "W"},
+    {"gdefcore_access_check_staged", "W"},
     {"gdefcore_access_clear_staged", "W"},
     {"gdefcore_condition_parse", "P"},
     {"gdefcore_condition_free", "P"},
