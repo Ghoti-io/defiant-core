@@ -184,7 +184,7 @@ static void group_field(GDEFCORE_Field * f, const char * name,
 enum { kPerColumn = 32 };
 
 GDEFCORE_Result gdefcore_viewdef_declare(GDEFCORE_Catalog * catalog) {
-  GDEFCORE_Field cell[2];
+  GDEFCORE_Field cell[4];
   GDEFCORE_Field key[2];
   GDEFCORE_Field list[5];
   GDEFCORE_Field sort[3];
@@ -205,7 +205,9 @@ GDEFCORE_Result gdefcore_viewdef_declare(GDEFCORE_Catalog * catalog) {
   }
   text_field(&cell[0], "path", 1);
   text_field(&cell[1], "label", 0);
-  group_field(&column[0], "fields", cell, 2);
+  text_field(&cell[2], "template", 0);
+  text_field(&cell[3], "each", 0);
+  group_field(&column[0], "fields", cell, 4);
   text_field(&key[0], "path", 1);
   text_field(&key[1], "descending", 0);
   text_field(&list[0], "path", 1);
@@ -426,6 +428,9 @@ static void read_def(Owned * o, const GDEFCORE_Tree * tree) {
       f->size = sizeof *f;
       f->path = need(o, tree, at, "path", &f->path_len);
       f->label = take(o, tree, at, "label", &f->label_len);
+      f->value_template = take(o, tree, at, "template",
+          &f->value_template_len);
+      f->value_each = flag(o, tree, at, "each");
       d->field_count += 1;
     }
   }
@@ -709,7 +714,8 @@ static int same_parts(const GDEFCORE_ViewDef * x, const GDEFCORE_ViewDef * y) {
   for (i = 0; i < x->field_count; i++) {
     const GDEFCORE_ViewDef_Field * a = &x->fields[i];
     const GDEFCORE_ViewDef_Field * b = &y->fields[i];
-    if (!SAME(path) || !SAME(label)) {
+    if (!SAME(path) || !SAME(label) || !SAME(value_template) ||
+        !a->value_each != !b->value_each) {
       return 0;
     }
   }
@@ -927,6 +933,9 @@ static void put_def(Put * p, const GDEFCORE_ViewDef * def,
     at = add(p, column, "fields");
     put_text(p, at, "path", r->fields[i].path);
     put(p, at, "label", def->fields[i].label, def->fields[i].label_len);
+    put(p, at, "template", def->fields[i].value_template,
+        def->fields[i].value_template_len);
+    put_text(p, at, "each", def->fields[i].value_each ? "1" : "");
   }
   for (i = 0; i < r->list_count; i++) {
     const VdList * l = &r->lists[i];
@@ -1422,10 +1431,11 @@ static GDEFCORE_Result refuse_lost(void * ctx, const VdTemplateLoss * loss) {
   GDEFCORE_Changeset * changeset = (GDEFCORE_Changeset *)ctx;
   char why[256];
   (void)snprintf(why, sizeof why,
-      "it needs the template `%.*s`, which would %s.",
+      "it needs the template `%.*s`, which would %s%s.",
       (int)(loss->template_name_len > 128 ? 128 : loss->template_name_len),
       loss->template_name,
-      loss->wrong_kind ? "not be of kind core.viewresult" : "not be there");
+      loss->wrong_kind ? "not be of kind " : "not be there",
+      loss->wrong_kind ? loss->kind : "");
   return refuse(changeset, "View ", loss->view, loss->view_len, why);
 }
 

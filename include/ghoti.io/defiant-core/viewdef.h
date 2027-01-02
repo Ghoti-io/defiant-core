@@ -173,6 +173,19 @@ typedef struct GDEFCORE_ViewDef_Field {
   size_t path_len;    ///< Length of @ref path.
   const char * label; ///< The heading, or NULL.
   size_t label_len;   ///< Length of @ref label.
+  /** The template that writes this column's values, by name; empty, with a
+   * @ref value_template_len of 0, for none, whatever the pointer holds. Only a
+   * CSV or JSON view takes one. A stored view's value template must exist and
+   * be of kind `core.viewvalue`: an apply refuses a changeset that would leave
+   * it without one. No run writes values through a template yet: one that
+   * would is ::GDEFCORE_ERR_UNSUPPORTED, never a file of the values as they
+   * are. */
+  const char * value_template;
+  size_t value_template_len; ///< Length of @ref value_template.
+  /** Non-zero: the template is run for each item of the column's list, not
+   * once for the whole list. Only with a value template, on a column that goes
+   * through a list. */
+  int value_each;
 } GDEFCORE_ViewDef_Field;
 
 /** The settings of one list that some shown path goes through. */

@@ -58,6 +58,8 @@
 #   one-column-blank-line         an empty value alone is a blank line
 #   widget-refusal-cacheable      the page around a refused widget is kept
 #   widget-ignores-the-fuel       a widget's template has not the layout's budget
+#   value-template-written-raw    a column that names a value template is
+#                                 written as if it named none
 #
 # Usage: check-viewrun.sh <make> <build-dir> [make args]
 
@@ -352,6 +354,11 @@ plant one-column-blank-line src/view/viewexport.c testViewexport \
   "Backends/ViewExport.AnEmptyValueAloneOnItsRowIsStillARow/0," \
   'int quote = formula || (alone && n == 0);' \
   'int quote = formula || (alone && n == SIZE_MAX);'
+
+plant value-template-written-raw src/view/viewexport.c testViewexport \
+  "Backends/ViewExport.AColumnWithAValueTemplateIsNotWrittenWithoutIt/0," \
+  '      return GDEFCORE_ERR_UNSUPPORTED;' \
+  '      break;'
 
 # The view as a layout widget.
 plant_control testLayout 'Layouts.AViewPlacedInARegion*'

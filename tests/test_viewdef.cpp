@@ -768,6 +768,85 @@ TEST_F(ViewDefs, ChangingAnyMemberChangesTheText) {
   }
 }
 
+TEST_F(ViewDefs, AValueTemplateIsCheckedByItsFormAndItsColumn) {
+  V v = Example();
+  v.format = GDEFCORE_VIEWDEF_CSV;
+  const std::string plain = Explain(v);
+  v.values = {"up"};
+  for (int format : {GDEFCORE_VIEWDEF_CSV, GDEFCORE_VIEWDEF_JSON}) {
+    v.format = format;
+    EXPECT_EQ("", Why(v));
+  }
+  v.format = GDEFCORE_VIEWDEF_CSV;
+  /* Each member is in the explain text, and a view with neither reads as it
+   * did. */
+  const std::string one = Explain(v);
+  EXPECT_NE(std::string::npos,
+      one.find("\nfield \"title\" label \"Title\" -> 0.title text "
+               "template \"up\"\n"))
+      << one;
+  EXPECT_NE(plain, one);
+  v.values = {"down"};
+  EXPECT_NE(one, Explain(v));
+  v.values = {"", "", "up"};
+  const std::string whole = Explain(v);
+  v.each = {0, 0, 1};
+  const std::string each = Explain(v);
+  EXPECT_NE(whole, each);
+  EXPECT_NE(std::string::npos,
+      each.find("-> 3.label text template \"up\" each\n"))
+      << each;
+
+  V page = Example();
+  page.values = {"up"};
+  EXPECT_EQ("Path `title`: only a CSV or JSON view takes a value template.",
+      Why(page));
+
+  V bare = Example();
+  bare.format = GDEFCORE_VIEWDEF_CSV;
+  bare.each = {0, 0, 1};
+  EXPECT_EQ("Path `tags.label`: each item is taken only by a value template.",
+      Why(bare));
+
+  /* A column through no list, direct or through a reference. */
+  for (size_t at : {size_t{0}, size_t{1}}) {
+    V single = Example();
+    single.format = GDEFCORE_VIEWDEF_CSV;
+    single.values.assign(3, "");
+    single.each.assign(3, 0);
+    single.values[at] = "up";
+    single.each[at] = 1;
+    EXPECT_EQ("Path `" + single.fields[at] +
+                  "`: it has one value, so there are no items to take.",
+        Why(single));
+  }
+
+  V bad = Example();
+  bad.format = GDEFCORE_VIEWDEF_CSV;
+  for (const std::string & name : {std::string("a\nb"),
+           std::string(GDEFCORE_VIEWDEF_MAX_LABEL + 1, 't')}) {
+    bad.values = {name};
+    EXPECT_EQ("Field 1: its value template is not a template's name.",
+        Why(bad));
+  }
+
+  /* A length of 0 is none, whatever the pointer holds, on a page too. */
+  const V none = Example();
+  Built built(none);
+  built.fields[0].value_template = "a\nb";
+  built.fields[0].value_template_len = 0;
+  char why[200] = "";
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_viewdef_validate(catalog_, &built.def, why, sizeof why))
+      << why;
+  char * text = NULL;
+  size_t len = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_explain(catalog_, &built.def, &text,
+                             &len, NULL, 0));
+  EXPECT_EQ(Explain(none), std::string(text, len));
+  gdefcore_text_free(catalog_, text);
+}
+
 TEST_F(ViewDefs, ATemplateAndActionsAreCheckedByTheirForm) {
   V v = Example();
   /* None named, and the default named: the same view. */
@@ -1499,6 +1578,9 @@ TEST_F(ViewModules, EveryPathAProviderGivesCanBeListed) {
 
 const char kViewDef[] = "core.viewdef";
 
+const char kTemplates[] = "core.template";
+const char kTemplateAndView[] = "core.template\ncore.viewdef";
+
 class StoredViews : public ViewModules {
  protected:
   /* A view that names no template draws with `view-table`, which has to be
@@ -1627,6 +1709,57 @@ class StoredViews : public ViewModules {
     V v = from;
     v.name = name;
     return v;
+  }
+
+  static std::string Missing(const std::string & view,
+      const std::string & tmpl) {
+    return "View `" + view + "`: it needs the template `" + tmpl +
+        "`, which would not be there.";
+  }
+
+  static std::string WrongKind(const std::string & view,
+      const std::string & tmpl,
+      const std::string & kind = "core.viewresult") {
+    return "View `" + view + "`: it needs the template `" + tmpl +
+        "`, which would not be of kind " + kind + ".";
+  }
+
+  /* The template @p id saved as @p name of @p kind, published or as a draft:
+   * "" when it applied. */
+  std::string Save(const std::string & id, const std::string & name,
+      const std::string & kind = "core.viewresult", bool draft = false,
+      const std::string & body = "x") {
+    GDEFCORE_Changeset * cs = Changeset();
+    vdfx::StageTemplate(cs, id, name, body, kind, draft);
+    return Apply(cs, kTemplates);
+  }
+
+  std::string Clear(const std::string & id, const char * type = kTemplates) {
+    GDEFCORE_Changeset * cs = Changeset();
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_clear(cs, id.data(), id.size()));
+    return Apply(cs, type);
+  }
+
+  std::string Op(const std::string & id, int publish,
+      const char * type = kTemplates) {
+    GDEFCORE_Changeset * cs = Changeset();
+    EXPECT_EQ(GDEFCORE_OK,
+        (publish ? gdefcore_entity_publish : gdefcore_entity_unpublish)(cs,
+            id.data(), id.size()));
+    return Apply(cs, type);
+  }
+
+  std::string Revert(const std::string & id, const char * type = kTemplates,
+      uint64_t seq = 0) {
+    GDEFCORE_Changeset * cs = NULL;
+    EXPECT_EQ(GDEFCORE_OK,
+        seq == 0
+            ? gdefcore_changeset_revert(catalog_, id.data(), id.size(), NULL,
+                  0, &cs)
+            : gdefcore_changeset_revert_to(catalog_, id.data(), id.size(),
+                  seq, NULL, 0, &cs));
+    return cs == NULL ? "no changeset" : Apply(cs, type);
   }
 };
 
@@ -2710,10 +2843,140 @@ TEST_F(StoredViews, AModuleChangesetThatBreaksAViewStillApplies) {
   EXPECT_NE(std::string::npos, ExplainStored("reviews").find("note"));
 }
 
-/* ---- the template a view draws with --------------------------------------- */
+/* The view `out`, a CSV file whose first column is written by `up` and whose
+ * list is written item by item by `item-up`. */
+static V Templated(const V & from) {
+  V v = from;
+  v.name = "out";
+  v.format = GDEFCORE_VIEWDEF_CSV;
+  v.values = {"up", "", "item-up"};
+  v.each = {0, 0, 1};
+  return v;
+}
 
-const char kTemplates[] = "core.template";
-const char kTemplateAndView[] = "core.template\ncore.viewdef";
+TEST_F(StoredViews, AValueTemplateIsStoredAndReadBack) {
+  vdfx::DeclareKind(catalog_, "core.viewvalue", "cell structure The cell.");
+  vdfx::NewTemplate(catalog_, "up", "core.viewvalue");
+  vdfx::NewTemplate(catalog_, "item-up", "core.viewvalue");
+  const V v = Templated(Named_("out"));
+  ASSERT_EQ("", Store(v));
+  GDEFCORE_ViewDef * got = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_get(catalog_, "out", 3, &got));
+  ASSERT_EQ(3u, got->field_count);
+  EXPECT_EQ("up", std::string(got->fields[0].value_template == NULL
+                                  ? ""
+                                  : got->fields[0].value_template,
+                      got->fields[0].value_template_len));
+  EXPECT_EQ(0u, got->fields[1].value_template_len);
+  EXPECT_EQ(0, got->fields[0].value_each);
+  EXPECT_NE(0, got->fields[2].value_each);
+  const std::string text = ExplainStored("out");
+  EXPECT_NE(std::string::npos, text.find(" template \"up\"\n")) << text;
+  EXPECT_NE(std::string::npos, text.find(" template \"item-up\" each\n"))
+      << text;
+
+  Built same(v);
+  EXPECT_EQ(1, gdefcore_viewdef_same(&same.def, got));
+  same.fields[2].value_each = 0;
+  EXPECT_EQ(0, gdefcore_viewdef_same(&same.def, got)) << "value_each";
+  same.fields[2].value_each = 1;
+  same.fields[0].value_template = "uq";
+  EXPECT_EQ(0, gdefcore_viewdef_same(&same.def, got)) << "value_template";
+  same.fields[0].value_template_len = 0;
+  EXPECT_EQ(0, gdefcore_viewdef_same(&same.def, got)) << "no template";
+  gdefcore_viewdef_def_free(got);
+}
+
+TEST_F(StoredViews, AValueTemplateCannotBeTakenFromAView) {
+  vdfx::DeclareKind(catalog_, "core.pane", "title text The title.");
+  vdfx::DeclareKind(catalog_, "core.viewvalue", "cell structure The cell.");
+  const std::string value = "core.viewvalue";
+  const std::string up = vdfx::NewTemplate(catalog_, "up", value);
+  const std::string item = vdfx::NewTemplate(catalog_, "item-up", value);
+
+  /* At save: there, and of the kind. */
+  V missing = Templated(Named_("out"));
+  missing.values = {"nowhere"};
+  missing.each.clear();
+  EXPECT_EQ(Missing("out", "nowhere"), Store(missing));
+  missing.values = {"view-table"};
+  EXPECT_EQ(WrongKind("out", "view-table", value), Store(missing));
+  missing.values = {"", "", "view-table"};
+  EXPECT_EQ(WrongKind("out", "view-table", value), Store(missing));
+  EXPECT_TRUE(Names().empty());
+  ASSERT_EQ("", Store(Templated(Named_("out"))));
+
+  /* Each route that would leave a column without its template. */
+  EXPECT_EQ(Missing("out", "up"), Clear(up));
+  EXPECT_EQ(Missing("out", "item-up"), Clear(item));
+  EXPECT_EQ(Missing("out", "up"), Save(up, "renamed", value));
+  EXPECT_EQ(WrongKind("out", "up", value), Save(up, "up", "core.viewresult"));
+  EXPECT_EQ(WrongKind("out", "up", value), Save(up, "up", "core.pane"));
+  EXPECT_EQ(Missing("out", "up"), Op(up, 0));
+  EXPECT_EQ(Missing("out", "up"), Revert(up));
+  ASSERT_EQ("", Save(up, "renamed", value, true));
+  EXPECT_EQ(Missing("out", "up"), Op(up, 1));
+  /* The view's own template is still asked for. */
+  const std::string table = vdfx::TemplateId(catalog_, "view-table");
+  EXPECT_EQ(Missing("out", "view-table"), Clear(table));
+
+  /* The preview of a change lists the view it would break. */
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_clear(cs, item.data(), item.size()));
+  GDEFCORE_Template_Report * report = NULL;
+  int risk = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_template_preview(cs, &report, &risk));
+  EXPECT_EQ(GDEFCORE_RISK_HIGH, risk);
+  ASSERT_EQ(1u, gdefcore_template_report_count(report));
+  GDEFCORE_Template_Issue issue;
+  memset(&issue, 0, sizeof issue);
+  issue.size = sizeof issue;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_template_report_at(report, 0, &issue));
+  EXPECT_EQ(GDEFCORE_ISSUE_BREAKS, issue.reason);
+  EXPECT_EQ("item-up",
+      std::string(issue.template_name, issue.template_name_len));
+  EXPECT_EQ("out", std::string(issue.name, issue.name_len));
+  gdefcore_template_report_free(report);
+  gdefcore_changeset_destroy(cs);
+
+  /* What leaves the columns written is applied. */
+  EXPECT_EQ("", Save(up, "up", value, false, "other"));
+  EXPECT_EQ("", Clear(vdfx::NewTemplate(catalog_, "unused", value)));
+
+  /* Taking the view offline is not refused, and it and its templates are
+   * removed together. */
+  EXPECT_EQ("", Op(IdOf("out"), 0, kViewDef));
+  EXPECT_EQ(Missing("out", "up"), Clear(up));
+  cs = Changeset();
+  const std::string id = IdOf("out");
+  for (const std::string & gone : {up, item, id}) {
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_clear(cs, gone.data(), gone.size()));
+  }
+  EXPECT_EQ("", Apply(cs, kTemplateAndView));
+  EXPECT_TRUE(Names().empty());
+}
+
+/* One template named by two columns is one thing the view loses. */
+TEST_F(StoredViews, ATemplateTwoColumnsNameIsReportedOnce) {
+  vdfx::DeclareKind(catalog_, "core.viewvalue", "cell structure The cell.");
+  const std::string up = vdfx::NewTemplate(catalog_, "up", "core.viewvalue");
+  V v = Templated(Named_("out"));
+  v.values = {"up", "up"};
+  v.each.clear();
+  ASSERT_EQ("", Store(v));
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_clear(cs, up.data(), up.size()));
+  GDEFCORE_Template_Report * report = NULL;
+  int risk = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_template_preview(cs, &report, &risk));
+  EXPECT_EQ(1u, gdefcore_template_report_count(report));
+  gdefcore_template_report_free(report);
+  gdefcore_changeset_destroy(cs);
+}
+
+/* ---- the template a view draws with --------------------------------------- */
 
 /* The view `drawn`, which draws with the template `mine`. */
 class TemplateViews : public StoredViews {
@@ -2734,56 +2997,6 @@ class TemplateViews : public StoredViews {
     V v = Named_(name);
     v.template_name = with;
     return v;
-  }
-
-  static std::string Missing(const std::string & view,
-      const std::string & tmpl) {
-    return "View `" + view + "`: it needs the template `" + tmpl +
-        "`, which would not be there.";
-  }
-
-  static std::string WrongKind(const std::string & view,
-      const std::string & tmpl) {
-    return "View `" + view + "`: it needs the template `" + tmpl +
-        "`, which would not be of kind core.viewresult.";
-  }
-
-  /* The template @p id saved as @p name of @p kind, published or as a draft:
-   * "" when it applied. */
-  std::string Save(const std::string & id, const std::string & name,
-      const std::string & kind = "core.viewresult", bool draft = false,
-      const std::string & body = "x") {
-    GDEFCORE_Changeset * cs = Changeset();
-    vdfx::StageTemplate(cs, id, name, body, kind, draft);
-    return Apply(cs, kTemplates);
-  }
-
-  std::string Clear(const std::string & id, const char * type = kTemplates) {
-    GDEFCORE_Changeset * cs = Changeset();
-    EXPECT_EQ(GDEFCORE_OK,
-        gdefcore_entity_clear(cs, id.data(), id.size()));
-    return Apply(cs, type);
-  }
-
-  std::string Op(const std::string & id, int publish,
-      const char * type = kTemplates) {
-    GDEFCORE_Changeset * cs = Changeset();
-    EXPECT_EQ(GDEFCORE_OK,
-        (publish ? gdefcore_entity_publish : gdefcore_entity_unpublish)(cs,
-            id.data(), id.size()));
-    return Apply(cs, type);
-  }
-
-  std::string Revert(const std::string & id, const char * type = kTemplates,
-      uint64_t seq = 0) {
-    GDEFCORE_Changeset * cs = NULL;
-    EXPECT_EQ(GDEFCORE_OK,
-        seq == 0
-            ? gdefcore_changeset_revert(catalog_, id.data(), id.size(), NULL,
-                  0, &cs)
-            : gdefcore_changeset_revert_to(catalog_, id.data(), id.size(),
-                  seq, NULL, 0, &cs));
-    return cs == NULL ? "no changeset" : Apply(cs, type);
   }
 };
 

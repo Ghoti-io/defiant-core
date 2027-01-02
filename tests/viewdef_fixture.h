@@ -106,6 +106,8 @@ struct V {
   std::string base = "site.post";
   std::vector<std::string> fields;
   std::vector<std::string> labels;
+  std::vector<std::string> values; /* a value template by column, or empty */
+  std::vector<int> each;           /* by column */
   std::vector<List> lists;
   std::vector<vdfx::Filter> filters;
   std::vector<Sort> sorts;
@@ -180,9 +182,11 @@ struct Built {
     def.base_len = v.base.size();
     for (size_t i = 0; i < v.fields.size(); i++) {
       const bool has = i < v.labels.size();
+      const bool with = i < v.values.size() && !v.values[i].empty();
       fields.push_back({sizeof(GDEFCORE_ViewDef_Field), v.fields[i].data(),
           v.fields[i].size(), has ? v.labels[i].data() : NULL,
-          has ? v.labels[i].size() : 0});
+          has ? v.labels[i].size() : 0, with ? v.values[i].data() : NULL,
+          with ? v.values[i].size() : 0, i < v.each.size() ? v.each[i] : 0});
     }
     for (const List & l : v.lists) {
       list_keys.push_back(Keys(l.keys));

@@ -311,6 +311,23 @@ static const char * const kViewResultVars[] = {
 static const char * const kViewResultFns[] = {
     "url 1", "url_in 2", "asset 1", "upper any", "lower any"};
 
+/* The kind that writes one column's values in a CSV or JSON file. Its result
+ * is plain text, which the file's writer quotes. */
+static const char * const kViewValueVars[] = {
+    "cell structure The value being written: a map with value (a boolean, an "
+    "integer, else the canonical text, or null), lang, locked, values (a list "
+    "of maps with value, lang and locked), total, index and column (a map "
+    "with key, label and type). For a list column not taken item by item, "
+    "value, lang and index are null and values holds every item in order; "
+    "taken item by item, value, lang and index are the item's. A column of "
+    "one value has one entry in values. locked is true when the cell is, or "
+    "when any list on the column's path is. total is the number of items "
+    "before any cap.",
+    "row structure The row the value is in: the record view.rows[i] is for a "
+    "page, with the shown columns only, as the viewer may see them."};
+static const char * const kViewValueFns[] = {
+    "url 1", "url_in 2", "upper any", "lower any"};
+
 static const char * const kSiteNameVars[] = {
     "name text The name of the site: the setting core.site_title.",
     "tagline text The short line under the name: the setting core.tagline. "
@@ -4199,6 +4216,10 @@ static GDEFCORE_Result write_kit(GDEFCORE_Catalog * catalog) {
   if (rc == GDEFCORE_OK) {
     rc = ensure_template(catalog, "view-list", kViewItemsBody,
         "core.viewresult");
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = ensure_kind(catalog, "core.viewvalue", "View value", kViewValueVars, 2,
+        kViewValueFns, 4);
   }
   if (rc == GDEFCORE_OK) {
     rc = ensure_kind(catalog, "core.language", "Language switcher",

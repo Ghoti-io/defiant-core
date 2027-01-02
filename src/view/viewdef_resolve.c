@@ -2179,6 +2179,12 @@ static void resolve_fields(R * r, const GDEFCORE_ViewDef * def) {
       refuse(r, "Field %zu: its label is not one.", i + 1);
       return;
     }
+    if (f->value_template_len > 0 &&
+        !label_ok(f->value_template, f->value_template_len)) {
+      refuse(r, "Field %zu: its value template is not a template's name.",
+          i + 1);
+      return;
+    }
     memset(&trace, 0, sizeof trace);
     r->trace = &trace;
     if (!value_path(r, &base, f->path, f->path_len, full, &leaf)) {
@@ -2195,6 +2201,22 @@ static void resolve_fields(R * r, const GDEFCORE_ViewDef * def) {
       refuse(r, "Path `%s`: it goes through more lists than one may.", full);
       return;
     }
+    /* A page is drawn by the view's template, so a value template on one
+     * would never run. */
+    if (f->value_template_len > 0 && def->format == GDEFCORE_VIEWDEF_PAGE) {
+      refuse(r, "Path `%s`: only a CSV or JSON view takes a value template.",
+          full);
+      return;
+    }
+    if (f->value_each && f->value_template_len == 0) {
+      refuse(r, "Path `%s`: each item is taken only by a value template.", full);
+      return;
+    }
+    if (f->value_each && lists == 0) {
+      refuse(r, "Path `%s`: it has one value, so there are no items to take.",
+          full);
+      return;
+    }
     for (node = leaf.node; node != 0; node = o->nodes[node].parent) {
       if (o->nodes[node].list && !o->nodes[node].shown) {
         o->nodes[node].shown = 1;
@@ -2207,6 +2229,11 @@ static void resolve_fields(R * r, const GDEFCORE_ViewDef * def) {
     }
     o->fields[o->field_count].path = vd_dup(r, full, strlen(full));
     o->fields[o->field_count].label = vd_dup(r, f->label, f->label_len);
+    o->fields[o->field_count].value_template =
+        f->value_template_len > 0
+            ? vd_dup(r, f->value_template, f->value_template_len)
+            : "";
+    o->fields[o->field_count].value_each = f->value_each != 0;
     o->fields[o->field_count].leaf = leaf;
     shown_steps(r, &trace, &leaf, &o->fields[o->field_count]);
     o->field_count += 1;

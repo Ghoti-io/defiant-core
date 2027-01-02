@@ -2021,7 +2021,7 @@ TEST_F(Layouts, AViewPlacedInARegionIsDrawnForWhoMaySeeItsRowsAndForNoOneElse) {
   /* The view, saved as an administrator would. Its format is a file's, which
    * the widget shows as a page and without an export grant. */
   const std::string admin = Admin();
-  GDEFCORE_ViewDef_Field shown = {sizeof shown, "title", 5, "Note", 4};
+  GDEFCORE_ViewDef_Field shown = {sizeof shown, "title", 5, "Note", 4, NULL, 0, 0};
   GDEFCORE_ViewDef def;
   gdefcore_viewdef_init(&def);
   def.filter_count = 0;

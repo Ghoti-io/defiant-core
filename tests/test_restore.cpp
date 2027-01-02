@@ -1183,7 +1183,7 @@ TEST_F(Restore, ARestoredGrantToAStateIsHeldForItsTypedConfirmation) {
  * off. */
 static void StoreOpenView(GDEFCORE_Catalog * catalog) {
   vdfx::StoreViewTemplates(catalog, {"view-table", "view-list"});
-  GDEFCORE_ViewDef_Field field = {sizeof field, "title", 5, NULL, 0};
+  GDEFCORE_ViewDef_Field field = {sizeof field, "title", 5, NULL, 0, NULL, 0, 0};
   GDEFCORE_ViewDef def;
   gdefcore_viewdef_init(&def);
   def.name = "open";
@@ -1265,7 +1265,7 @@ TEST_F(Restore, AHeldViewKeepsItsDraftAndTheRestOfIt) {
   } views[] = {{"ruled", kPost, "title", 0}, {"stale", kPost, "title", 1}};
   for (const auto & v : views) {
     GDEFCORE_ViewDef_Field field = {sizeof field, v.shown, strlen(v.shown),
-        NULL, 0};
+        NULL, 0, NULL, 0, 0};
     GDEFCORE_ViewDef_PathRule rule = {sizeof rule, "title", 5, 1, 0};
     GDEFCORE_ViewDef def;
     gdefcore_viewdef_init(&def);

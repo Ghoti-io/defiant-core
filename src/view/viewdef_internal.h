@@ -202,6 +202,8 @@ typedef struct VdShownStep {
 typedef struct VdShown {
   const char * path;
   const char * label;
+  const char * value_template; /* empty for none */
+  int value_each;
   VdLeaf leaf;
   const VdShownStep * steps;
   size_t step_count;
@@ -346,21 +348,29 @@ GDEFCORE_Result gdefcore_viewdef_published(GDEFCORE_Catalog * catalog,
  * (viewdef.c). */
 GDEFCORE_Result gdefcore_viewdef_vet(GDEFCORE_Changeset * changeset);
 
-/* A view a changeset would leave without the template it draws with. */
+/* The kind of the template a view is drawn with, and of one that writes a
+ * column's values in a file. */
+#define VD_RESULT_KIND "core.viewresult"
+#define VD_VALUE_KIND "core.viewvalue"
+
+/* A view a changeset would leave without a template it names. */
 typedef struct VdTemplateLoss {
   const char * view;
   size_t view_len;
-  const char * template_name; /* the default when the view names none */
+  /* The view's own (the default when it names none), or a column's. */
+  const char * template_name;
   size_t template_name_len;
-  int wrong_kind; /* there is one of that name, which cannot draw a view */
+  const char * kind; /* the kind it has to be of */
+  int wrong_kind; /* there is one of that name, which is not of that kind */
 } VdTemplateLoss;
 
 typedef GDEFCORE_Result (*VdTemplateLost)(void * ctx,
     const VdTemplateLoss * loss);
 
 /* Judged on what @p changeset leaves, with a template looked for as a draw
- * looks for it: every view it writes must find one, and every stored view
- * that finds one now must still. @p lost is called for each that would not,
+ * looks for it: every view it writes must find the one it draws with and each
+ * its columns name, and every stored view that finds one now must still.
+ * @p lost is called for each that would not, once for a view and a name,
  * and an answer that is not ::GDEFCORE_OK stops the walk and is returned. A
  * restore reports none; a module operation writes no template or view, so it
  * takes none away. */

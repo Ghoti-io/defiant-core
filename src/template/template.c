@@ -1858,9 +1858,10 @@ static GDEFCORE_Result report_lost(void * ctx, const VdTemplateLoss * loss) {
   *lost->breaks = 1;
   return report_add(lost->rep, GDEFCORE_ISSUE_BREAKS, loss->template_name,
       loss->template_name_len, 0, 0, loss->view, loss->view_len,
-      "The view %.*s draws with this template, which would %s.",
+      "The view %.*s draws with this template, which would %s%s.",
       (int)(loss->view_len > 128 ? 128 : loss->view_len), loss->view,
-      loss->wrong_kind ? "not be of kind core.viewresult" : "not be there");
+      loss->wrong_kind ? "not be of kind " : "not be there",
+      loss->wrong_kind ? loss->kind : "");
 }
 
 GDEFCORE_Result gdefcore_template_preview(GDEFCORE_Changeset * changeset,

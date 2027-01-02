@@ -415,7 +415,7 @@ struct World {
  * a principal who may see nothing: both worlds hold it. */
 inline void SaveNotesViewDef(Site & s) {
   GDEFCORE_ViewDef def;
-  GDEFCORE_ViewDef_Field field = {sizeof field, "title", 5, NULL, 0};
+  GDEFCORE_ViewDef_Field field = {sizeof field, "title", 5, NULL, 0, NULL, 0, 0};
   GDEFCORE_Changeset * cs = NULL;
   gdefcore_viewdef_init(&def);
   def.name = "oracle-notes-def";

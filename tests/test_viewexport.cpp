@@ -418,6 +418,20 @@ TEST_P(ViewExport, TheFormatIsStoredAndTwoJsonColumnsNeedTwoLabels) {
       gdefcore_viewdef_validate(catalog_, &b.def, NULL, 0));
 }
 
+/* A value template is not run yet, and a column that names one is not written
+ * without it. */
+TEST_P(ViewExport, AColumnWithAValueTemplateIsNotWrittenWithoutIt) {
+  for (int format : {GDEFCORE_VIEWDEF_CSV, GDEFCORE_VIEWDEF_JSON}) {
+    V v = File(format);
+    IsFile(RunDef(v, As(exporter_)), format == GDEFCORE_VIEWDEF_CSV
+            ? GDEFCORE_VIEWRUN_CSV : GDEFCORE_VIEWRUN_JSON);
+    v.values = {"", "up"};
+    const Out o = RunDef(v, As(exporter_));
+    EXPECT_EQ(GDEFCORE_ERR_UNSUPPORTED, o.rc);
+    EXPECT_EQ("", o.body);
+  }
+}
+
 TEST_P(ViewExport, TheKitGrantsTheAdministratorExportOfItsPosts) {
   Make("site.post", {{"title", {"kit post"}}, {"body", {"text"}}});
   V v;

@@ -110,6 +110,16 @@
 #   kit-grants-a-site-type        the kit grants a type the site declared
 #   refused-memory-unnoticed      a page drawn with a value it could not make
 #
+# A column's value template:
+#
+#   value-template-not-stored     the stored view forgets it
+#   value-each-not-explained      two views differing in `each` explain alike
+#   value-template-on-a-page      a page view takes one, and never runs it
+#   value-each-on-a-single-value  a column with no items takes them one by one
+#   value-removal-unchecked       a view is left without a column's template
+#   value-of-any-kind             a column is written by a template of another
+#   kit-without-value-kind        no template of the kind can be made
+#
 # The template's name is in the key twice over, the definition's explain text
 # naming it too, so no one edit of where it is hashed can be seen.
 #
@@ -657,5 +667,45 @@ plant confirmation-without-views src/entity/entity.c testViewdef \
     }
     return rc;
   }'
+
+plant value-template-not-stored "$V" testViewdef \
+  'StoredViews.AValueTemplateIsStoredAndReadBack' \
+  '    put(p, at, "template", def->fields[i].value_template,
+        def->fields[i].value_template_len);' \
+  ''
+
+VALUEFORM='ViewDefs.AValueTemplateIsCheckedByItsFormAndItsColumn'
+plant value-each-not-explained src/view/viewdef_explain.c testViewdef \
+  "$VALUEFORM" \
+  '      str(t, r->fields[i].value_each ? " each" : "");' \
+  ''
+
+plant value-template-on-a-page "$R" testViewdef "$VALUEFORM" \
+  'def->format == GDEFCORE_VIEWDEF_PAGE) {
+      refuse(r, "Path `%s`: only a CSV' \
+  '0) {
+      refuse(r, "Path `%s`: only a CSV'
+
+plant value-each-on-a-single-value "$R" testViewdef "$VALUEFORM" \
+  '    if (f->value_each && lists == 0) {' \
+  '    if (0) {'
+
+VALUEGONE='StoredViews.AValueTemplateCannotBeTakenFromAView'
+plant value-removal-unchecked src/view/viewdef_apply.c testViewdef \
+  "$VALUEGONE" \
+  '    if (f->value_template_len > 0 && !named_before(def, i)) {' \
+  '    if (0 && !named_before(def, i)) {'
+
+plant value-of-any-kind src/view/viewdef_apply.c testViewdef "$VALUEGONE" \
+  'return d != NULL && (value ? d->writes : d->draws);' \
+  'return d != NULL && (value || d->draws);'
+
+plant_control testTemplates 'Templates.BuiltInsAndContracts'
+plant kit-without-value-kind src/render/render.c testTemplates \
+  'Templates.BuiltInsAndContracts' \
+  '    rc = ensure_kind(catalog, "core.viewvalue", "View value", kViewValueVars, 2,
+        kViewValueFns, 4);' \
+  '    (void)kViewValueVars;
+    (void)kViewValueFns;'
 
 plant_finish

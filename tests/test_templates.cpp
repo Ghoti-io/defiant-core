@@ -1128,6 +1128,33 @@ TEST_F(Templates, BuiltInsAndContracts) {
     auto v = Check(kinds[i], Field("core.template", names[i], "body"));
     EXPECT_TRUE(v.empty()) << Dump(v);
   }
+  /* The kind that writes a column's values: the cell and its row, and no
+   * asset. The kit stores no template of it yet. */
+  GDEFCORE_Contract * value = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_template_contract_open(catalog_, NULL, "core.viewvalue", 14, &value, NULL))
+      << "the kit has no kind for a column's values";
+  std::string said;
+  for (size_t i = 0; i < gdefcore_template_contract_var_count(value); i++) {
+    GDEFCORE_Contract_Var v;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_template_contract_var_at(value, i, &v));
+    said += std::string(v.name, v.name_len) + ":" + std::to_string(v.type) + " ";
+    EXPECT_GT(v.description_len, 0u);
+  }
+  std::string functions;
+  for (size_t i = 0; i < gdefcore_template_contract_fn_count(value); i++) {
+    GDEFCORE_Contract_Fn fn;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_template_contract_fn_at(value, i, &fn));
+    functions += std::string(fn.name, fn.name_len) + " ";
+  }
+  gdefcore_template_contract_close(value);
+  const std::string structure = std::to_string(GDEFCORE_TEMPLATE_STRUCTURE);
+  EXPECT_EQ("cell:" + structure + " row:" + structure + " ", said);
+  EXPECT_EQ("url url_in upper lower ", functions);
+  EXPECT_TRUE(Check("core.viewvalue",
+      "<% use cell; use row; use upper; %><%= upper(cell.value) %><%= row.a %>").empty());
+  EXPECT_FALSE(Check("core.viewvalue", "<% use asset; %>").empty());
+  EXPECT_FALSE(Check("core.viewvalue", "<% use view; %>").empty());
   /* The contracts are what the C templates used: each name is used by one. */
   GDEFCORE_Contract * c = NULL;
   ASSERT_EQ(GDEFCORE_OK, gdefcore_template_contract_open(catalog_, NULL, "core.pane", 9, &c, NULL));

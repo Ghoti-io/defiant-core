@@ -496,14 +496,16 @@ GDEFCORE_Result gdefcore_viewdef_hold_unchecked(GDEFCORE_Catalog * catalog,
 /* ---- the templates views draw with -------------------------------------- */
 
 static const char kTemplateType[] = "core.template";
-static const char kResultKind[] = "core.viewresult";
+static const char kResultKind[] = VD_RESULT_KIND;
+static const char kValueKind[] = VD_VALUE_KIND;
 
 /* A template as a draw would find it: the fields render.c's template_load()
  * reads, of the published entity. */
 typedef struct Drawing {
   char * name; /* NULL: a draw finds nothing here */
   size_t name_len;
-  int draws; /* it has a body, and the kind of a view's result */
+  int draws;  /* it has a body, and the kind of a view's result */
+  int writes; /* it has a body, and the kind of a column's value */
 } Drawing;
 
 typedef struct Stored {
@@ -560,6 +562,9 @@ static GDEFCORE_Result drawing_read(GDEFCORE_Catalog * catalog,
       out->draws = f[1].count > 0 && f[2].count > 0 &&
                    gdefcore_ent_span_eq(f[2].texts[0], f[2].lens[0],
                        kResultKind, sizeof kResultKind - 1);
+      out->writes = f[1].count > 0 && f[2].count > 0 &&
+                    gdefcore_ent_span_eq(f[2].texts[0], f[2].lens[0],
+                        kValueKind, sizeof kValueKind - 1);
     }
   }
   for (i = 0; i < 3; i++) {
@@ -686,34 +691,72 @@ static const Drawing * template_named(const Templates * t, int left,
   return NULL;
 }
 
-/* Report @p def when the changeset leaves it no template to draw with. One
- * that is not @p required, having none now, blocks nothing. */
+/* Whether @p d is there and of the kind a view's own template has to be of,
+ * or, with @p value, a column's. */
+static int of_kind(const Drawing * d, int value) {
+  return d != NULL && (value ? d->writes : d->draws);
+}
+
+/* Report @p def when the changeset leaves it without the template @p name.
+ * One that is not @p required, having none now, blocks nothing. */
 static GDEFCORE_Result template_of(const Templates * t,
-    const GDEFCORE_ViewDef * def, int required, VdTemplateLost lost,
-    void * ctx) {
+    const GDEFCORE_ViewDef * def, const char * name, size_t name_len,
+    int value, int required, VdTemplateLost lost, void * ctx) {
   VdTemplateLoss loss;
   const Drawing * d;
   memset(&loss, 0, sizeof loss);
   loss.view = def->name;
   loss.view_len = def->name_len;
-  loss.template_name = def->template_name;
-  loss.template_name_len = def->template_name_len;
-  if (def->template_name == NULL || def->template_name_len == 0) {
-    loss.template_name = GDEFCORE_VIEWDEF_DEFAULT_TEMPLATE;
-    loss.template_name_len = sizeof GDEFCORE_VIEWDEF_DEFAULT_TEMPLATE - 1;
-  }
-  d = template_named(t, 1, loss.template_name, loss.template_name_len);
-  if (d != NULL && d->draws) {
+  loss.template_name = name;
+  loss.template_name_len = name_len;
+  loss.kind = value ? kValueKind : kResultKind;
+  d = template_named(t, 1, name, name_len);
+  if (of_kind(d, value)) {
     return GDEFCORE_OK;
   }
   loss.wrong_kind = d != NULL;
-  if (!required) {
-    d = template_named(t, 0, loss.template_name, loss.template_name_len);
-    if (d == NULL || !d->draws) {
-      return GDEFCORE_OK;
-    }
+  if (!required && !of_kind(template_named(t, 0, name, name_len), value)) {
+    return GDEFCORE_OK;
   }
   return lost(ctx, &loss);
+}
+
+/* Whether a column before @p i names the template that column @p i does. */
+static int named_before(const GDEFCORE_ViewDef * def, size_t i) {
+  const GDEFCORE_ViewDef_Field * f = &def->fields[i];
+  size_t k;
+  for (k = 0; k < i; k++) {
+    const GDEFCORE_ViewDef_Field * e = &def->fields[k];
+    if (e->value_template_len > 0 &&
+        gdefcore_ent_span_eq(e->value_template, e->value_template_len,
+            f->value_template, f->value_template_len)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* Each template @p def names: the one it draws with, and its columns'. */
+static GDEFCORE_Result templates_of(const Templates * t,
+    const GDEFCORE_ViewDef * def, int required, VdTemplateLost lost,
+    void * ctx) {
+  const char * name = def->template_name;
+  size_t len = def->template_name_len;
+  GDEFCORE_Result rc;
+  size_t i;
+  if (name == NULL || len == 0) {
+    name = GDEFCORE_VIEWDEF_DEFAULT_TEMPLATE;
+    len = sizeof GDEFCORE_VIEWDEF_DEFAULT_TEMPLATE - 1;
+  }
+  rc = template_of(t, def, name, len, 0, required, lost, ctx);
+  for (i = 0; rc == GDEFCORE_OK && i < def->field_count; i++) {
+    const GDEFCORE_ViewDef_Field * f = &def->fields[i];
+    if (f->value_template_len > 0 && !named_before(def, i)) {
+      rc = template_of(t, def, f->value_template, f->value_template_len, 1,
+          required, lost, ctx);
+    }
+  }
+  return rc;
 }
 
 GDEFCORE_Result gdefcore_viewdef_templates_lost(
@@ -759,7 +802,7 @@ GDEFCORE_Result gdefcore_viewdef_templates_lost(
       /* A draft beside a published view changes nothing that runs. */
       rc = beside(catalog, op_on(changeset, id), id, &stands);
       if (rc == GDEFCORE_OK && !stands) {
-        rc = template_of(&t, def, 1, lost, ctx);
+        rc = templates_of(&t, def, 1, lost, ctx);
       }
     }
     gdefcore_viewdef_def_free(def);
@@ -784,7 +827,7 @@ GDEFCORE_Result gdefcore_viewdef_templates_lost(
     }
     rc = stored_view(catalog, ids[i], 0, NULL, &def);
     if (rc == GDEFCORE_OK && def != NULL) {
-      rc = template_of(&t, def, 0, lost, ctx);
+      rc = templates_of(&t, def, 0, lost, ctx);
     }
     gdefcore_viewdef_def_free(def);
   }

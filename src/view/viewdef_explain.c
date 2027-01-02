@@ -305,6 +305,12 @@ static void write_view(Text * t, const GDEFCORE_ViewDef_Resolved * r) {
     str(t, " label");
     quoted(t, r->fields[i].label);
     leaf(t, &r->fields[i].leaf);
+    /* Only where there is one, so a view without reads as before. */
+    if (r->fields[i].value_template[0] != '\0') {
+      str(t, " template");
+      quoted(t, r->fields[i].value_template);
+      str(t, r->fields[i].value_each ? " each" : "");
+    }
     str(t, "\n");
   }
   for (i = 0; i < r->list_count; i++) {

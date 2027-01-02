@@ -295,6 +295,14 @@ GDEFCORE_Result gdefcore_viewexport(GDEFCORE_Catalog * catalog,
           query->view->format != GDEFCORE_VIEWDEF_JSON)) {
     return GDEFCORE_ERR_INVALID;
   }
+  /* A value template is not run here, and a column that names one is never
+   * written as if it named none. */
+  for (f = 0; f < query->view->field_count; f++) {
+    const char * with = query->view->fields[f].value_template;
+    if (with != NULL && with[0] != '\0') {
+      return GDEFCORE_ERR_UNSUPPORTED;
+    }
+  }
   memset(&w, 0, sizeof w);
   w.alloc = catalog->alloc;
   w.wiping = gcu_allocator_wiping_over(catalog->alloc);
