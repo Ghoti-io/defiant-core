@@ -215,4 +215,10 @@ plant reference-paths-capped $U testUpload \
     info.size = sizeof info;
     got = '
 
+# A blob is removed when the lookup of who else holds it fails.
+plant failed-lookup-drops-the-blob $U testUpload \
+  'Uploads.AFailedDigestLookupKeepsTheBlobAnotherFileHolds' \
+  '        held = 1;  /* unknown: keep the blob */' \
+  '        held = 0;'
+
 plant_finish

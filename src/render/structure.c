@@ -848,7 +848,7 @@ GDEFCORE_Result gdefcore_structure_vet(GDEFCORE_Changeset * changeset) {
           size_t t;
           size_t tc = gdefcore_changeset_touched_count(changeset);
           /* The template, as the changeset leaves it: a touched one first, else the published. */
-          for (t = 0; t < tc && !found_template; t++) {
+          for (t = 0; t < tc && !found_template && rc == GDEFCORE_OK; t++) {
             const char * tid_in = NULL;
             size_t tid_len = 0;
             const char * ttype = NULL;
@@ -859,20 +859,26 @@ GDEFCORE_Result gdefcore_structure_vet(GDEFCORE_Changeset * changeset) {
             if (gdefcore_changeset_touched_at(changeset, t, &tid_in, &tid_len, &ttype,
                     &ttype_len, NULL) == GDEFCORE_OK &&
                 ttype != NULL && span_eq(ttype, ttype_len, kTemplate, sizeof kTemplate - 1) &&
-                gdefcore_id_canonical(tid_in, tid_len, tcanon) == GDEFCORE_OK &&
-                gdefcore_render_field_text(catalog, changeset, GDEFCORE_VIEW_CURRENT, tcanon,
-                    "name", &got, &got_len) == GDEFCORE_OK) {
-              if (span_eq(got, got_len, tag, strlen(tag))) {
+                gdefcore_id_canonical(tid_in, tid_len, tcanon) == GDEFCORE_OK) {
+              /* A name that cannot be read is not a name that differs. */
+              rc = gdefcore_render_field_text(catalog, changeset, GDEFCORE_VIEW_CURRENT, tcanon,
+                  "name", &got, &got_len);
+              if (rc == GDEFCORE_OK && span_eq(got, got_len, tag, strlen(tag))) {
                 memcpy(tid, tcanon, sizeof tid);
                 found_template = 1;
               }
               free(got);
             }
           }
-          if (!found_template && template_id(catalog, tag, strlen(tag), tid) == GDEFCORE_OK) {
-            found_template = 1;
+          if (!found_template && rc == GDEFCORE_OK) {
+            const GDEFCORE_Result looked = template_id(catalog, tag, strlen(tag), tid);
+            if (looked == GDEFCORE_OK) {
+              found_template = 1;
+            } else if (looked != GDEFCORE_ERR_INVALID) {
+              rc = looked;
+            }
           }
-          if (found_template) {
+          if (found_template && rc == GDEFCORE_OK) {
             rc = gdefcore_render_field_text(catalog, changeset, GDEFCORE_VIEW_CURRENT, tid,
                 "structure", &structure, &sl);
             if (rc == GDEFCORE_OK) {

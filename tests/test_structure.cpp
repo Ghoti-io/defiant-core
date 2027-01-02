@@ -617,6 +617,57 @@ TEST_F(Structures, AHandEditOfAGeneratedStylesheetIsNeverLetThroughByAFailedRead
   EXPECT_EQ(css, Css("grail"));
 }
 
+/* The generated stylesheet is judged against the template the changeset leaves,
+ * which is found by reading the names of those it writes. A read that fails is
+ * the apply's failure, and not a stylesheet with no template. */
+TEST_F(Structures, AFailedReadOfATouchedTemplatesNameIsNotNoTemplate) {
+  for (long at = 1;; at++) {
+    ASSERT_LT(at, 100000);
+    /* A template that is not stored yet: only the touched one has the name. */
+    const std::string name = "fresh" + std::to_string(at);
+    /* A discarded stage leaves an empty draft, and a look-up by name reads
+     * every one: start over before they add up. */
+    if (at % 25 == 0) {
+      TearDown();
+      SetUp();
+      ASSERT_FALSE(HasFatalFailure());
+    }
+    FailNth fail;
+    GDEFCORE_Catalog * c = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(store_,
+        (const uint8_t *)gfx::kTenant, 1, NULL, &fail.alloc, &c));
+    gdefcore_catalog_bind_host(c, host_);
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(c, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_structure_stage(cs, name.data(), name.size(), kGrail,
+                               strlen(kGrail), 1));
+    char * confirm = NULL;
+    size_t n = 0;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_confirmation(cs, &confirm, &n));
+    fail.target = at;
+    fail.armed = true;
+    const GDEFCORE_Result rc = gdefcore_changeset_apply(cs, confirm, n);
+    const bool hit = fail.seen >= at;
+    fail.armed = false;
+    size_t why_n = 0;
+    const char * why = gdefcore_changeset_refusal(cs, &why_n);
+    const std::string refusal(why == NULL ? "" : why, why_n);
+    gdefcore_text_free(c, confirm);
+    gdefcore_changeset_destroy(cs);
+    gdefcore_catalog_bind_host(c, NULL);
+    gdefcore_catalog_destroy(c);
+    EXPECT_EQ(std::string::npos, refusal.find("belongs to a template that has a structure"))
+        << "allocation " << at;
+    if (!hit) {
+      EXPECT_EQ(GDEFCORE_OK, rc) << "CONTROL: the change is a good one: " << refusal;
+      break;
+    }
+    if (HasFailure()) {
+      break;
+    }
+  }
+}
+
 TEST_F(Structures, OnlyAPageTemplateTakesAStructure) {
   GDEFCORE_Changeset * cs = NULL;
   ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));

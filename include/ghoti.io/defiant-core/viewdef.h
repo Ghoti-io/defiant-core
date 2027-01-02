@@ -436,7 +436,8 @@ GDEFCORE_API GDEFCORE_Result gdefcore_viewdef_stage(
  * gdefcore_viewdef_stage().
  *
  * ::GDEFCORE_ERR_INVALID, with the reason in gdefcore_changeset_refusal(),
- * when there is no view called @p old_name, when another view has the new
+ * when @p def has an empty name, when there is no view called @p old_name, when
+ * another view has the new
  * name (a view this changeset deletes has none), when the changeset already
  * writes a view of either name, or when @p def does not resolve.
  */

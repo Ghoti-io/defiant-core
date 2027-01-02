@@ -81,6 +81,11 @@ plant stylesheet-not-checked $STRUCT testStructure "$T_HAND" \
   '  if (rc != GDEFCORE_OK || !span_eq((const char *)found.bytes, found.bytes_len, css, css_len) ||' \
   '  if (rc != GDEFCORE_OK || 0 ||'
 
+plant template-name-read-ignored $STRUCT testStructure \
+  'Structures.AFailedReadOfATouchedTemplatesNameIsNotNoTemplate' \
+  '              rc = gdefcore_render_field_text(catalog, changeset, GDEFCORE_VIEW_CURRENT, tcanon,' \
+  '              (void)gdefcore_render_field_text(catalog, changeset, GDEFCORE_VIEW_CURRENT, tcanon,'
+
 plant structure-vet-not-called src/entity/entity.c testStructure "$T_HAND" \
   '  rc = gdefcore_structure_vet(changeset);' \
   '  rc = GDEFCORE_OK;'

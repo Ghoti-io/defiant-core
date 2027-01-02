@@ -1186,7 +1186,7 @@ GDEFCORE_Result gdefcore_viewdef_rename(GDEFCORE_Changeset * changeset,
   GDEFCORE_Result rc;
   int found = 0;
   if (catalog == NULL || old_name == NULL || old_len == 0 || def == NULL ||
-      def->name == NULL) {
+      (def->name == NULL && def->name_len != 0)) {
     return GDEFCORE_ERR_INVALID;
   }
   /* A rename is asked what a save is, before either name is looked at. */
@@ -1195,6 +1195,9 @@ GDEFCORE_Result gdefcore_viewdef_rename(GDEFCORE_Changeset * changeset,
     (void)gdefcore_changeset_set_refusal(changeset, kNotPermitted,
         sizeof kNotPermitted - 1);
     return GDEFCORE_ERR_INVALID;
+  }
+  if (def->name_len == 0) {
+    return refuse(changeset, "View ", old_name, old_len, "a view needs a name.");
   }
   if (gdefcore_ent_span_eq(old_name, old_len, def->name, def->name_len)) {
     return gdefcore_viewdef_stage(changeset, def);
@@ -1315,6 +1318,26 @@ static int written_how(const Written * w, size_t count, const char * id,
 }
 
 /* The view a written entity will be must resolve as the site will be. */
+/* The stored conditions of a definition hold no carriage return: one written
+ * past a stage, which canonicalizes them, is refused, since a form posts every
+ * line break as one and could not give the view back. */
+static int holds_return(const GDEFCORE_ViewDef * def) {
+  size_t i;
+  for (i = 0; i < def->filter_count; i++) {
+    if (def->filters[i].condition != NULL &&
+        memchr(def->filters[i].condition, '\r', def->filters[i].condition_len) != NULL) {
+      return 1;
+    }
+  }
+  for (i = 0; i < def->list_count; i++) {
+    if (def->lists[i].trim != NULL &&
+        memchr(def->lists[i].trim, '\r', def->lists[i].trim_len) != NULL) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static GDEFCORE_Result vet_written(GDEFCORE_Changeset * changeset, int op,
     Written * w) {
   GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(changeset);
@@ -1347,6 +1370,10 @@ static GDEFCORE_Result vet_written(GDEFCORE_Changeset * changeset, int op,
     why[0] = '\0';
     rc = gdefcore_viewdef_resolve_from(catalog, &source, def, &resolved, why,
         sizeof why);
+    if (rc == GDEFCORE_OK && holds_return(def)) {
+      snprintf(why, sizeof why, "a condition holds a carriage return.");
+      rc = GDEFCORE_ERR_INVALID;
+    }
     if (rc == GDEFCORE_ERR_INVALID) {
       rc = refuse(changeset, "View ", w->name, w->name_len, why);
     }

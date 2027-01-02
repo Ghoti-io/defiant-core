@@ -2500,6 +2500,13 @@ static int doc_personal_sealed(const GDEFCORE_Doc * doc,
   return 1;
 }
 
+/* Whether a field is the access kernel's list of a role's grants. */
+static int is_role_grants(const char * type, size_t type_len, const char * field,
+    size_t field_len) {
+  return span_eq(type, type_len, "core.role", 9) &&
+         span_eq(field, field_len, "grant", 5);
+}
+
 /* The values one field of a type may be given: the catalog's max_values,
  * except for the access kernel's list of a role's grants, whose own bound
  * (access.h) replaces it in both directions. It holds a site's whole set of
@@ -2507,8 +2514,7 @@ static int doc_personal_sealed(const GDEFCORE_Doc * doc,
  * one whatever the catalog allows. Every write path asks here. */
 static size_t field_values_max(const GDEFCORE_Catalog * cat, const char * type,
     size_t type_len, const char * field, size_t field_len) {
-  if (span_eq(type, type_len, "core.role", 9) &&
-      span_eq(field, field_len, "grant", 5)) {
+  if (is_role_grants(type, type_len, field, field_len)) {
     return GDEFCORE_ACCESS_ROLE_GRANTS_MAX;
   }
   return cat->limits.max_values;
@@ -2825,6 +2831,15 @@ static GDEFCORE_Result stage_values(GDEFCORE_Changeset * changeset,
   for (i = 0; i < value_count; i++) {
     const GDEFCORE_Decl * decl;
     size_t v;
+    /* The bound on a role's grants is a limit, as it is to a grant and to a
+     * tree save; every other count past its bound is a bad value. */
+    if (values[i].size == sizeof(GDEFCORE_Value) &&
+        is_role_grants(st.look.type, st.look.type_len, values[i].field,
+            values[i].field_len) &&
+        values[i].count > GDEFCORE_ACCESS_ROLE_GRANTS_MAX) {
+      staging_free(cat, &st);
+      return GDEFCORE_ERR_LIMIT;
+    }
     if (values[i].size != sizeof(GDEFCORE_Value) ||
         values[i].count > field_values_max(cat, st.look.type,
                               st.look.type_len, values[i].field,

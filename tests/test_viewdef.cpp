@@ -2239,6 +2239,87 @@ TEST_F(StoredViews, TwoViewsDoNotShareAName) {
   EXPECT_EQ(Explain(second), ExplainStored("c"));
 }
 
+/* A name stored in a draft takes nothing and frees nothing until it is
+ * published: the served name stays the view's, and the drafted one is judged
+ * at the publish. */
+TEST_F(StoredViews, ADraftedNameLeavesTheServedOneTaken) {
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_view_declare_edit(catalog_));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_declare(catalog_));
+  ASSERT_EQ("", Store(Named_("a")));
+  ASSERT_EQ("", Store(Named_("other")));
+  const std::string id = IdOf("a");
+  ASSERT_EQ("", Rewrite("a", "name", "b", true));
+  {
+    const V onto = Named_("a");
+    Built built(onto);
+    GDEFCORE_Changeset * cs = Changeset();
+    EXPECT_EQ(GDEFCORE_ERR_INVALID,
+        gdefcore_viewdef_rename(cs, "other", 5, &built.def));
+    EXPECT_EQ("View `a`: there is already a view of that name.", Refusal(cs));
+    gdefcore_changeset_destroy(cs);
+  }
+  /* A save under the served name is of that view, and makes no second one. */
+  ASSERT_EQ("", Store(Named_("a")));
+  EXPECT_EQ(id, IdOf("a"));
+  EXPECT_EQ((std::vector<std::string>{"a", "other"}), Names());
+  ASSERT_EQ("", Rewrite("a", "name", "b", true));
+  ASSERT_EQ("", Store(Named_("b")));
+  GDEFCORE_Changeset * cs = Changeset();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_publish(cs, id.data(), id.size()));
+  EXPECT_NE(std::string::npos, Apply(cs).find("View `b`"));
+}
+
+/* A form posts every line break as a carriage return and a line feed, so a
+ * definition written past a stage holds none in a condition; one-line members
+ * hold no line break at all. */
+TEST_F(StoredViews, AStoredDefinitionHoldsNoLineBreakAFormCannotGiveBack) {
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_view_declare_edit(catalog_));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_declare(catalog_));
+  On(Blog());
+  V v = Coauthored();
+  v.name = "a";
+  v.fields.push_back("<site.post>.title");
+  v.lists.push_back({"<site.post>", 3, {{"title", 1}},
+      "(= (path \"title\") \"a\")", 1});
+  ASSERT_EQ("", Store(v));
+  const std::string id = IdOf("a");
+  /* What writing @p value to member @p key of the first row of @p group comes
+   * to. */
+  auto write = [&](const char * group, const char * key, const std::string & value) {
+    GDEFCORE_Changeset * cs = Changeset();
+    GDEFCORE_Tree * tree = NULL;
+    size_t item = 0;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_tree(catalog_, NULL, GDEFCORE_VIEW_CURRENT, id.data(),
+            id.size(), "en", 2, &tree));
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_tree_child(tree, 0, group, strlen(group), 0, &item));
+    /* A column holds its fields one level down. */
+    if (strcmp(group, "columns") == 0) {
+      EXPECT_EQ(GDEFCORE_OK,
+          gdefcore_tree_child(tree, item, "fields", 6, 0, &item));
+    }
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_tree_set(tree, item, key, strlen(key), value.data(), value.size()));
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_tree_save(cs, id.data(), id.size(), "en", 2, tree));
+    gdefcore_tree_free(tree);
+    return Apply(cs);
+  };
+  EXPECT_NE(std::string::npos,
+      write("filters", "condition", "(= (path \"score\")\r\n\"5\")")
+          .find("a condition holds a carriage return."));
+  /* The first list is the plain values `tags`. */
+  const std::string trimmed = write("lists", "trim", "(= (path \"@value\")\r\n\"a\")");
+  EXPECT_NE(std::string::npos, trimmed.find("a condition holds a carriage return."))
+      << trimmed;
+  EXPECT_NE("", write("columns", "label", "two\nlines"));
+  EXPECT_NE("", write("columns", "label", "two\rlines"));
+  EXPECT_NE("", write("columns", "path", "title\r"));
+  /* CONTROL: a line feed alone is how a condition breaks its lines. */
+  EXPECT_EQ("", write("filters", "condition", "(= (path \"score\")\n\"5\")"));
+}
+
 TEST_F(StoredViews, ARenameIsOneEntityAndNoNameIsTwiceCurrentOrPublished) {
   ASSERT_EQ(GDEFCORE_OK, gdefcore_view_declare_edit(catalog_));
   ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_declare(catalog_));
@@ -2282,6 +2363,8 @@ TEST_F(StoredViews, ARenameIsOneEntityAndNoNameIsTwiceCurrentOrPublished) {
       rename("nowhere", Named_("b"), "", kViewDef));
   EXPECT_EQ("View `taken`: there is already a view of that name.",
       rename("a", Named_("taken"), "", kViewDef));
+  EXPECT_EQ("View `a`: a view needs a name.",
+      rename("a", Named_(""), "", kViewDef));
   V bad = Named_("b");
   bad.fields = {"nothing"};
   EXPECT_NE(std::string::npos,

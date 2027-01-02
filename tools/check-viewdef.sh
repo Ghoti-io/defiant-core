@@ -631,6 +631,15 @@ plant constant-cr-accepted "$R" testViewdef 'ViewDefs.ACarriageReturnIsRefused' 
   "memchr(b->constant, '\\r', b->constant_len) != NULL) {" \
   'b->constant == NULL) {'
 
+plant condition-cr-stored "$V" testViewdef \
+  'StoredViews.AStoredDefinitionHoldsNoLineBreakAFormCannotGiveBack' \
+  '    if (rc == GDEFCORE_OK && holds_return(def)) {' \
+  '    if (0 && holds_return(def)) {'
+
+plant empty-rename-unsaid "$V" testViewdef "$T_RENAME" \
+  '  if (def->name_len == 0) {' \
+  '  if (0) {'
+
 plant cap-too-large-accepted "$R" testViewdef \
   'ViewDefs.AListCapPastWhatIsReadBackIsRefused' \
   '    if (l->cap > (uint64_t)INT64_MAX) {' \

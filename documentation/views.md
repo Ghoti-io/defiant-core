@@ -30,7 +30,9 @@ or remove. Fill in the name, the base type and at least one field, then:
 
 Beside what does not resolve, an argument's value or a constant bound to a
 filter's parameter that holds a carriage return is refused (a browser form
-cannot send one back), and so is a list cap above `INT64_MAX`.
+cannot send one back), and so is a list cap above `INT64_MAX`. A stage stores a
+condition in its canonical form, which has none; a definition written past a
+stage whose condition holds a carriage return is refused for the same reason.
 
 A filter names an argument as a bare `$name` where a constant may stand. Each
 argument has a source:
@@ -77,7 +79,8 @@ for a stored view that no longer resolves.
 `gdefcore_viewdef_rename()` stages a definition under a new name onto the view
 of the old one: the same entity, so its id, history, grants and schedules stay.
 It takes the permissions a save takes, checks off judged on that view, and is
-refused when there is no view of the old name, when another view has the new
+refused when the new name is empty, when there is no view of the old name, when
+another view has the new
 one, or when the changeset already writes a view of either. With the names the
 same it is a save. Layouts, menus and links that name the view are not
 rewritten.

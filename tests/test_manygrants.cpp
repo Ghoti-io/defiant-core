@@ -227,8 +227,8 @@ TEST_P(ManyGrants, APatchCarriesARolesWholeList) {
   value.text_lens = lens.data();
   value.count = texts.size();
   ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
-  EXPECT_EQ(GDEFCORE_ERR_INVALID, gdefcore_entity_save(cs, id, strlen(id),
-                                      "en", 2, &value, 1));
+  EXPECT_EQ(GDEFCORE_ERR_LIMIT, gdefcore_entity_save(cs, id, strlen(id),
+                                    "en", 2, &value, 1));
   gdefcore_changeset_destroy(cs);
 }
 
@@ -360,7 +360,7 @@ TEST_F(LongList, NoCatalogLimitLetsAWritePassTheRolesBound) {
   catalog_limits_ = &limits;
   Open();
   const std::string role = NewRole("editor");
-  EXPECT_EQ(GDEFCORE_ERR_INVALID,
+  EXPECT_EQ(GDEFCORE_ERR_LIMIT,
       SetList(role, Texts(GDEFCORE_ACCESS_ROLE_GRANTS_MAX + 1)));
   ASSERT_EQ(GDEFCORE_OK,
       SetList(role, Texts(GDEFCORE_ACCESS_ROLE_GRANTS_MAX)));

@@ -639,8 +639,11 @@ TEST_F(Uploads, AFailedDigestLookupKeepsTheBlobAnotherFileHolds) {
   std::string kept = Stage(editor_, "a.png", "image/png", "same", 1000);
   Gallery(kept);
   Sweep(2000);  /* promoted */
+  /* One run counts the sweep's allocations, then each of the last 400 fails:
+   * the lookup is near the end, wherever the ids put it. */
   long total = 0;
-  for (long at = 0; at == 0 || (at > 0 && at > total - 200); at = at == 0 ? total : at - 1) {
+  for (long step = 0; step == 0 || (step <= 400 && step <= total); step++) {
+    const long at = step == 0 ? 0 : total - step + 1;
     Stage(editor_, "b.png", "image/png", "same", 1000);
     FailNth fail;
     GDEFCORE_Catalog * c = NULL;
