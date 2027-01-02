@@ -682,10 +682,12 @@ GDEFCORE_Result gdefcore_structure_stage_custom(GDEFCORE_Changeset * changeset,
       &value, 1);
   if (rc == GDEFCORE_OK) {
     char tag[128 + 1];
+    int made = 0;
     css_name(template_name, template_len, asset);
     /* The stylesheet stays and becomes a file the site may change. */
-    if (gdefcore_siteasset_generated_by(catalog, changeset, asset, strlen(asset), tag) &&
-        tag[0] != '\0') {
+    rc = gdefcore_siteasset_generated_by(catalog, changeset, asset, strlen(asset), &made,
+        tag);
+    if (rc == GDEFCORE_OK && made && tag[0] != '\0') {
       rc = gdefcore_siteasset_stage_generated(changeset, asset, strlen(asset), NULL, 0,
           NULL, 0, 0);
     }
@@ -717,6 +719,7 @@ static GDEFCORE_Result check_template(GDEFCORE_Changeset * changeset,
   GDEFCORE_Asset found;
   GDEFCORE_Result rc;
   char why[200];
+  int made = 0;
   if (!gdefcore_structure_name_ok(name, name_len)) {
     return refuse(changeset, name, name_len,
         "a structured template's name is a-z first, then a-z, 0-9 and '-'.");
@@ -744,9 +747,18 @@ static GDEFCORE_Result check_template(GDEFCORE_Changeset * changeset,
     snprintf(ref, sizeof ref, "site/%s", asset);
     rc = gdefcore_asset_find(catalog, changeset, ref, strlen(ref), &found);
   }
+  if (rc == GDEFCORE_OK) {
+    GDEFCORE_Result read = gdefcore_siteasset_generated_by(catalog, changeset, asset,
+        strlen(asset), &made, tag);
+    if (read != GDEFCORE_OK) {
+      gdefcore_asset_release(&found);
+      free(source);
+      free(css);
+      return read;
+    }
+  }
   if (rc != GDEFCORE_OK || !span_eq((const char *)found.bytes, found.bytes_len, css, css_len) ||
-      !gdefcore_siteasset_generated_by(catalog, changeset, asset, strlen(asset), tag) ||
-      !span_eq(tag, strlen(tag), name, name_len)) {
+      !made || !span_eq(tag, strlen(tag), name, name_len)) {
     if (rc == GDEFCORE_OK) {
       gdefcore_asset_release(&found);
     }
@@ -814,8 +826,11 @@ GDEFCORE_Result gdefcore_structure_vet(GDEFCORE_Changeset * changeset) {
       char tag[128 + 1];
       rc = gdefcore_render_field_text(catalog, changeset, GDEFCORE_VIEW_CURRENT, canon, "name",
           &name, &nl);
-      if (rc == GDEFCORE_OK && nl > 0 &&
-          gdefcore_siteasset_generated_by(catalog, changeset, name, nl, tag) && tag[0] != '\0') {
+      int made = 0;
+      if (rc == GDEFCORE_OK && nl > 0) {
+        rc = gdefcore_siteasset_generated_by(catalog, changeset, name, nl, &made, tag);
+      }
+      if (rc == GDEFCORE_OK && made && tag[0] != '\0') {
         /* A generated file belongs to the template it names, and to its structure. */
         char asset[128];
         css_name(tag, strlen(tag), asset);
@@ -1829,9 +1844,13 @@ static GDEFCORE_Result change_restore(GDEFCORE_Changeset * cs, const char * id, 
       char ** now = NULL;
       size_t * now_lens = NULL;
       size_t now_n = 0;
-      if (gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_CURRENT, id, GDEFCORE_PUBLIC_ID_LEN,
-              kLang, sizeof kLang - 1, name, name_n, &now, &now_lens, &now_n) == GDEFCORE_OK) {
+      got = gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_CURRENT, id,
+          GDEFCORE_PUBLIC_ID_LEN, kLang, sizeof kLang - 1, name, name_n, &now, &now_lens,
+          &now_n);
+      if (got == GDEFCORE_OK) {
         gdefcore_values_free(catalog, now, now_lens, now_n);
+      } else if (got != GDEFCORE_ERR_INVALID) {
+        rc = got;   /* unread is not "nothing there": the undo fails */
       }
       keep = now_n > 0;
     }

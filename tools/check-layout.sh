@@ -122,10 +122,9 @@ plant module-disable-refused-by-layout $LAYOUT testLayout \
     return GDEFCORE_OK;
   }
   rc = gdefcore_entity_ids(catalog, kDisplayType' \
-  '    uses = tmpl_len > 0 && template_touched(changeset, catalog, tmpl, tmpl_len);' \
-  '    uses = tmpl_len > 0 &&
-           (gdefcore_changeset_module_count(changeset) > 0 ||
-               template_touched(changeset, catalog, tmpl, tmpl_len));' \
+  '    if (rc == GDEFCORE_OK && uses) {' \
+  '    if (rc == GDEFCORE_OK &&
+        (uses || (tmpl_len > 0 && gdefcore_changeset_module_count(changeset) > 0))) {' \
   '        span_eq(w, wl, widget, widget_len)) {
       return 1;' \
   '        (0 && span_eq(w, wl, widget, widget_len))) {

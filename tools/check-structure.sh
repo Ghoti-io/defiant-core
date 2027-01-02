@@ -94,10 +94,10 @@ plant generated-file-removable src/render/siteasset.c testStructure "$T_HAND" \
   '      0) {'
 
 plant custom-keeps-the-stylesheet-locked $STRUCT testStructure "$T_HAND" \
-  "    if (gdefcore_siteasset_generated_by(catalog, changeset, asset, strlen(asset), tag) &&
-        tag[0] != '\\0') {" \
-  "    if (0 && gdefcore_siteasset_generated_by(catalog, changeset, asset, strlen(asset), tag) &&
-        tag[0] != '\\0') {"
+  "        tag);
+    if (rc == GDEFCORE_OK && made && tag[0] != '\\0') {" \
+  "        tag);
+    if (0 && rc == GDEFCORE_OK && made && tag[0] != '\\0') {"
 
 plant non-page-template-structured $STRUCT testStructure "$T_PAGE" \
   '        (!span_eq(kind, kind_len, "core.page", 9) ||' \

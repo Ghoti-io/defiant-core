@@ -940,11 +940,13 @@ static GDEFCORE_Result vet_rule(GDEFCORE_Changeset * changeset,
   return out;
 }
 
-/* Whether the changeset touches the entity of the page template called @p name. */
-static int template_touched(GDEFCORE_Changeset * changeset, GDEFCORE_Catalog * catalog,
-    const char * name, size_t name_len) {
+/* Whether the changeset touches the entity of the page template called @p name,
+ * in @p out_hit. A name that cannot be read is a failure, not "not touched". */
+static GDEFCORE_Result template_touched(GDEFCORE_Changeset * changeset,
+    GDEFCORE_Catalog * catalog, const char * name, size_t name_len, int * out_hit) {
   size_t touched = gdefcore_changeset_touched_count(changeset);
   size_t i;
+  *out_hit = 0;
   for (i = 0; i < touched; i++) {
     const char * id = NULL;
     size_t id_len = 0;
@@ -952,6 +954,7 @@ static int template_touched(GDEFCORE_Changeset * changeset, GDEFCORE_Catalog * c
     size_t type_len = 0;
     int op = 0;
     char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
+    GDEFCORE_Result rc;
     char * stored = NULL;
     char * left = NULL;
     size_t stored_len = 0;
@@ -963,21 +966,28 @@ static int template_touched(GDEFCORE_Changeset * changeset, GDEFCORE_Catalog * c
         gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
       continue;
     }
-    if (text_field(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, canon, "name", &stored,
-            &stored_len) == GDEFCORE_OK) {
-      hit = span_eq(stored, stored_len, name, name_len);
-      free(stored);
+    rc = text_field(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, canon, "name", &stored,
+        &stored_len);
+    if (rc != GDEFCORE_OK) {
+      return rc;
     }
-    if (!hit && text_field(catalog, changeset, GDEFCORE_VIEW_CURRENT, canon,
-                    "name", &left, &left_len) == GDEFCORE_OK) {
+    hit = span_eq(stored, stored_len, name, name_len);
+    free(stored);
+    if (!hit) {
+      rc = text_field(catalog, changeset, GDEFCORE_VIEW_CURRENT, canon, "name",
+          &left, &left_len);
+      if (rc != GDEFCORE_OK) {
+        return rc;
+      }
       hit = span_eq(left, left_len, name, name_len);
       free(left);
     }
     if (hit) {
-      return 1;
+      *out_hit = 1;
+      break;
     }
   }
-  return 0;
+  return GDEFCORE_OK;
 }
 
 static GDEFCORE_Result vet_template_users(GDEFCORE_Changeset * changeset,
@@ -1006,18 +1016,18 @@ static GDEFCORE_Result vet_template_users(GDEFCORE_Changeset * changeset,
   for (i = 0; i < count && rc == GDEFCORE_OK; i++) {
     char * tmpl = NULL;
     size_t tmpl_len = 0;
-    int uses;
+    int uses = 0;
     if (strlen(ids[i]) != GDEFCORE_PUBLIC_ID_LEN ||
         touched_op(changeset, ids[i]) != 0) {
       continue;   /* a layout the write touches was vetted as it is left */
     }
-    if (text_field(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, ids[i], "layout",
-            &tmpl, &tmpl_len) != GDEFCORE_OK) {
-      continue;
+    rc = text_field(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, ids[i], "layout",
+        &tmpl, &tmpl_len);
+    if (rc == GDEFCORE_OK && tmpl_len > 0) {
+      rc = template_touched(changeset, catalog, tmpl, tmpl_len, &uses);
     }
-    uses = tmpl_len > 0 && template_touched(changeset, catalog, tmpl, tmpl_len);
     free(tmpl);
-    if (uses) {
+    if (rc == GDEFCORE_OK && uses) {
       rc = vet_display(changeset, catalog, ids[i], GDEFCORE_TOUCH_SAVE);
     }
   }

@@ -5069,18 +5069,20 @@ GDEFCORE_Result gdefcore_access_revision_values(GDEFCORE_Catalog * catalog,
   }
 }
 
-/* A field's logical type and scale (entity.h). Text when it cannot be read:
- * the caller has checked the field exists. */
-static void field_type_of(GDEFCORE_Catalog * catalog, const char * type,
+/* A field's logical type and scale (entity.h); text for a name the type does
+ * not declare. A type that cannot be read is a failure, never text: text would
+ * filter and order the list by other rules than the field's. */
+static GDEFCORE_Result field_type_of(GDEFCORE_Catalog * catalog, const char * type,
     size_t type_len, const char * field, size_t field_len, int * out_type,
     int * out_scale) {
   size_t count = 0;
   size_t i;
+  GDEFCORE_Result rc;
   *out_type = GDEFSTOR_FIELD_TEXT;
   *out_scale = 0;
-  if (gdefcore_type_field_count(catalog, type, type_len, &count) !=
-      GDEFCORE_OK) {
-    return;
+  rc = gdefcore_type_field_count(catalog, type, type_len, &count);
+  if (rc != GDEFCORE_OK) {
+    return rc;
   }
   for (i = 0; i < count; i++) {
     char * name = NULL;
@@ -5088,21 +5090,19 @@ static void field_type_of(GDEFCORE_Catalog * catalog, const char * type,
     int required = 0;
     int many = 0;
     int match;
-    if (gdefcore_type_field(catalog, type, type_len, i, &name, &name_len,
-            &required, &many) != GDEFCORE_OK) {
-      return;
+    rc = gdefcore_type_field(catalog, type, type_len, i, &name, &name_len,
+        &required, &many);
+    if (rc != GDEFCORE_OK) {
+      return rc;
     }
     match = same(name, name_len, field, field_len);
     gdefcore_text_free(catalog, name);
     if (match) {
-      if (gdefcore_type_field_type(catalog, type, type_len, i, out_type,
-              out_scale) != GDEFCORE_OK) {
-        *out_type = GDEFSTOR_FIELD_TEXT;
-        *out_scale = 0;
-      }
-      return;
+      return gdefcore_type_field_type(catalog, type, type_len, i, out_type,
+          out_scale);
     }
   }
+  return GDEFCORE_OK;
 }
 
 static int texty(int type) {
@@ -6095,9 +6095,13 @@ static GDEFCORE_Result list_memory(Eval * ev, GDEFCORE_Catalog * catalog,
     return rc;
   }
   if (local->filter_field != NULL && local->filter_field_len > 0) {
-    field_type_of(catalog, local->type_name, local->type_name_len,
+    rc = field_type_of(catalog, local->type_name, local->type_name_len,
         local->filter_field, local->filter_field_len, &filter_type,
         &filter_scale);
+    if (rc != GDEFCORE_OK) {
+      gdefcore_ids_free(catalog, ids, count);
+      return rc;
+    }
   }
   rows = (struct Listed *)gcu_allocator_calloc(alloc_default(),
       count > 0 ? count : 1, sizeof *rows);
@@ -6236,14 +6240,21 @@ static GDEFCORE_Result list_memory(Eval * ev, GDEFCORE_Catalog * catalog,
         if (rc != GDEFCORE_OK) {
           gdefcore_values_free(catalog, texts, lens, n);
           gdefcore_text_free(catalog, rows[nrows].id);
+          gdefcore_text_free(catalog, rows[nrows].key);
           drop_rows(catalog, rows, nrows, ids, count);
           return rc;
         }
         if (n > 0) {
-          if (gdefcore_text_dup(catalog, texts[0], lens[0], keys[k]) ==
-              GDEFCORE_OK) {
-            *key_lens[k] = lens[0];
+          rc = gdefcore_text_dup(catalog, texts[0], lens[0], keys[k]);
+          if (rc != GDEFCORE_OK) {
+            /* Without its key the row would be ordered as one with no value. */
+            gdefcore_values_free(catalog, texts, lens, n);
+            gdefcore_text_free(catalog, rows[nrows].id);
+            gdefcore_text_free(catalog, rows[nrows].key);
+            drop_rows(catalog, rows, nrows, ids, count);
+            return rc;
           }
+          *key_lens[k] = lens[0];
         }
         gdefcore_values_free(catalog, texts, lens, n);
       }
@@ -6267,16 +6278,19 @@ static GDEFCORE_Result list_memory(Eval * ev, GDEFCORE_Catalog * catalog,
     order.desc[1] = local->sort2_descending;
     order.type[0] = order.type[1] = GDEFSTOR_FIELD_TEXT;
     if (local->sort_field != NULL && local->sort_field_len > 0) {
-      field_type_of(catalog, local->type_name, local->type_name_len,
+      rc = field_type_of(catalog, local->type_name, local->type_name_len,
           local->sort_field, local->sort_field_len, &order.type[0],
           &order.scale[0]);
     }
-    if (local->sort2_field != NULL && local->sort2_field_len > 0) {
-      field_type_of(catalog, local->type_name, local->type_name_len,
+    if (rc == GDEFCORE_OK && local->sort2_field != NULL &&
+        local->sort2_field_len > 0) {
+      rc = field_type_of(catalog, local->type_name, local->type_name_len,
           local->sort2_field, local->sort2_field_len, &order.type[1],
           &order.scale[1]);
     }
-    rc = listed_sort(rows, nrows, &order);
+    if (rc == GDEFCORE_OK) {
+      rc = listed_sort(rows, nrows, &order);
+    }
     if (rc != GDEFCORE_OK) {
       drop_rows(catalog, rows, nrows, NULL, 0);
       return rc;

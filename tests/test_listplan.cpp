@@ -47,6 +47,7 @@
 #include <gtest/gtest.h>
 
 #include "declare_languages.h"
+#include "fail_nth.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -1904,6 +1905,61 @@ TEST(ListPlan, ADraftIsNeverInAList) {
  * list and the direct decision, in either language, admit the two that are
  * open in their source.
  */
+/* A field whose type cannot be read is not filtered or ordered as text: the
+ * list is refused. */
+TEST(ListPlan, AFieldTypeThatCannotBeReadRefusesTheList) {
+  Site site(Backends()[0]);
+  site.Role("seer");
+  ASSERT_EQ(GDEFCORE_OK, site.Declare("Read all", "read", GDEFCORE_ACCESS_ANY, ""));
+  site.Grant("seer", "Read all");
+  std::string p = site.Principal("seer");
+  site.Make(kBlog, "", V({{"title", "ten"}, {"rank", "10"}}));
+  site.Make(kBlog, "", V({{"title", "nine"}, {"rank", "9"}}));
+  site.Make(kBlog, "", V({{"title", "seven"}, {"rank", "007"}}));
+  GDEFCORE_Request * r = site.Req(p);
+  GDEFCORE_Catalog * real = site.catalog;
+  Q filtered, sorted, second;
+  filtered.filter_field = "rank";
+  filtered.filter_text = "7";
+  sorted.sort1 = "rank";
+  second.sort1 = "group";
+  second.sort2 = "rank";
+  for (Q q : {filtered, sorted, second}) {
+    q.flags = GDEFCORE_ACCESS_LIST_EVALUATE;
+    const Listed want = List(site, r, q);
+    ASSERT_EQ(GDEFCORE_OK, want.rc);
+    ASSERT_EQ("evaluated", want.how);
+    EXPECT_EQ(q.filter_field.empty() ? "seven,nine,ten" : "seven",
+        Titles(site, want.ids));
+    long errors = 0;
+    for (long at = 1;; at++) {
+      ASSERT_LT(at, 100000);
+      FailNth fail;
+      GDEFCORE_Catalog * c = NULL;
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(site.store,
+          (const uint8_t *)"t", 1, NULL, &fail.alloc, &c));
+      site.catalog = c;
+      fail.target = at;
+      fail.armed = true;
+      const Listed got = List(site, r, q);
+      const bool hit = fail.seen >= at;
+      fail.armed = false;
+      site.catalog = real;
+      gdefcore_catalog_destroy(c);
+      if (got.rc == GDEFCORE_OK) {
+        EXPECT_EQ(want.ids, got.ids) << "allocation " << at;
+      } else {
+        errors += 1;
+      }
+      if (!hit) {
+        EXPECT_EQ(GDEFCORE_OK, got.rc);
+        break;
+      }
+    }
+    EXPECT_GT(errors, 0);
+  }
+}
+
 TEST(ListPlan, AGrantReadsTheSourceWhateverTheListsLanguage) {
   for (int backend : Backends()) {
     Site site(backend);

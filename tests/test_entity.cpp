@@ -29,6 +29,7 @@
 #include <ghoti.io/defiant-storage/model.h>
 #include <ghoti.io/defiant-storage-memory/memory.h>
 
+#include "fail_nth.h"
 #include "size_structs.h"
 
 #include <gtest/gtest.h>
@@ -1340,6 +1341,70 @@ void * CacheMake(void * ctx) {
 void CacheRelease(void * object) {
   /* The object is the probe's own; its counter is the one thing to find. */
   ++*(int *)object;
+}
+
+/* A revision that cannot be read is a failure, never "no such revision" or "no
+ * such field": an undo would clear what it could not read. */
+TEST_F(Entity, ARevisionThatCannotBeReadIsNotReportedAsAbsent) {
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  GDEFCORE_Field field;
+  memset(&field, 0, sizeof field);
+  field.size = sizeof field;
+  field.name = "title";
+  field.name_len = 5;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog_, "site.kept", 9,
+      GDEFCORE_TYPE_CONTENT, &field, 1));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_create(catalog_, "site.kept", 9, id, NULL));
+  GDEFCORE_Changeset * cs = NULL;
+  GDEFCORE_Value value;
+  const char * slot = "kept";
+  size_t len = 4;
+  memset(&value, 0, sizeof value);
+  value.size = sizeof value;
+  value.field = "title";
+  value.field_len = 5;
+  value.texts = &slot;
+  value.text_lens = &len;
+  value.count = 1;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_save(cs, id, strlen(id), "en", 2, &value, 1));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  for (int tree = 0; tree < 2; tree++) {
+    for (long at = 1;; at++) {
+      ASSERT_LT(at, 100000);
+      FailNth fail;
+      GDEFCORE_Catalog * c = NULL;
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(store_,
+          (const uint8_t *)kTenant, 1, NULL, &fail.alloc, &c));
+      char ** texts = NULL;
+      size_t * lens = NULL;
+      size_t count = 0;
+      GDEFCORE_Tree * got = NULL;
+      fail.target = at;
+      fail.armed = true;
+      const GDEFCORE_Result rc = tree
+          ? gdefcore_entity_revision_tree(c, id, strlen(id), 1, "en", 2, &got)
+          : gdefcore_entity_revision_values(c, id, strlen(id), 1, "en", 2,
+                "title", 5, &texts, &lens, &count);
+      const bool hit = fail.seen >= at;
+      fail.armed = false;
+      if (rc == GDEFCORE_OK && !tree) {
+        EXPECT_EQ(1u, count) << "allocation " << at;
+        gdefcore_values_free(c, texts, lens, count);
+      }
+      gdefcore_tree_free(got);
+      gdefcore_catalog_destroy(c);
+      EXPECT_NE(GDEFCORE_ERR_INVALID, rc) << "allocation " << at
+          << (tree ? " (tree)" : " (values)");
+      if (!hit) {
+        EXPECT_EQ(GDEFCORE_OK, rc);
+        break;
+      }
+    }
+  }
 }
 
 }  // namespace

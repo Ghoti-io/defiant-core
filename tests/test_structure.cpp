@@ -34,6 +34,7 @@
 #include <string>
 #include <vector>
 
+#include "fail_nth.h"
 #include "grants_fixture.h"
 #include "size_structs.h"
 
@@ -511,6 +512,109 @@ TEST_F(Structures, ASiteFileSaysWhichTemplateGeneratedIt) {
   ASSERT_EQ(GDEFCORE_OK, Custom("grail")) << refusal_;
   EXPECT_EQ(0, gdefcore_siteasset_generator(catalog_, "layout-grail.css", 16, owner))
       << "a custom template's stylesheet is the site's";
+}
+
+/* Marking a template custom hands its stylesheet to the site in the same write:
+ * a read that fails does not leave the file locked as generated. */
+TEST_F(Structures, ATemplateMadeCustomNeverKeepsItsStylesheetLocked) {
+  char owner[GDEFCORE_ASSET_NAME_MAX + 1];
+  ASSERT_EQ(GDEFCORE_OK, Stage("grail", kGrail)) << refusal_;
+  GDEFCORE_Catalog * real = catalog_;
+  long errors = 0;
+  for (long at = 1;; at++) {
+    ASSERT_LT(at, 100000);
+    FailNth fail;
+    GDEFCORE_Catalog * c = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(store_,
+        (const uint8_t *)gfx::kTenant, 1, NULL, &fail.alloc, &c));
+    gdefcore_catalog_bind_host(c, host_);
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(c, NULL, 0, &cs));
+    fail.target = at;
+    fail.armed = true;
+    GDEFCORE_Result rc = gdefcore_structure_stage_custom(cs, "grail", 5);
+    if (rc == GDEFCORE_OK) {
+      /* The confirmation is read off what was staged, as an editor reads it:
+       * a stage that left the stylesheet out is then not caught here. */
+      std::set<std::string> types;
+      for (size_t i = 0; i < gdefcore_changeset_touched_count(cs); i++) {
+        const char * type = NULL;
+        size_t type_len = 0;
+        if (gdefcore_changeset_touched_at(cs, i, NULL, NULL, &type, &type_len,
+                NULL) == GDEFCORE_OK && type != NULL) {
+          types.insert(std::string(type, type_len));
+        }
+      }
+      std::string confirm;
+      for (const std::string & t : types) {
+        confirm += (confirm.empty() ? "" : "\n") + t;
+      }
+      rc = gdefcore_changeset_apply(cs, confirm.data(), confirm.size());
+    }
+    const bool hit = fail.seen >= at;
+    fail.armed = false;
+    gdefcore_changeset_destroy(cs);
+    gdefcore_catalog_bind_host(c, NULL);
+    gdefcore_catalog_destroy(c);
+    if (rc == GDEFCORE_OK) {
+      EXPECT_EQ(0, gdefcore_siteasset_generator(real, "layout-grail.css", 16, owner))
+          << "allocation " << at;
+      if (hit) {
+        ASSERT_EQ(GDEFCORE_OK, Stage("grail", kGrail, 1)) << refusal_;
+      }
+    } else {
+      errors += 1;
+    }
+    if (!hit) {
+      EXPECT_EQ(GDEFCORE_OK, rc);
+      break;
+    }
+  }
+  EXPECT_GT(errors, 0);
+}
+
+/* A generated stylesheet is not written by hand, however the write's reads of it
+ * fail. */
+TEST_F(Structures, AHandEditOfAGeneratedStylesheetIsNeverLetThroughByAFailedRead) {
+  ASSERT_EQ(GDEFCORE_OK, Stage("grail", kGrail)) << refusal_;
+  const std::string cid = IdOf(kCss, "layout-grail.css");
+  ASSERT_FALSE(cid.empty());
+  const std::string css = Css("grail");
+  const char * slot = "body { color: red }";
+  size_t len = strlen(slot);
+  for (long at = 1;; at++) {
+    ASSERT_LT(at, 100000);
+    FailNth fail;
+    GDEFCORE_Catalog * c = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(store_,
+        (const uint8_t *)gfx::kTenant, 1, NULL, &fail.alloc, &c));
+    gdefcore_catalog_bind_host(c, host_);
+    GDEFCORE_Changeset * cs = NULL;
+    GDEFCORE_Value value;
+    memset(&value, 0, sizeof value);
+    value.size = sizeof value;
+    value.field = "text";
+    value.field_len = 4;
+    value.texts = &slot;
+    value.text_lens = &len;
+    value.count = 1;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(c, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_save(cs, cid.data(), cid.size(), "en", 2, &value, 1));
+    fail.target = at;
+    fail.armed = true;
+    const GDEFCORE_Result rc = gdefcore_changeset_apply(cs, kCss, strlen(kCss));
+    const bool hit = fail.seen >= at;
+    fail.armed = false;
+    gdefcore_changeset_destroy(cs);
+    gdefcore_catalog_bind_host(c, NULL);
+    gdefcore_catalog_destroy(c);
+    ASSERT_NE(GDEFCORE_OK, rc) << "allocation " << at;
+    if (!hit) {
+      break;
+    }
+  }
+  EXPECT_EQ(css, Css("grail"));
 }
 
 TEST_F(Structures, OnlyAPageTemplateTakesAStructure) {

@@ -3935,7 +3935,8 @@ GDEFCORE_Result gdefcore_entity_revision_tree(GDEFCORE_Catalog * catalog,
   }
   rc = gdefcore_ent_read_doc(catalog, canon, seq, 0, &doc);
   if (rc != GDEFCORE_OK) {
-    return GDEFCORE_ERR_INVALID;
+    /* A revision that cannot be read is not one that was never recorded. */
+    return rc;
   }
   rc = doc_tree(catalog, look.type, look.type_len, &doc, lang, lang_len,
       out_tree);
@@ -4854,7 +4855,8 @@ GDEFCORE_Result gdefcore_entity_revision_values(GDEFCORE_Catalog * catalog,
   }
   rc = gdefcore_ent_read_doc(catalog, canon, seq, 0, &doc);
   if (rc != GDEFCORE_OK) {
-    return GDEFCORE_ERR_INVALID;
+    /* A revision that cannot be read is not one that was never recorded. */
+    return rc;
   }
   rc = values_from(catalog, look.type, look.type_len, &doc, lang, lang_len,
       field, field_len, out_texts, out_lens, out_count);

@@ -616,31 +616,34 @@ GDEFCORE_Result gdefcore_siteasset_authorize(GDEFCORE_Changeset * changeset,
 
 /* ---- what a structure generates (structure.h) --------------------------------------- */
 
-int gdefcore_siteasset_generated_by(GDEFCORE_Catalog * catalog,
+GDEFCORE_Result gdefcore_siteasset_generated_by(GDEFCORE_Catalog * catalog,
     const GDEFCORE_Changeset * projection, const char * name, size_t name_len,
-    char tag[GDEFCORE_ASSET_NAME_MAX + 1]) {
+    int * out_found, char tag[GDEFCORE_ASSET_NAME_MAX + 1]) {
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];
   int kind = 0;
   char * got = NULL;
   size_t got_len = 0;
   const GDEFCORE_Changeset * through;
   int view;
-  int found = 0;
+  GDEFCORE_Result rc;
+  *out_found = 0;
   tag[0] = '\0';
-  if (locate(catalog, projection, name, name_len, NULL, id, &kind) != GDEFCORE_OK) {
-    return 0;
+  rc = locate(catalog, projection, name, name_len, NULL, id, &kind);
+  if (rc != GDEFCORE_OK) {
+    return rc == GDEFCORE_ERR_INVALID ? GDEFCORE_OK : rc;
   }
   read_where(projection, &through, &view);
-  if (gdefcore_render_field_text(catalog, through, view, id, "generated", &got,
-          &got_len) == GDEFCORE_OK) {
+  rc = gdefcore_render_field_text(catalog, through, view, id, "generated", &got,
+      &got_len);
+  if (rc == GDEFCORE_OK) {
     if (got_len <= GDEFCORE_ASSET_NAME_MAX) {
       memcpy(tag, got, got_len);
       tag[got_len] = '\0';
     }
-    found = 1;
+    *out_found = 1;
     free(got);
   }
-  return found;
+  return rc;
 }
 
 GDEFCORE_Result gdefcore_siteasset_stage_generated(GDEFCORE_Changeset * changeset,
@@ -760,6 +763,9 @@ int gdefcore_siteasset_generator(GDEFCORE_Catalog * catalog, const char * name,
   if (catalog == NULL || template_name == NULL || !gdefcore_asset_name_ok(name, name_len)) {
     return 0;
   }
-  return gdefcore_siteasset_generated_by(catalog, NULL, name, name_len, template_name) &&
-         template_name[0] != '\0';
+  /* Only for display: a write is refused by the save, which reads it again. */
+  int found = 0;
+  return gdefcore_siteasset_generated_by(catalog, NULL, name, name_len, &found,
+             template_name) == GDEFCORE_OK &&
+         found && template_name[0] != '\0';
 }

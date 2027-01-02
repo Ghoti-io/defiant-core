@@ -185,11 +185,12 @@ GDEFCORE_Result gdefcore_render_field_text(GDEFCORE_Catalog * catalog,
     char ** out, size_t * out_len);
 
 /** The page template that generated the site file @p name, as @p projection would
- * leave it, in @p tag; 1 when the file exists (the tag is empty for one the site
- * wrote), 0 when there is none. */
-int gdefcore_siteasset_generated_by(GDEFCORE_Catalog * catalog,
+ * leave it, in @p tag; @p out_found is 1 when the file exists (the tag is empty
+ * for one the site wrote), 0 when there is none. A file that cannot be read is
+ * the read's failure, not "none". */
+GDEFCORE_Result gdefcore_siteasset_generated_by(GDEFCORE_Catalog * catalog,
     const GDEFCORE_Changeset * projection, const char * name, size_t name_len,
-    char tag[128 + 1]);
+    int * out_found, char tag[128 + 1]);
 
 /** Stage a stylesheet that a page template's structure generates. With @p text
  * NULL only the tag changes: @p tag NULL takes it away (the file is the site's

@@ -33,6 +33,7 @@
  * test that must turn red.
  */
 
+#include "fail_nth.h"
 #include "grants_fixture.h"
 #include "size_structs.h"
 
@@ -751,6 +752,51 @@ TEST_F(Layouts, ChangingAPageTemplateCannotLeaveALayoutBroken) {
   EXPECT_EQ(GDEFCORE_OK, PutTemplate("unused", "core.page", "<% use region; %>x"));
   EXPECT_EQ(GDEFCORE_OK, PutTemplate("layout", "core.page",
       "<% use region; %><i><%= region(\"main\") %><%= region(\"side\") %></i>"));
+}
+
+/* A read that fails while the layouts that use a template are looked for refuses
+ * the change: it does not pass over the layout. */
+TEST_F(Layouts, ATemplateChangeIsRefusedWhenALayoutThatUsesItCannotBeRead) {
+  const std::string kept = "<% use region; %><div><%= region(\"main\") %></div>";
+  const std::string gone = "<% use region; %><div>none</div>";
+  ASSERT_EQ(GDEFCORE_OK, PutTemplate("narrow", "core.page", kept));
+  ASSERT_EQ(GDEFCORE_OK, PutLayout("slim", "narrow", {"main content"}));
+  const std::string tid = IdOf("core.template", "narrow");
+  ASSERT_FALSE(tid.empty());
+  for (long at = 1;; at++) {
+    ASSERT_LT(at, 100000);
+    FailNth fail;
+    GDEFCORE_Catalog * c = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(store_,
+        (const uint8_t *)gfx::kTenant, 1, NULL, &fail.alloc, &c));
+    gdefcore_catalog_bind_host(c, host_);
+    GDEFCORE_Changeset * cs = NULL;
+    GDEFCORE_Value value;
+    const char * slot = gone.c_str();
+    size_t len = gone.size();
+    memset(&value, 0, sizeof value);
+    value.size = sizeof value;
+    value.field = "body";
+    value.field_len = 4;
+    value.texts = &slot;
+    value.text_lens = &len;
+    value.count = 1;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(c, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_save(cs, tid.data(), tid.size(), "en", 2, &value, 1));
+    fail.target = at;
+    fail.armed = true;
+    const GDEFCORE_Result rc = gdefcore_changeset_apply(cs, "core.template", 13);
+    const bool hit = fail.seen >= at;
+    fail.armed = false;
+    gdefcore_changeset_destroy(cs);
+    gdefcore_catalog_bind_host(c, NULL);
+    gdefcore_catalog_destroy(c);
+    ASSERT_NE(GDEFCORE_OK, rc) << "allocation " << at;
+    if (!hit) {
+      break;
+    }
+  }
 }
 
 TEST_F(Layouts, ARuleIsCheckedWhenItIsSavedAndPassedOverWhenItsLayoutIsGone) {

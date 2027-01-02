@@ -36,6 +36,7 @@
 #include <string>
 #include <vector>
 
+#include "fail_nth.h"
 #include "grants_fixture.h"
 #include "size_structs.h"
 
@@ -1158,6 +1159,62 @@ TEST_F(LayoutEdit, AStructureEditThatSetsPlacementsAsideIsUndoneWholeAndOnlyOnce
   EXPECT_FALSE(gdefcore_structure_can_undo(catalog_));
   EXPECT_EQ(GDEFCORE_ERR_INVALID, SUndo());
   EXPECT_EQ(GDEFCORE_STRUCTURE_REFUSED_NOTHING, refusal_);
+}
+
+/* A field the change added is cleared by its undo, or the undo fails: a read of
+ * what is there now that fails does not leave it. */
+TEST_F(LayoutEdit, AnUndoNeverLeavesWhatItCouldNotRead) {
+  ASSERT_EQ(GDEFCORE_OK, SStart("two-columns-right")) << refusal_;
+  ASSERT_EQ(GDEFCORE_OK, Place("post", "recent", "side", 0)) << refusal_;
+  GDEFCORE_Request * as = Req(layouter_);
+  GDEFCORE_Catalog * real = catalog_;
+  bool edit = true;
+  long errors = 0;
+  for (long at = 1;; at++) {
+    ASSERT_LT(at, 100000);
+    if (edit) {
+      /* The side cell goes, and what it held is set aside: a field the layout
+       * did not have. */
+      GDEFCORE_Structure_Edit e = SEdit(GDEFCORE_STRUCTURE_ACT_REMOVE_CELL, SVersion());
+      e.row = 0;
+      e.cell = 1;
+      ASSERT_EQ(GDEFCORE_OK, SDo(e)) << refusal_;
+      ASSERT_EQ("recent\n", Lines("post", true));
+      edit = false;
+    }
+    FailNth fail;
+    GDEFCORE_Catalog * c = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(store_,
+        (const uint8_t *)gfx::kTenant, 1, NULL, &fail.alloc, &c));
+    gdefcore_catalog_bind_host(c, host_);
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(c, NULL, 0, &cs));
+    fail.target = at;
+    fail.armed = true;
+    GDEFCORE_Result rc = gdefcore_structure_stage_undo(cs, as);
+    if (rc == GDEFCORE_OK) {
+      const std::string confirm = "core.css-asset\ncore.display\ncore.structure-change\ncore.template";
+      rc = gdefcore_changeset_apply(cs, confirm.data(), confirm.size());
+    }
+    const bool hit = fail.seen >= at;
+    fail.armed = false;
+    gdefcore_changeset_destroy(cs);
+    gdefcore_catalog_bind_host(c, NULL);
+    gdefcore_catalog_destroy(c);
+    ASSERT_EQ(real, catalog_);
+    if (rc == GDEFCORE_OK) {
+      ASSERT_EQ("", Lines("post", true)) << "allocation " << at;
+      ASSERT_EQ("main content\nside recent\n", Lines("post")) << "allocation " << at;
+      edit = true;
+    } else {
+      errors += 1;
+    }
+    if (!hit) {
+      ASSERT_EQ(GDEFCORE_OK, rc) << "the confirmation is the stage's";
+      break;
+    }
+  }
+  EXPECT_GT(errors, 0);
 }
 
 TEST_F(LayoutEdit, AnUndoOfAStructureEditIsRefusedOnceAnythingItWroteWasWrittenSince) {
