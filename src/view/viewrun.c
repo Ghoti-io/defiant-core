@@ -59,7 +59,8 @@ static GDEFCORE_Result refuse(GDEFCORE_ViewRun_Result * out, int kind,
   out->refusal = kind;
   (void)snprintf(out->refusal_text, sizeof out->refusal_text, "%s", text);
   return kind == GDEFCORE_VIEWRUN_NOT_FOUND ||
-                 kind == GDEFCORE_VIEWRUN_BAD_ARGUMENT
+                 kind == GDEFCORE_VIEWRUN_BAD_ARGUMENT ||
+                 kind == GDEFCORE_VIEWRUN_TEMPLATE_FAILED
              ? GDEFCORE_ERR_INVALID
              : GDEFCORE_ERR_LIMIT;
 }
@@ -250,16 +251,50 @@ static GDEFCORE_Result page(GDEFCORE_Catalog * catalog,
 
 /* ---- the file ------------------------------------------------------------ */
 
-/* A file has no template, no render key and no place in a cache. */
+/* The refusal of a column whose template failed: it names the column by its
+ * heading, and no row and no value. */
+static GDEFCORE_Result template_failed(const VdQuery * query, size_t field,
+    GDEFCORE_ViewRun_Result * out) {
+  const VdShown * shown = &query->view->fields[field];
+  const char * heading = shown->label != NULL && shown->label[0] != '\0'
+                             ? shown->label
+                             : shown->path;
+  char text[GDEFCORE_VIEWRUN_REFUSAL_MAX];
+  /* A path can be long: cut at a character. */
+  size_t n = strlen(heading);
+  if (n > 160) {
+    for (n = 160; n > 0 && ((unsigned char)heading[n] & 0xc0u) == 0x80u; n--) {
+    }
+  }
+  (void)snprintf(text, sizeof text, "The template for column `%.*s` failed.",
+      (int)n, heading);
+  return refuse(out, GDEFCORE_VIEWRUN_TEMPLATE_FAILED, text);
+}
+
+/* A file has no render key and no place in a cache, and no template but those
+ * its columns name. */
 static GDEFCORE_Result file(GDEFCORE_Catalog * catalog, const VdQuery * query,
     VdRows * rows, GDEFCORE_ViewRun_Result * out) {
+  VdValueFailure failure;
   GDEFCORE_Result rc = gdefcore_viewdef_open(catalog, query, rows);
   if (rc != GDEFCORE_OK) {
     return rc;
   }
   /* Nor does a fragment made around it. */
   gdefcore_request_mark_uncacheable(query->request);
-  return gdefcore_viewexport(catalog, query, rows, &out->body, &out->body_len);
+  memset(&failure, 0, sizeof failure);
+  rc = gdefcore_viewexport(catalog, query, rows, &out->body, &out->body_len,
+      &failure);
+  switch (failure.why) {
+  case VD_VALUE_MISSING:
+    return not_found(out);
+  case VD_VALUE_FAILED:
+    return template_failed(query, failure.field, out);
+  case VD_VALUE_TOO_LARGE:
+    return refuse(out, GDEFCORE_VIEWRUN_TOO_LARGE, kRunTooLarge);
+  default:
+    return rc;
+  }
 }
 
 /* ---- the run ------------------------------------------------------------- */

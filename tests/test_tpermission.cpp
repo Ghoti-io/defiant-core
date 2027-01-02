@@ -445,6 +445,19 @@ TEST_F(TPerm, KindGrantEditsOnlyThatKind) {
             "core.template", 13, layout.c_str(), &allowed));
     EXPECT_EQ(0, allowed);
   }
+  /* With no entity a grant counts for the permission it names and for no
+   * other on the same type. */
+  {
+    int allowed = -1;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_access_can(catalog_, pane, kEdit, strlen(kEdit),
+            "core.template", 13, NULL, &allowed));
+    EXPECT_EQ(1, allowed);
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_access_can(catalog_, pane, "delete", 6, "core.template", 13,
+            NULL, &allowed));
+    EXPECT_EQ(0, allowed);
+  }
   /* A template that is not there, and bad arguments. */
   EXPECT_EQ(0, CanEdit(pane, std::string("0123456789012345678901234567890123456")));
   EXPECT_EQ(GDEFCORE_ERR_INVALID,

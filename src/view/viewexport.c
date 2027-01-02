@@ -23,7 +23,10 @@
  *
  * The CSV and JSON writers (viewexport.h). One line or object for each base
  * row; a column is a shown path, and one that goes through lists gathers the
- * values of the item rows under the base row, which are in item order.
+ * values of the item rows under the base row, which are in item order. A
+ * column that names a value template holds what the template printed
+ * (../render/viewvalue.h), every one run before the first byte is written, and
+ * goes through the same two writers.
  *
  * What is written can be a person's plaintext, so every buffer here is
  * overwritten as it is released.
@@ -52,6 +55,9 @@ typedef struct Writer {
   GCU_Allocator wiping;
   Text out;
   Text cell; /* a CSV cell before it is guarded and quoted */
+  /* What the value templates printed, and each column's next result. */
+  const VdValues * values;
+  size_t next[GDEFCORE_VIEWDEF_MAX_FIELDS];
   GDEFCORE_Result rc;
 } Writer;
 
@@ -214,6 +220,69 @@ static void text_done(Writer * w, GDEFCORE_Text * text) {
   }
 }
 
+/* ---- what a value template printed ---------------------------------------- */
+
+static int templated(const VdShown * shown) {
+  return shown->value_template != NULL && shown->value_template[0] != '\0';
+}
+
+/* The next result of column @p field; they are in the file's order. */
+static int printed(Writer * w, size_t field, const char ** out, size_t * n) {
+  if (w->rc != GDEFCORE_OK ||
+      !gdefcore_viewvalue_text(w->values, field, w->next[field], out, n)) {
+    w->rc = w->rc != GDEFCORE_OK ? w->rc : GDEFCORE_ERR_INTERNAL;
+    return 0;
+  }
+  w->next[field] += 1;
+  return 1;
+}
+
+/* Column @p field of the base row @p first as its template wrote it: one
+ * result for the cell, or with `value_each` one for each item, in the shape
+ * the column has without a template. */
+static void templated_column(Writer * w, const VdQuery * q,
+    const VdRows * rows, size_t first, size_t end, size_t field, int json) {
+  const size_t list = gdefcore_viewvalue_list_of(&q->paths[field]);
+  const int alone = q->view->field_count == 1;
+  const char * p = "";
+  size_t n = 0;
+  size_t shown = 0;
+  size_t r;
+  if (list == 0 || !q->view->fields[field].value_each) {
+    if (!printed(w, field, &p, &n)) {
+      return;
+    }
+    if (json) {
+      json_string(w, p, n);
+    } else {
+      csv_field(w, p, n, alone);
+    }
+    return;
+  }
+  w->cell.n = 0;
+  if (json) {
+    put(w, &w->out, "[");
+  }
+  for (r = first + 1; r < end; r++) {
+    if (rows->rows[r].node != list || !printed(w, field, &p, &n)) {
+      continue;
+    }
+    if (json) {
+      put(w, &w->out, shown > 0 ? "," : "");
+      json_string(w, p, n);
+    } else {
+      put(w, &w->cell, shown > 0 ? ", " : "");
+      add(w, &w->cell, p, n);
+    }
+    shown += 1;
+  }
+  if (json) {
+    put(w, &w->out, "]");
+  } else {
+    csv_field(w, w->cell.p, w->cell.n, alone);
+  }
+}
+
 /* Column @p field of the base row @p first, whose item rows end before
  * @p end. */
 static void column(Writer * w, const VdQuery * q, const VdRows * rows,
@@ -223,6 +292,10 @@ static void column(Writer * w, const VdQuery * q, const VdRows * rows,
   GDEFCORE_Text text;
   size_t shown = 0;
   size_t r;
+  if (w->values != NULL && templated(&q->view->fields[field])) {
+    templated_column(w, q, rows, first, end, field, json);
+    return;
+  }
   if (list == 0) {
     cell_text(w, &rows->rows[first].cells[field], scale, &text);
     if (json) {
@@ -269,8 +342,10 @@ static const char * heading(const VdQuery * q, size_t field) {
 
 GDEFCORE_Result gdefcore_viewexport(GDEFCORE_Catalog * catalog,
     const VdQuery * query, const VdRows * rows, char ** out,
-    size_t * out_len) {
+    size_t * out_len, VdValueFailure * failure) {
   Writer w;
+  VdValues * values = NULL;
+  GDEFCORE_Result rc;
   size_t fields;
   size_t written = 0;
   size_t first;
@@ -278,23 +353,23 @@ GDEFCORE_Result gdefcore_viewexport(GDEFCORE_Catalog * catalog,
   size_t f;
   int json;
   if (catalog == NULL || query == NULL || query->view == NULL ||
-      rows == NULL || out == NULL || out_len == NULL ||
+      query->view->field_count > GDEFCORE_VIEWDEF_MAX_FIELDS ||
+      rows == NULL || out == NULL || out_len == NULL || failure == NULL ||
       (query->view->format != GDEFCORE_VIEWDEF_CSV &&
           query->view->format != GDEFCORE_VIEWDEF_JSON)) {
     return GDEFCORE_ERR_INVALID;
   }
-  /* A value template is not run here, and a column that names one is never
-   * written as if it named none. */
-  for (f = 0; f < query->view->field_count; f++) {
-    const char * with = query->view->fields[f].value_template;
-    if (with != NULL && with[0] != '\0') {
-      return GDEFCORE_ERR_UNSUPPORTED;
-    }
+  /* Every templated value is made before the first byte is written. */
+  rc = gdefcore_viewvalue_run(catalog, query, rows, query->fuel, &values,
+      failure);
+  if (rc != GDEFCORE_OK) {
+    return rc;
   }
   memset(&w, 0, sizeof w);
   w.alloc = catalog->alloc;
   w.wiping = gcu_allocator_wiping_over(catalog->alloc);
   w.rc = GDEFCORE_OK;
+  w.values = values;
   fields = query->view->field_count;
   json = query->view->format == GDEFCORE_VIEWDEF_JSON;
   if (json) {
@@ -338,5 +413,6 @@ GDEFCORE_Result gdefcore_viewexport(GDEFCORE_Catalog * catalog,
   }
   gcu_allocator_free(&w.wiping, w.out.p);
   gcu_allocator_free(&w.wiping, w.cell.p);
+  gdefcore_viewvalue_free(values);
   return w.rc;
 }

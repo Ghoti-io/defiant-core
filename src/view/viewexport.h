@@ -30,6 +30,7 @@
 
 #include <ghoti.io/defiant-core/macros.h>
 
+#include "../render/viewvalue.h"
 #include "viewdef_query.h"
 
 #ifdef __cplusplus
@@ -39,11 +40,15 @@ extern "C" {
 /**
  * Write @p rows, what gdefcore_viewdef_fetched() made of a run of @p query
  * and gdefcore_viewdef_open() opened, in the definition's format, which is
- * CSV or JSON. ::GDEFCORE_ERR_INTERNAL for a value still sealed. Nothing is
+ * CSV or JSON. The value templates of its columns are run first, each call
+ * with GDEFCORE_ViewRun_Options::fuel when the query carries one; @p failure
+ * says why when they gave no values, and its `why` is ::VD_VALUE_OK for any
+ * other failure. ::GDEFCORE_ERR_INTERNAL for a value still sealed. Nothing is
  * written on failure. Free @p out with gdefcore_text_free().
  */
 GDEFCORE_Result gdefcore_viewexport(GDEFCORE_Catalog * catalog,
-    const VdQuery * query, const VdRows * rows, char ** out, size_t * out_len);
+    const VdQuery * query, const VdRows * rows, char ** out, size_t * out_len,
+    VdValueFailure * failure);
 
 #ifdef __cplusplus
 }

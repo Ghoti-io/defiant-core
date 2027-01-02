@@ -253,7 +253,7 @@ preview shows.
 - **Personal values** are opened as for a page. A file has no render key and is
   never cached.
 - **Values** are canonical texts (`gdefcore_value_text()`), empty and refused
-  ones `""`. A column is headed by its label, else its path. A path through
+  ones `""`, unless the column names a value template (below). A column is headed by its label, else its path. A path through
   lists is, in JSON, a flat array of strings in item order, and in CSV one cell
   with its items joined by `, `.
 - **JSON** is an array of objects keyed by heading, with `<`, `>`, `&` and
@@ -267,6 +267,28 @@ preview shows.
   splits inside a quoted field that does not start its line, so after every
   `;`, tab, CR and LF within a field an `'` is added where what follows would
   be a formula, and such a field is quoted.
+
+#### A column's value template
+
+A field of a `csv` or `json` definition may name a stored template of kind
+`core.viewvalue` in `value_template`, and set `value_each` to run it for each
+item of a list column
+([templates](templates.md#a-value-in-a-csv-or-json-file)). A `page` view takes
+none, and `value_each` needs a template and a column that goes through a list.
+
+A stored view's value templates must exist, published, with a body and of that
+kind, under the rule of [the template it draws
+with](#the-template-it-draws-with): judged on what an apply leaves, never
+refusing an unpublish of the view, a module changeset or a restore. The view's
+own template is still required, since `as_page` draws with it.
+
+At a run every value template is found, checked and compiled before the first
+cell is written, with or without rows, and is given only what the file's reader
+may read. A run that fails gives no file: a template gone or of another kind is
+not found; one that fails is `GDEFCORE_VIEWRUN_TEMPLATE_FAILED`, "The template
+for column `<heading>` failed."; one past a budget or a size limit is
+`GDEFCORE_VIEWRUN_TOO_LARGE`. The grants are decided first, as for any file,
+and a templated run makes the same data statement as one without.
 
 #### The row budget
 

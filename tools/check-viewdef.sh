@@ -119,6 +119,7 @@
 #   value-removal-unchecked       a view is left without a column's template
 #   value-of-any-kind             a column is written by a template of another
 #   kit-without-value-kind        no template of the kind can be made
+#   kit-without-a-value-template  a format a column could be given is gone
 #
 # The template's name is in the key twice over, the definition's explain text
 # naming it too, so no one edit of where it is hashed can be seen.
@@ -707,5 +708,11 @@ plant kit-without-value-kind src/render/render.c testTemplates \
         kViewValueFns, 4);' \
   '    (void)kViewValueVars;
     (void)kViewValueFns;'
+
+plant kit-without-a-value-template src/render/render.c testTemplates \
+  'Templates.BuiltInsAndContracts' \
+  '        {"value-join", kValueJoinBody}, {"value-count", kValueCountBody}};' \
+  '        {"value-count", kValueCountBody}};
+    (void)kValueJoinBody;'
 
 plant_finish

@@ -331,6 +331,46 @@ static const char * const kViewValueVars[] = {
 static const char * const kViewValueFns[] = {
     "url 1", "url_in 2", "upper any", "lower any"};
 
+/* The value templates the kit stores, one for each format a column could be
+ * given. Each is given a column of one value, an item (`value_each`) or a
+ * whole list, whose items it writes joined by ", ": `x` is one of them. A
+ * refused or empty value writes nothing. */
+#define VALUE_WALK_OPEN                                                    \
+  "<% use cell; items = cell.values;\n"                                    \
+  "if (cell.index != null) { items = [cell]; }\n"                          \
+  "sep = \"\";\n"                                                           \
+  "for (x : items) {\n"                                                    \
+  "  v = x.value;\n"                                                       \
+  "  if (v != null) {\n"                                                   \
+  "    print(sep);\n"
+#define VALUE_WALK_CLOSE                                                   \
+  "    sep = \", \";\n"                                                      \
+  "  }\n"                                                                  \
+  "} %>"
+/* upper() and lower() give nothing for what is not text. */
+#define VALUE_NOT_TEXT                                                     \
+  "cell.column.type == \"boolean\" || cell.column.type == \"integer\""
+static const char kValueUpperBody[] = "<% use upper; %>" VALUE_WALK_OPEN
+    "    if (" VALUE_NOT_TEXT ") { print(v); } else { print(upper(v)); }\n"
+    VALUE_WALK_CLOSE;
+static const char kValueLowerBody[] = "<% use lower; %>" VALUE_WALK_OPEN
+    "    if (" VALUE_NOT_TEXT ") { print(v); } else { print(lower(v)); }\n"
+    VALUE_WALK_CLOSE;
+/* A length and a slice count graphemes. */
+static const char kValueTruncateBody[] = VALUE_WALK_OPEN
+    "    if (" VALUE_NOT_TEXT ") { print(v); }\n"
+    "    else { if (v.length > 80) { print(v[0:80]); print(\"...\"); } "
+    "else { print(v); } }\n" VALUE_WALK_CLOSE;
+static const char kValueDateBody[] = VALUE_WALK_OPEN
+    "    print(v[0:10]);\n" VALUE_WALK_CLOSE;
+static const char kValueYesNoBody[] = VALUE_WALK_OPEN
+    "    print(v ? \"yes\" : \"no\");\n" VALUE_WALK_CLOSE;
+static const char kValueJoinBody[] = VALUE_WALK_OPEN
+    "    print(v);\n" VALUE_WALK_CLOSE;
+/* A refused list has nothing to count, which is not none. */
+static const char kValueCountBody[] =
+    "<% use cell; if (!cell.locked) { print(cell.total); } %>";
+
 static const char * const kSiteNameVars[] = {
     "name text The name of the site: the setting core.site_title.",
     "tagline text The short line under the name: the setting core.tagline. "
@@ -4447,6 +4487,21 @@ static GDEFCORE_Result write_kit(GDEFCORE_Catalog * catalog) {
   if (rc == GDEFCORE_OK) {
     rc = ensure_kind(catalog, "core.viewvalue", "View value", kViewValueVars, 2,
         kViewValueFns, 4);
+  }
+  if (rc == GDEFCORE_OK) {
+    static const struct {
+      const char * name;
+      const char * body;
+    } values[] = {{"value-upper", kValueUpperBody},
+        {"value-lower", kValueLowerBody},
+        {"value-truncate", kValueTruncateBody},
+        {"value-date", kValueDateBody}, {"value-yesno", kValueYesNoBody},
+        {"value-join", kValueJoinBody}, {"value-count", kValueCountBody}};
+    size_t i;
+    for (i = 0; rc == GDEFCORE_OK && i < sizeof values / sizeof *values; i++) {
+      rc = ensure_template(catalog, values[i].name, values[i].body,
+          "core.viewvalue");
+    }
   }
   if (rc == GDEFCORE_OK) {
     rc = ensure_kind(catalog, "core.language", "Language switcher",

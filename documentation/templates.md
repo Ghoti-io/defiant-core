@@ -188,6 +188,67 @@ for (item : row.keywords.items) {
 
 A length and a slice count graphemes, so a cut never splits a character.
 
+## A value in a CSV or JSON file
+
+A column of a CSV or JSON view may name a template of kind `core.viewvalue`
+(`GDEFCORE_ViewDef_Field::value_template`). The template is given the cell and
+its row and prints the cell's text:
+
+| Name | What it is |
+|---|---|
+| `cell` | `{value, lang, locked, values: [{value, lang, locked}], total, index, column: {key, label, type}}` |
+| `row` | The row the value is in, as `view.rows[i]` of a page is: the shown columns, as the reader may see them |
+
+The functions are `url`, `url_in`, `upper` and `lower`, and what modules
+contribute; there is no `asset`.
+
+- **One result for each cell**, a base row by a column, also for a cell that is
+  empty, refused or absent: what it writes is the template's decision. With
+  `value_each` the template runs once for each item of the column's list, the
+  column keeps its shape (a JSON array, a CSV cell joined by `, `), and for a
+  list with no item or a refused one it does not run.
+- `value` is a boolean or an integer for those types, else the canonical text,
+  or null. For a list column without `value_each`, `value`, `lang` and `index`
+  are null and `values` holds every item in order; the result is one string,
+  in JSON too. With `value_each`, `value`, `lang` and `index` are the item's
+  and `values` still holds them all. A column of one value has one entry.
+- `locked` is true when the cell is, or when any list on the column's path is;
+  a refused value is in neither `cell` nor `row`. `total` counts the items
+  before any cap. The items of nested lists are one sequence, in the file's
+  order.
+- **Plain text.** Nothing is encoded for HTML. A `.percent` or `.javascript`
+  segment is encoded as the engine encodes it (a space in `percent` is `+`).
+  Leading and trailing ASCII white space of the template's own text, string
+  literals included, is dropped; that of data is kept. The file's writer then
+  guards, quotes and escapes the text as it does any value, so a template
+  reaches neither the separators nor the headings.
+- **A file is whole or there is none.** Any error fails the run, one the
+  template handles itself included, since errors are recorded where they are
+  made; so does a contributed variable that fails or whose module is disabled,
+  where a page would draw null. See
+  [render](render.md#a-views-values-in-a-csv-or-json-file) for the budgets and
+  limits.
+
+### The stored formatters
+
+The starter kit stores one template of this kind for each common format, where
+no template has the name. Each writes the items of a list joined by `, ` when
+the column is not taken item by item, and nothing for an empty or refused
+value.
+
+| Template | Writes |
+|---|---|
+| `value-upper`, `value-lower` | Text in upper or lower case; a boolean or integer as it is |
+| `value-truncate` | Text cut at 80 graphemes, followed by `...` when it was longer; a boolean or integer as it is |
+| `value-date` | The first 10 characters: the date of a date or datetime |
+| `value-yesno` | `yes` or `no` for a boolean |
+| `value-join` | Each value |
+| `value-count` | `cell.total`, the number of items; nothing when refused |
+
+A template takes no argument: truncation at another length is another
+template, a copy of `value-truncate` with its number changed. Editing a stored
+template changes every view that names it.
+
 ## The effective contract
 
 The effective contract of a kind is its base, then the contributions of every

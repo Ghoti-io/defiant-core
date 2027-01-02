@@ -51,14 +51,21 @@
  * - A value is its canonical text, and empty or refused is `""`. A path
  *   through lists is an array of strings in item order in JSON and one cell,
  *   its items joined by `, `, in CSV.
+ * - A column that names a value template (GDEFCORE_ViewDef_Field::
+ *   value_template) holds what the template prints, as plain text, which the
+ *   writer guards, quotes and escapes as any value. With `value_each` the
+ *   template is run for each item and the column keeps its shape; without it a
+ *   list's template is given the whole list and the column is one string.
+ *   Every template is run before the file is written: a file is whole or
+ *   there is none.
  *
  * **Refusals.** A refused run says why in GDEFCORE_ViewRun_Result::refusal:
  *
  * - ::GDEFCORE_VIEWRUN_NOT_FOUND (::GDEFCORE_ERR_INVALID, no text): there is
  *   no such view, it is unpublished, the reader may not run it, it filters or
  *   sorts by a field the reader may read on no row, the sort is not one the
- *   view offers, it no longer resolves, or its template is gone or of another
- *   kind. These are the same answer in every byte. A value given under a name
+ *   view offers, it no longer resolves, or its template, or a column's value
+ *   template, is gone or of another kind. These are the same answer in every byte. A value given under a name
  *   that is no argument of the view is ignored;
  * - ::GDEFCORE_VIEWRUN_BAD_ARGUMENT (::GDEFCORE_ERR_INVALID): a value that
  *   does not read as its argument's type, said only to a reader the view is
@@ -66,8 +73,13 @@
  *   controls, so the value can be put right; a file has no body;
  * - ::GDEFCORE_VIEWRUN_OVER_BUDGET (::GDEFCORE_ERR_LIMIT): a row budget;
  * - ::GDEFCORE_VIEWRUN_TOO_LARGE (::GDEFCORE_ERR_LIMIT): the query, the
- *   result, or the page is more than one run holds: a page its template's
- *   budget stops is not given in part.
+ *   result, the page, or a file's value templates (their fuel, their memory,
+ *   one result over 1 MiB, or over 64 MiB of templated text) are more than one
+ *   run holds: a page its template's budget stops is not given in part;
+ * - ::GDEFCORE_VIEWRUN_TEMPLATE_FAILED (::GDEFCORE_ERR_INVALID): a value
+ *   template failed, handled errors included, no longer validates (a module
+ *   that contributed a name it reads was disabled), or a contribution it reads
+ *   failed. The text names the column and no row or value.
  *
  * Nothing is cut to fit and nothing is read row by row. The view's permission
  * is decided before anything that can answer ::GDEFCORE_ERR_LIMIT.
@@ -139,6 +151,8 @@ extern "C" {
 
 /** An argument's value does not read as its type. */
 #define GDEFCORE_VIEWRUN_BAD_ARGUMENT 4
+/** The value template of a file's column failed. */
+#define GDEFCORE_VIEWRUN_TEMPLATE_FAILED 5
 
 /** Room for a refusal's text, its NUL included. */
 #define GDEFCORE_VIEWRUN_REFUSAL_MAX 256
@@ -180,7 +194,9 @@ typedef struct GDEFCORE_ViewRun_Options {
   GDEFCORE_FragmentCache * cache; ///< Where drawn pages are kept, or NULL.
   int as_page; ///< Non-zero: a page whatever the definition's format.
   /** The template's budget for its own work; copying the result into the
-   * template is paid for beside it. 0 is the library's default. */
+   * template is paid for beside it. For a file it is the budget of each call
+   * of a value template, within the run's total. 0 is the library's
+   * default. */
   uint64_t fuel;
 } GDEFCORE_ViewRun_Options;
 

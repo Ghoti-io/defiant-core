@@ -177,9 +177,8 @@ typedef struct GDEFCORE_ViewDef_Field {
    * @ref value_template_len of 0, for none, whatever the pointer holds. Only a
    * CSV or JSON view takes one. A stored view's value template must exist and
    * be of kind `core.viewvalue`: an apply refuses a changeset that would leave
-   * it without one. No run writes values through a template yet: one that
-   * would is ::GDEFCORE_ERR_UNSUPPORTED, never a file of the values as they
-   * are. */
+   * it without one. A file holds what the template prints
+   * (viewrun.h). */
   const char * value_template;
   size_t value_template_len; ///< Length of @ref value_template.
   /** Non-zero: the template is run for each item of the column's list, not

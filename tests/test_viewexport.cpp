@@ -36,9 +36,158 @@ using namespace vrfx;
 const char kOverBudget[] =
     "The view returns more rows than the site allows in one run.";
 
+typedef std::vector<std::string> Strings;
+typedef std::vector<Strings> Records;
+
+/* RFC 4180, lines ending CR LF. */
+Records ReadCsv(const std::string & s) {
+  Records out;
+  Strings record;
+  std::string field;
+  bool quoted = false;
+  for (size_t i = 0; i < s.size(); i++) {
+    const char c = s[i];
+    if (quoted) {
+      if (c != '"') {
+        field += c;
+      } else if (i + 1 < s.size() && s[i + 1] == '"') {
+        field += '"';
+        i++;
+      } else {
+        quoted = false;
+      }
+    } else if (c == '"' && field.empty()) {
+      quoted = true;
+    } else if (c == ',') {
+      record.push_back(field);
+      field.clear();
+    } else if (c == '\r' && i + 1 < s.size() && s[i + 1] == '\n') {
+      record.push_back(field);
+      field.clear();
+      out.push_back(record);
+      record.clear();
+      i++;
+    } else {
+      EXPECT_NE('"', c) << "a quote in an unquoted field";
+      field += c;
+    }
+  }
+  EXPECT_FALSE(quoted);
+  EXPECT_TRUE(field.empty() && record.empty()) << "no final CR LF";
+  return out;
+}
+
+/* Every string of a JSON text, keys and values, in order. */
+Strings ReadJson(const std::string & s) {
+  Strings out;
+  for (size_t i = 0; i < s.size(); i++) {
+    if (s[i] != '"') {
+      EXPECT_NE(std::string::npos, std::string("[]{},:").find(s[i])) << s[i];
+      continue;
+    }
+    std::string text;
+    for (i++; i < s.size() && s[i] != '"'; i++) {
+      EXPECT_LE(0x20, (unsigned char)s[i] >= 0x80 ? 0x20 : s[i]);
+      if (s[i] != '\\') {
+        text += s[i];
+      } else if (s[i + 1] == 'u') {
+        text += (char)std::stoi(s.substr(i + 2, 4), nullptr, 16);
+        i += 5;
+      } else {
+        text += s[++i];
+      }
+    }
+    out.push_back(text);
+  }
+  return out;
+}
+
+/* A contributed variable. */
+struct Said {
+  GDEFCORE_Result result = GDEFCORE_OK;
+};
+
+extern "C" GDEFCORE_Result Say(GDEFCORE_Request *, void * user,
+    GDEFCORE_Contribution_Value * out) {
+  out->kind = GDEFCORE_CONTRIBUTION_TEXT;
+  out->text = "someone";
+  out->text_len = 7;
+  return static_cast<Said *>(user)->result;
+}
+
 class ViewExport : public ViewRun {
  protected:
   std::string exporter_, taggy_, bare_, partial_;
+
+  /* A type with a value of each kind the formats were for; `note` is read
+   * only with a grant of its own. */
+  void DefineTypes() override {
+    ViewRun::DefineTypes();
+    GDEFCORE_Field note = gfx::Field("note");
+    note.translatable = 1;
+    Define("blog.fmt",
+        {gfx::Field("title"), Typed("rank", GDEFSTOR_FIELD_INTEGER),
+            Typed("featured", GDEFSTOR_FIELD_BOOLEAN),
+            Typed("at", GDEFSTOR_FIELD_DATETIME),
+            Typed("words", GDEFSTOR_FIELD_TEXT, 1), note});
+  }
+
+  /* Published records of @p type, 500 to a changeset. */
+  void MakeMany(const char * type, const std::vector<Content> & all) {
+    for (size_t from = 0; from < all.size(); from += 500) {
+      GDEFCORE_Changeset * cs = NULL;
+      std::vector<GDEFCORE_Tree *> trees;
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+      for (size_t i = from; i < all.size() && i < from + 500; i++) {
+        char id[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+        GDEFCORE_Tree * tree = NULL;
+        ASSERT_EQ(GDEFCORE_OK,
+            gdefcore_entity_create(catalog_, type, strlen(type), id, NULL));
+        ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_create(catalog_, &tree));
+        trees.push_back(tree);
+        for (const auto & f : all[i]) {
+          for (const std::string & value : f.second) {
+            size_t item = 0;
+            if (f.first == "words") {
+              ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_add(tree, 0, f.first.data(),
+                                         f.first.size(), 0, &item));
+              ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_set(tree, item, NULL, 0,
+                                         value.data(), value.size()));
+            } else {
+              ASSERT_EQ(GDEFCORE_OK,
+                  gdefcore_tree_set(tree, 0, f.first.data(), f.first.size(),
+                      value.data(), value.size()));
+            }
+          }
+        }
+        ASSERT_EQ(GDEFCORE_OK,
+            gdefcore_tree_save(cs, id, strlen(id), "en", 2, tree));
+      }
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+      for (GDEFCORE_Tree * tree : trees) {
+        gdefcore_tree_free(tree);
+      }
+      gdefcore_changeset_destroy(cs);
+    }
+  }
+
+  /* The French of @p field of the record @p id. */
+  void Translate(const std::string & id, const char * field,
+      const std::string & text) {
+    GDEFCORE_Changeset * cs = NULL;
+    GDEFCORE_Tree * tree = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_create(catalog_, &tree));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_tree_set(tree, 0, field, strlen(field),
+                               text.data(), text.size()));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_tree_save(cs, id.data(), id.size(), "fr", 2, tree));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_tree_free(tree);
+    gdefcore_changeset_destroy(cs);
+  }
 
   void SetUp() override {
     ViewRun::SetUp();
@@ -51,6 +200,11 @@ class ViewExport : public ViewRun {
         "blog.tag"));
     Declare(Perm("Export first", "export", 0, "blog.post", NULL,
         "(= field.title \"first\")"));
+    Declare(Perm("Read blog.fmt", "read", GDEFCORE_ACCESS_ANY, "blog.fmt"));
+    Declare(Perm("Read blog.note", "read", GDEFCORE_ACCESS_ANY, "blog.fmt",
+        "note"));
+    Declare(Perm("Export blog.fmt", "export", GDEFCORE_ACCESS_ANY,
+        "blog.fmt"));
     Role("exporter");
     Role("taggy");
     Role("bare");
@@ -59,6 +213,11 @@ class ViewExport : public ViewRun {
       Grant(who, "Read blog.tag");
       Grant(who, "Read blog.post");
     }
+    for (const char * who : {"exporter", "boss"}) {
+      Grant(who, "Read blog.fmt");
+      Grant(who, "Export blog.fmt");
+    }
+    Grant("boss", "Read blog.note");
     Grant("exporter", "Export blog.post");
     Grant("taggy", "Export blog.tag");
     Grant("bare", "Export blog.post");
@@ -418,17 +577,337 @@ TEST_P(ViewExport, TheFormatIsStoredAndTwoJsonColumnsNeedTwoLabels) {
       gdefcore_viewdef_validate(catalog_, &b.def, NULL, 0));
 }
 
-/* A value template is not run yet, and a column that names one is not written
- * without it. */
-TEST_P(ViewExport, AColumnWithAValueTemplateIsNotWrittenWithoutIt) {
-  for (int format : {GDEFCORE_VIEWDEF_CSV, GDEFCORE_VIEWDEF_JSON}) {
-    V v = File(format);
-    IsFile(RunDef(v, As(exporter_)), format == GDEFCORE_VIEWDEF_CSV
-            ? GDEFCORE_VIEWRUN_CSV : GDEFCORE_VIEWRUN_JSON);
-    v.values = {"", "up"};
+/* ---- value templates ------------------------------------------------------ */
+
+/* What a file of one column per template gives back when it is read. */
+TEST_P(ViewExport, ATemplateChangesOneColumnAndItsResultStaysInert) {
+  const std::string hostile = "=1+1 a\"b\r\n<b>&";
+  Template("hostile",
+      "<% use cell; %>=1+1 a\"b<%= \"\\r\\n\" %><b>&", "core.viewvalue");
+  V v = File();
+  v.fields = {"title", "rank"};
+  v.lists.clear();
+  v.values = {"", "hostile"};
+  const Out csv = RunDef(v, As(exporter_));
+  IsFile(csv, GDEFCORE_VIEWRUN_CSV);
+  EXPECT_EQ((Records{{"title", "rank"}, {"first", "'" + hostile},
+                {"second", "'" + hostile}}),
+      ReadCsv(csv.body));
+  v.format = GDEFCORE_VIEWDEF_JSON;
+  const Out json = RunDef(v, As(exporter_));
+  IsFile(json, GDEFCORE_VIEWRUN_JSON);
+  EXPECT_EQ((Strings{"title", "first", "rank", hostile, "title", "second",
+                "rank", hostile}),
+      ReadJson(json.body));
+  EXPECT_EQ(std::string::npos, json.body.find('<')) << json.body;
+  EXPECT_EQ(std::string::npos, json.body.find("&lt;")) << json.body;
+}
+
+/* A list keeps its shape item by item, and is one string taken whole. */
+TEST_P(ViewExport, AListKeepsItsShapeOnlyTakenItemByItem) {
+  Make("blog.post", {{"title", {"third"}}, {"rank", {"3"}}});
+  Template("up", "<% use cell; use upper; %><%= upper(cell.value) %>",
+      "core.viewvalue");
+  V v = File(GDEFCORE_VIEWDEF_JSON);
+  v.values = {"", "up"};
+  v.each = {0, 1};
+  EXPECT_EQ("[{\"title\":\"first\",\"tags.label\":[\"BLUE\",\"RED\"]},"
+            "{\"title\":\"second\",\"tags.label\":[\"RED\"]},"
+            "{\"title\":\"third\",\"tags.label\":[]}]",
+      RunDef(v, As(exporter_)).body);
+  v.format = GDEFCORE_VIEWDEF_CSV;
+  EXPECT_EQ("title,tags.label\r\nfirst,\"BLUE, RED\"\r\nsecond,RED\r\n"
+            "third,\r\n",
+      RunDef(v, As(exporter_)).body);
+  v.format = GDEFCORE_VIEWDEF_JSON;
+  v.values = {"", "value-upper"};
+  v.each.clear();
+  EXPECT_EQ("[{\"title\":\"first\",\"tags.label\":\"BLUE, RED\"},"
+            "{\"title\":\"second\",\"tags.label\":\"RED\"},"
+            "{\"title\":\"third\",\"tags.label\":\"\"}]",
+      RunDef(v, As(exporter_)).body);
+}
+
+TEST_P(ViewExport, EveryOldFormatIsAValueTemplate) {
+  const std::string long_title = std::string(79, 'a') + "\xc3\xa9" + "tail";
+  /* The last holds nothing but the rank: every other value is empty. */
+  MakeMany("blog.fmt",
+      {{{"title", {"MiXed \xc3\xa9"}}, {"rank", {"1"}}, {"featured", {"true"}},
+           {"at", {"2026-03-04T05:06:07Z"}}, {"words", {"k1", "k2", "k3"}}},
+          {{"title", {long_title}}, {"rank", {"2"}}, {"featured", {"false"}}},
+          {{"rank", {"3"}}}});
+  ASSERT_FALSE(HasFatalFailure());
+  V v;
+  v.base = "blog.fmt";
+  v.filters.clear();
+  v.sorts = {{"rank", "By rank", {{"rank", 0}}}};
+  v.format = GDEFCORE_VIEWDEF_CSV;
+  const auto written = [&](const std::string & field,
+                           const std::string & name) {
+    v.fields = {field};
+    v.labels = {"h"};
+    v.values = {name};
     const Out o = RunDef(v, As(exporter_));
-    EXPECT_EQ(GDEFCORE_ERR_UNSUPPORTED, o.rc);
+    IsFile(o, GDEFCORE_VIEWRUN_CSV);
+    const Records read = ReadCsv(o.body);
+    Strings out;
+    for (size_t i = 1; i < read.size(); i++) {
+      EXPECT_EQ(1u, read[i].size());
+      out.push_back(read[i][0]);
+    }
+    return out;
+  };
+  EXPECT_EQ((Strings{"MIXED \xc3\x89",
+                std::string(79, 'A') + "\xc3\x89" "TAIL", ""}),
+      written("title", "value-upper"));
+  EXPECT_EQ((Strings{"mixed \xc3\xa9", long_title, ""}),
+      written("title", "value-lower"));
+  EXPECT_EQ((Strings{"MiXed \xc3\xa9",
+                std::string(79, 'a') + "\xc3\xa9...", ""}),
+      written("title", "value-truncate"));
+  EXPECT_EQ((Strings{"2026-03-04", "", ""}), written("at", "value-date"));
+  EXPECT_EQ((Strings{"yes", "no", ""}), written("featured", "value-yesno"));
+  EXPECT_EQ((Strings{"k1, k2, k3", "", ""}), written("words", "value-join"));
+  EXPECT_EQ((Strings{"3", "0", "0"}), written("words", "value-count"));
+  /* A column that is not text is written, never left blank. */
+  EXPECT_EQ((Strings{"1", "2", "3"}), written("rank", "value-upper"));
+  EXPECT_EQ((Strings{"true", "false", ""}),
+      written("featured", "value-lower"));
+  EXPECT_EQ((Strings{"1", "2", "3"}), written("rank", "value-truncate"));
+  /* The count is of what is there, however many are shown. */
+  v.lists = {{"words", 2, {}, "", 0}};
+  EXPECT_EQ((Strings{"k1, k2", "", ""}), written("words", "value-join"));
+  EXPECT_EQ((Strings{"3", "0", "0"}), written("words", "value-count"));
+}
+
+/* A file is whole or there is none, and each failure says its own. */
+TEST_P(ViewExport, AFailingTemplateWritesNothing) {
+  ModDef * m = NewMod("side");
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  Said said;
+  GDEFCORE_Module_Contribution c = {};
+  c.size = sizeof c;
+  c.kind = "core.viewvalue";
+  c.kind_len = 14;
+  c.name = "side.who";
+  c.name_len = 8;
+  c.type = "text";
+  c.type_len = 4;
+  c.description = "who reads";
+  c.description_len = 9;
+  c.provider = Say;
+  c.user = &said;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_module_contribute(host_, "side", 4, &c));
+  ASSERT_EQ(GDEFCORE_OK, Enable("side", {})) << last_error_;
+  Template("fine", "<% use cell; %><%= cell.value %>", "core.viewvalue");
+  Template("error", "<% use cell; x = 1 / 0; %>a", "core.viewvalue");
+  Template("handled", "<% x = 1 / 0; if (x) {} %>a", "core.viewvalue");
+  Template("spin", "<% while (true) {} %>", "core.viewvalue");
+  Template("big",
+      "<% s = \"x\"; for (i = 0; i < 21; i = i + 1) { s = s + s; } %>"
+      "<%= s %>",
+      "core.viewvalue");
+  Template("module", "<% use side.who as w; %><%= w %>", "core.viewvalue");
+  Template("loops", "<% for (i = 0; i < 1000; i = i + 1) {} %>a",
+      "core.viewvalue");
+  Template("page", "x", "core.viewresult");
+  /* One with a label, which the refusal names the column by. */
+  V v = File();
+  v.labels = {"", "The tags"};
+  const auto with = [&](const std::string & name) {
+    v.values = {"", name};
+    return RunDef(v, As(exporter_));
+  };
+  const auto nothing = [](const Out & o) {
     EXPECT_EQ("", o.body);
+    EXPECT_EQ("", o.key);
+    EXPECT_EQ(0u, o.rows);
+    EXPECT_EQ(0u, o.total);
+  };
+  const auto failed = [&](const std::string & name) {
+    SCOPED_TRACE(name);
+    const Out o = with(name);
+    EXPECT_EQ(GDEFCORE_ERR_INVALID, o.rc);
+    EXPECT_EQ(GDEFCORE_VIEWRUN_TEMPLATE_FAILED, o.refusal);
+    EXPECT_EQ("The template for column `The tags` failed.", o.text);
+    nothing(o);
+  };
+  const auto too_large = [&](const std::string & name) {
+    SCOPED_TRACE(name);
+    const Out o = with(name);
+    EXPECT_EQ(GDEFCORE_ERR_LIMIT, o.rc);
+    EXPECT_EQ(GDEFCORE_VIEWRUN_TOO_LARGE, o.refusal);
+    EXPECT_EQ("The view needs more than one run holds.", o.text);
+    nothing(o);
+  };
+  /* CONTROL: a working template writes this view. */
+  EXPECT_EQ("title,The tags\r\nfirst,\"blue, red\"\r\nsecond,red\r\n",
+      with("value-join").body);
+  IsFile(with("module"), GDEFCORE_VIEWRUN_CSV);
+  failed("error");
+  failed("handled");
+  too_large("spin");
+  too_large("big");
+  for (const char * name : {"nowhere", "page"}) {
+    SCOPED_TRACE(name);
+    IsNotFound(with(name));
+  }
+  /* Found with no row to write. */
+  v.args = {{"n", GDEFCORE_VIEW_SOURCE_URL, ""}};
+  v.Filter("(= field.title $n)");
+  IsNotFound(with("nowhere"));
+  EXPECT_EQ("title,The tags\r\n", with("fine").body);
+  v.args.clear();
+  v.filters.pop_back();
+  /* A caller's fuel is each call's. */
+  IsFile(with("loops"), GDEFCORE_VIEWRUN_CSV);
+  {
+    v.values = {"", "loops"};
+    Ask a = As(exporter_);
+    a.fuel = 100;
+    const Out o = RunDef(v, a);
+    EXPECT_EQ(GDEFCORE_VIEWRUN_TOO_LARGE, o.refusal);
+    nothing(o);
+  }
+  said.result = GDEFCORE_ERR_INTERNAL;
+  failed("module");
+  said.result = GDEFCORE_OK;
+  ASSERT_EQ(GDEFCORE_OK, Disable("side"));
+  failed("module");
+}
+
+/* A template is given what the file's reader may read and no more, through
+ * `cell` and through `row`, in either language. */
+TEST_P(ViewExport, ATemplateReadsOnlyWhatTheReaderMay) {
+  const std::string id = Make("blog.fmt",
+      {{"title", {"t"}}, {"rank", {"1"}}, {"note", {"en-s3cret"}}});
+  ASSERT_FALSE(HasFatalFailure());
+  Translate(id, "note", "fr-s3cret");
+  Template("spy",
+      "<% use cell; use row; %><%= cell.value %>|<%= cell.locked %>|"
+      "<% for (x : cell.values) { %><%= x.value %><% } %>|"
+      "<%= row.title.value %>|<%= row.note.value %>",
+      "core.viewvalue");
+  V v;
+  v.base = "blog.fmt";
+  v.filters.clear();
+  v.fields = {"title", "note"};
+  v.values = {"spy", "spy"};
+  v.format = GDEFCORE_VIEWDEF_CSV;
+  for (const std::string lang : {"en", "fr"}) {
+    SCOPED_TRACE(lang);
+    const std::string secret = lang + "-s3cret";
+    for (const std::string & who : {exporter_, boss_}) {
+      Ask a = As(who);
+      a.request = Req(who);
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_request_set_language(a.request, lang.c_str(), 2));
+      const Out o = RunDef(v, a);
+      IsFile(o, GDEFCORE_VIEWRUN_CSV);
+      if (who == boss_) {
+        EXPECT_EQ("title,note\r\nt|false|t|t|" + secret + "," + secret +
+                      "|false|" + secret + "|t|" + secret + "\r\n",
+            o.body);
+      } else {
+        EXPECT_EQ(std::string::npos, o.body.find("s3cret")) << o.body;
+        EXPECT_NE(std::string::npos, o.body.find("t|false|t|t|")) << o.body;
+      }
+    }
+  }
+}
+
+/* What a template uses beside the values is read once, whatever the rows. */
+TEST_P(ViewExport, RowsAddNoReadsToATemplatedFile) {
+  ModDef * m = NewMod("side");
+  ASSERT_EQ(GDEFCORE_OK, Install(m));
+  Said said;
+  GDEFCORE_Module_Contribution c = {};
+  c.size = sizeof c;
+  c.kind = "core.viewvalue";
+  c.kind_len = 14;
+  c.name = "side.who";
+  c.name_len = 8;
+  c.type = "text";
+  c.type_len = 4;
+  c.description = "who reads";
+  c.description_len = 9;
+  c.provider = Say;
+  c.user = &said;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_module_contribute(host_, "side", 4, &c));
+  ASSERT_EQ(GDEFCORE_OK, Enable("side", {})) << last_error_;
+  Template("linked",
+      "<% use cell; use url; use side.who as w; %><%= url(\"/p\") %> "
+      "<%= w %> <%= cell.value %>",
+      "core.viewvalue");
+  V v = File();
+  v.fields = {"title", "tags.label"};
+  v.filters.clear();
+  v.values = {"linked", "value-join"};
+  ASSERT_EQ(GDEFCORE_OK, Budget("10000"));
+  size_t docs[2], statements[2];
+  int made = 2;
+  const int posts[2] = {10, 200};
+  for (int i = 0; i < 2; i++) {
+    SCOPED_TRACE(posts[i]);
+    for (; made < posts[i]; made++) {
+      Make("blog.post",
+          {{"title", {"n" + std::to_string(made)}}, {"tags", {red_}}});
+    }
+    /* Once to read what is read once. */
+    IsFile(RunDef(v, As(exporter_)), GDEFCORE_VIEWRUN_CSV);
+    logged_.clear();
+    const size_t before = gdefcore_catalog_doc_reads(catalog_);
+    const Out o = RunDef(v, As(exporter_));
+    IsFile(o, GDEFCORE_VIEWRUN_CSV);
+    EXPECT_EQ((uint64_t)posts[i], o.rows);
+    EXPECT_NE(std::string::npos, o.body.find("/p someone first")) << o.body;
+    docs[i] = gdefcore_catalog_doc_reads(catalog_) - before;
+    statements[i] = logged_.size();
+    if (GetParam() != vdfx::kMemory) {
+      EXPECT_LT(0u, statements[i]);
+    }
+  }
+  EXPECT_EQ(docs[0], docs[1]);
+  EXPECT_EQ(statements[0], statements[1]);
+}
+
+TEST_P(ViewExport, TenThousandRowsAreWritten) {
+  const int rows = 10000;
+  std::vector<Content> all;
+  for (int i = 0; i < rows; i++) {
+    all.push_back({{"title", {"r" + std::to_string(100000 + i)}},
+        {"rank", {std::to_string(i)}}, {"featured", {"true"}},
+        {"at", {"2026-03-04T05:06:07Z"}}, {"words", {"a", "b"}}});
+  }
+  MakeMany("blog.fmt", all);
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_EQ(GDEFCORE_OK, Budget("100000"));
+  V v;
+  v.base = "blog.fmt";
+  v.filters.clear();
+  v.sorts = {{"rank", "By rank", {{"rank", 0}}}};
+  v.format = GDEFCORE_VIEWDEF_CSV;
+  /* A view shows a path once, so the seven formatters are two views. */
+  const struct {
+    std::vector<std::string> fields, values;
+    std::string first;
+  } runs[] = {
+      {{"title", "featured", "at", "words"},
+          {"value-upper", "value-yesno", "value-date", "value-join"},
+          "R100000,yes,2026-03-04,\"a, b\""},
+      {{"title", "words", "featured", "at"},
+          {"value-lower", "value-count", "value-upper", "value-truncate"},
+          "r100000,2,true,2026-03-04T05:06:07Z"},
+  };
+  for (const auto & r : runs) {
+    v.fields = r.fields;
+    v.values = r.values;
+    const Out o = RunDef(v, As(exporter_));
+    IsFile(o, GDEFCORE_VIEWRUN_CSV);
+    EXPECT_EQ((uint64_t)rows, o.rows);
+    EXPECT_EQ((size_t)rows + 1, Count(o.body, "\r\n"));
+    EXPECT_NE(std::string::npos, o.body.find("\r\n" + r.first + "\r\n"))
+        << o.body.substr(0, 200);
   }
 }
 
@@ -499,6 +978,36 @@ TEST_P(ViewExportPersonal, AValueIsWrittenOnlyForWhoMayReadIt) {
   gdefcore_catalog_bind_subjects(catalog_, NULL);
   EXPECT_EQ(Rows("", ""), Seen(CardsFile(), boss_, &got).body);
   EXPECT_TRUE(got.empty());
+}
+
+/* A template is given a person's value opened, never sealed, and what an
+ * erased one reads as. */
+TEST_P(ViewExportPersonal, ATemplateIsGivenAPersonsValueOpened) {
+  Template("up",
+      "<% use cell; use row; use upper; %><%= upper(cell.value) %>/"
+      "<%= row.secret.value %>",
+      "core.viewvalue");
+  V v = CardsFile(GDEFCORE_VIEWDEF_CSV);
+  v.values = {"", "up"};
+  const Out o = Seen(v, boss_, NULL);
+  EXPECT_EQ("title,secret\r\n"
+            "a-card,ANN-SECRET-7F3A/ann-secret-7f3a\r\n"
+            "b-card,BOSS-SECRET-0C4E/boss-secret-0c4e\r\n",
+      o.body);
+  NoCiphertext(o);
+  /* One that may not be read is not in `cell` or `row`. */
+  EXPECT_EQ("title,secret\r\na-card,/\r\nb-card,/\r\n",
+      Seen(v, reader_, NULL).body);
+  Erase(ann_nick_.subject);
+  std::string erased = GDEFCORE_SUBJECT_ERASED;
+  v.values = {"", "value-lower"};
+  std::string lower = erased;
+  for (char & ch : lower) {
+    ch = (char)tolower((unsigned char)ch);
+  }
+  EXPECT_EQ("title,secret\r\na-card," + lower +
+                "\r\nb-card,boss-secret-0c4e\r\n",
+      Seen(v, boss_, NULL).body);
 }
 
 TEST_P(ViewExportPersonal, APersonsValueIsGuardedAsAnyOther) {

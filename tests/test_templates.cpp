@@ -1129,7 +1129,15 @@ TEST_F(Templates, BuiltInsAndContracts) {
     EXPECT_TRUE(v.empty()) << Dump(v);
   }
   /* The kind that writes a column's values: the cell and its row, and no
-   * asset. The kit stores no template of it yet. */
+   * asset. The kit stores a template of it for each format a column can be
+   * given. */
+  for (const char * name : {"value-upper", "value-lower", "value-truncate",
+           "value-date", "value-yesno", "value-join", "value-count"}) {
+    SCOPED_TRACE(name);
+    EXPECT_EQ("core.viewvalue", Field("core.template", name, "kind"));
+    auto v = Check("core.viewvalue", Field("core.template", name, "body"));
+    EXPECT_TRUE(v.empty()) << Dump(v);
+  }
   GDEFCORE_Contract * value = NULL;
   ASSERT_EQ(GDEFCORE_OK,
       gdefcore_template_contract_open(catalog_, NULL, "core.viewvalue", 14, &value, NULL))

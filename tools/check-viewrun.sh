@@ -62,6 +62,12 @@
 #   widget-ignores-the-fuel       a widget's template has not the layout's budget
 #   value-template-written-raw    a column that names a value template is
 #                                 written as if it named none
+#   value-past-csv-field          a template's text goes into a CSV file
+#                                 unguarded and unquoted
+#   value-past-json-string        and into a JSON file unescaped
+#   value-missing-written-raw     a column whose template is gone is written
+#                                 as if it named none
+#   value-refusal-with-a-body     a refused file still has a body
 #   value-html-encoded            a value template's text is encoded for HTML
 #   value-percent-raw             a percent segment is written raw
 #   value-data-trimmed            white space is taken off data
@@ -377,10 +383,41 @@ plant one-column-blank-line src/view/viewexport.c testViewexport \
   'int quote = formula || (alone && n == 0);' \
   'int quote = formula || (alone && n == SIZE_MAX);'
 
-plant value-template-written-raw src/view/viewexport.c testViewexport \
-  "Backends/ViewExport.AColumnWithAValueTemplateIsNotWrittenWithoutIt/0," \
-  '      return GDEFCORE_ERR_UNSUPPORTED;' \
-  '      break;'
+TF="$E.ATemplateChangesOneColumnAndItsResultStaysInert/0,"
+TW="$E.AFailingTemplateWritesNothing/0,"
+
+plant value-template-written-raw "$W" testViewexport "$TF" \
+  'return shown->value_template != NULL && shown->value_template[0] != '"'"'\0'"'"';' \
+  'return shown == NULL;'
+
+plant value-past-csv-field "$W" testViewexport "$TF" \
+  '      csv_field(w, p, n, alone);' \
+  '      add(w, &w->out, p, n);
+      (void)alone;'
+
+plant value-past-json-string "$W" testViewexport "$TF" \
+  '      json_string(w, p, n);
+    } else {
+      csv_field(w, p, n, alone);' \
+  '      add(w, &w->out, p, n);
+    } else {
+      csv_field(w, p, n, alone);'
+
+plant value-missing-written-raw "$W" testViewexport "$TW" \
+  '  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  memset(&w, 0, sizeof w);' \
+  '  if (rc != GDEFCORE_OK && failure->why != VD_VALUE_MISSING) {
+    return rc;
+  }
+  failure->why = VD_VALUE_OK;
+  memset(&w, 0, sizeof w);'
+
+plant value-refusal-with-a-body "$R" testViewexport "$TW" \
+  '    return template_failed(query, failure.field, out);' \
+  '    (void)template_failed(query, failure.field, out);
+    return gdefcore_text_dup(catalog, "title\r\n", 7, &out->body);'
 
 # The value templates of a file view.
 V=src/render/viewvalue.c

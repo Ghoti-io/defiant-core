@@ -181,9 +181,9 @@ drawn.
 ## A view's values in a CSV or JSON file
 
 A column of a CSV or JSON view may name a stored template of kind
-`core.viewvalue`, which writes the text of that column's cells. The export
-refuses such a view (`GDEFCORE_ERR_UNSUPPORTED`) until it uses the run
-described here; the editor's preview of the kind already runs it.
+`core.viewvalue`, which writes the text of that column's cells
+([templates](templates.md#a-value-in-a-csv-or-json-file)). The export and the
+editor's preview of the kind run it the same way.
 
 The template is called once for each output cell, a base row by a column, also
 for an empty or locked one. With `value_each` it is called once for each item
@@ -233,6 +233,12 @@ took 0.64 s; upper-casing, cutting at 80 graphemes, and yes/no templates were
 all under those. A loop that never ends is stopped by its call's budget after
 about 7 ms; 238,000,000 fuel in one call took 1.8 s, so the ceiling bounds a
 run at about 8 s of template work.
+
+A run that passes a budget or a size limit is refused as
+`GDEFCORE_VIEWRUN_TOO_LARGE`; any other failure of a template as
+`GDEFCORE_VIEWRUN_TEMPLATE_FAILED`, naming the column and no row or value; a
+template that is gone or of another kind is not found. A caller's
+`GDEFCORE_ViewRun_Options::fuel` replaces the budget of one call.
 
 ## An entity in the context
 
