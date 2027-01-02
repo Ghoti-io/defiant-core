@@ -3117,11 +3117,21 @@ TEST_F(TemplateViews, AViewAndItsTemplateAreWrittenTogether) {
 /* Two templates of one name: the first made is the one a view draws with,
  * and the one it is judged on. */
 TEST_F(TemplateViews, OfTwoTemplatesOfANameTheFirstIsJudged) {
+  /* A second of a name is stored only by a write that puts a store back. */
+  auto again = [&](const char * name, const char * kind) {
+    char id[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_create(catalog_, "core.template", 13, id, NULL));
+    GDEFCORE_Changeset * cs = Changeset();
+    vdfx::StageTemplate(cs, id, name, "x", kind);
+    cs->views_held = 1;
+    ASSERT_EQ("", Apply(cs, kTemplates));
+  };
   vdfx::NewTemplate(catalog_, "twin", "core.viewresult");
-  vdfx::NewTemplate(catalog_, "twin", "core.pane");
+  again("twin", "core.pane");
   EXPECT_EQ("", Store(Drawn("one", "twin")));
   vdfx::NewTemplate(catalog_, "pair", "core.pane");
-  vdfx::NewTemplate(catalog_, "pair", "core.viewresult");
+  again("pair", "core.viewresult");
   EXPECT_EQ(WrongKind("two", "pair"), Store(Drawn("two", "pair")));
 }
 

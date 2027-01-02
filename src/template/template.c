@@ -2149,6 +2149,130 @@ GDEFCORE_Result gdefcore_template_preview(GDEFCORE_Changeset * changeset,
   return GDEFCORE_OK;
 }
 
+/* The name the @p i th touched entity of @p changeset is served under once the
+ * changeset is applied, malloc'd, with its canonical id and operation.
+ * ERR_INVALID for one that is no template, or that the operation serves under
+ * no name. */
+static GDEFCORE_Result served_name(GDEFCORE_Changeset * changeset, size_t i,
+    char canon[GDEFCORE_PUBLIC_ID_LEN + 1], int * op, char ** name,
+    size_t * name_len) {
+  const char * id = NULL;
+  const char * type = NULL;
+  size_t id_len = 0;
+  size_t type_len = 0;
+  if (gdefcore_changeset_touched_at(changeset, i, &id, &id_len, &type, &type_len,
+          op) != GDEFCORE_OK ||
+      type == NULL ||
+      !span_eq(type, type_len, GDEFCORE_TEMPLATE_TYPE,
+          sizeof GDEFCORE_TEMPLATE_TYPE - 1) ||
+      gdefcore_id_canonical(id, id_len, canon) != GDEFCORE_OK) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  /* A publish serves the draft. A draft alone serves nothing new. */
+  if (*op == GDEFCORE_TOUCH_PUBLISH) {
+    return read_one(gdefcore_changeset_catalog(changeset), NULL,
+        GDEFCORE_VIEW_DRAFT, canon, "name", name, name_len);
+  }
+  if (*op != GDEFCORE_TOUCH_SAVE) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  return read_one(gdefcore_changeset_catalog(changeset), changeset,
+      GDEFCORE_VIEW_CURRENT, canon, "name", name, name_len);
+}
+
+/* Whether a template the changeset writes would come to be served under a name
+ * another template is served under. One that keeps the name it has is not
+ * asked about, so what is stored can still be edited. */
+static GDEFCORE_Result name_taken(GDEFCORE_Changeset * changeset, int * taken) {
+  GDEFCORE_Catalog * catalog = gdefcore_changeset_catalog(changeset);
+  const size_t touched = gdefcore_changeset_touched_count(changeset);
+  char ** ids = NULL;
+  size_t count = 0;
+  size_t i;
+  size_t k;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  *taken = 0;
+  for (i = 0; rc == GDEFCORE_OK && !*taken && i < touched; i++) {
+    char canon[GDEFCORE_PUBLIC_ID_LEN + 1];
+    char * name = NULL;
+    char * had = NULL;
+    size_t name_len = 0;
+    size_t had_len = 0;
+    int op = 0;
+    rc = served_name(changeset, i, canon, &op, &name, &name_len);
+    if (rc == GDEFCORE_ERR_INVALID) {
+      rc = GDEFCORE_OK;
+      continue;
+    }
+    if (rc != GDEFCORE_OK) {
+      break;
+    }
+    rc = read_one(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, canon, "name", &had,
+        &had_len);
+    if (rc == GDEFCORE_OK && span_eq(had, had_len, name, name_len)) {
+      free(had);
+      free(name);
+      continue;
+    }
+    free(had);
+    if (rc == GDEFCORE_ERR_INVALID) {
+      rc = GDEFCORE_OK;
+    }
+    /* The others the changeset writes, as it leaves them. */
+    for (k = 0; rc == GDEFCORE_OK && !*taken && k < touched; k++) {
+      char other[GDEFCORE_PUBLIC_ID_LEN + 1];
+      char * got = NULL;
+      size_t got_len = 0;
+      int other_op = 0;
+      const GDEFCORE_Result one =
+          served_name(changeset, k, other, &other_op, &got, &got_len);
+      if (one == GDEFCORE_OK) {
+        *taken = strcmp(other, canon) != 0 &&
+                 span_eq(got, got_len, name, name_len);
+        free(got);
+      } else if (one != GDEFCORE_ERR_INVALID) {
+        rc = one;
+      }
+    }
+    /* And those it leaves alone, as they are served. */
+    if (rc == GDEFCORE_OK && ids == NULL) {
+      rc = gdefcore_entity_ids(catalog, GDEFCORE_TEMPLATE_TYPE,
+          sizeof GDEFCORE_TEMPLATE_TYPE - 1, &ids, &count);
+    }
+    for (k = 0; rc == GDEFCORE_OK && !*taken && k < count; k++) {
+      char * got = NULL;
+      size_t got_len = 0;
+      size_t t;
+      int written = strcmp(ids[k], canon) == 0;
+      for (t = 0; !written && t < touched; t++) {
+        char other[GDEFCORE_PUBLIC_ID_LEN + 1];
+        const char * tid = NULL;
+        size_t tid_len = 0;
+        int other_op = 0;
+        written = gdefcore_changeset_touched_at(changeset, t, &tid, &tid_len,
+                      NULL, NULL, &other_op) == GDEFCORE_OK &&
+                  other_op != GDEFCORE_TOUCH_DRAFT &&
+                  gdefcore_id_canonical(tid, tid_len, other) == GDEFCORE_OK &&
+                  strcmp(other, ids[k]) == 0;
+      }
+      if (written || strlen(ids[k]) != GDEFCORE_PUBLIC_ID_LEN) {
+        continue;
+      }
+      rc = read_one(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, ids[k], "name", &got,
+          &got_len);
+      if (rc == GDEFCORE_OK) {
+        *taken = span_eq(got, got_len, name, name_len);
+        free(got);
+      } else if (rc == GDEFCORE_ERR_INVALID) {
+        rc = GDEFCORE_OK;
+      }
+    }
+    free(name);
+  }
+  gdefcore_ids_free(catalog, ids, count);
+  return rc;
+}
+
 GDEFCORE_Result gdefcore_template_vet(GDEFCORE_Changeset * changeset) {
   GDEFCORE_Template_Report * rep = NULL;
   size_t i;
@@ -2164,6 +2288,22 @@ GDEFCORE_Result gdefcore_template_vet(GDEFCORE_Changeset * changeset) {
           GDEFCORE_TOUCH_SAVE | GDEFCORE_TOUCH_PUBLISH) &&
       gdefcore_changeset_module_count(changeset) == 0) {
     return GDEFCORE_OK;
+  }
+  /* A template is found by its name, so no second one takes it. A module's
+   * changeset is never refused for it, nor one that puts a store back
+   * (gdefcore_viewdef_held()). */
+  if (gdefcore_changeset_module_count(changeset) == 0 &&
+      !gdefcore_viewdef_held(changeset)) {
+    static const char kTaken[] = "There is already a template of that name.";
+    int taken = 0;
+    rc = name_taken(changeset, &taken);
+    if (rc != GDEFCORE_OK) {
+      return rc;
+    }
+    if (taken) {
+      rc = gdefcore_changeset_set_refusal(changeset, kTaken, sizeof kTaken - 1);
+      return rc == GDEFCORE_OK ? GDEFCORE_ERR_FORMAT : rc;
+    }
   }
   rc = gdefcore_template_preview(changeset, &rep, NULL);
   if (rc != GDEFCORE_OK) {

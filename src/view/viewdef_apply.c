@@ -418,6 +418,10 @@ static GDEFCORE_Result check_again(GDEFCORE_Tree * tree) {
   return rc;
 }
 
+int gdefcore_viewdef_held(const GDEFCORE_Changeset * changeset) {
+  return changeset->views_held;
+}
+
 static GDEFCORE_Result write_checked(GDEFCORE_Catalog * catalog,
     const char * id, int draft, const GDEFCORE_Tree * tree) {
   GDEFCORE_Changeset * cs = NULL;

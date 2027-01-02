@@ -301,7 +301,7 @@ class ViewDraw : public vdfx::ViewDefFixture,
   }
 
   void Template(const char * name, const std::string & body,
-      const char * kind = "core.viewresult") {
+      const char * kind = "core.viewresult", bool again = false) {
     char id[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
     GDEFCORE_Changeset * cs = NULL;
     const char * texts[3] = {name, body.c_str(), kind};
@@ -323,6 +323,8 @@ class ViewDraw : public vdfx::ViewDefFixture,
         gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
     ASSERT_EQ(GDEFCORE_OK,
         gdefcore_entity_save(cs, id, strlen(id), "en", 2, values, 3));
+    /* A second of a name is stored only by a write that puts a store back. */
+    cs->views_held = again;
     ASSERT_EQ(GDEFCORE_OK,
         gdefcore_changeset_apply(cs, "core.template", 13))
         << name;
@@ -1950,9 +1952,9 @@ TEST_P(ViewDraw, MappingTheCaseOfALongTextIsCharged) {
  * the view was judged on. */
 TEST_P(ViewDraw, OfTwoTemplatesOfANameTheFirstDraws) {
   Template("twin", "first");
-  Template("twin", "<% use title; %>", "core.pane");
+  Template("twin", "<% use title; %>", "core.pane", true);
   Template("pair", "<% use title; %>", "core.pane");
-  Template("pair", "second");
+  Template("pair", "second", "core.viewresult", true);
   V v = Posts({"title"});
   v.template_name = "twin";
   Drawn d = Run(v);

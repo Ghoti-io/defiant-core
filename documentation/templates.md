@@ -7,6 +7,11 @@ kind says what the template may use. A template that names anything outside
 its kind's contract does not validate, and a template that does not validate
 is not stored.
 
+A template is found by its name, so a changeset that would serve a second one
+under a name another is served under is refused ("There is already a template
+of that name."). One that keeps the name it has is not asked, and a module's
+changeset is not refused for it.
+
 ## Kinds
 
 A kind is a `core.template-kind` entity. It is configuration, so it changes

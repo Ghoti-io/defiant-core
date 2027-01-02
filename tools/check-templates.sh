@@ -193,4 +193,12 @@ plant templates-compiled-once src/render/render.c testTemplates \
     rc = tang_run(catalog, request, contract, use, use_len, fuel, binds, nbinds,
         native, native_user, native_name, html, html_len);'
 
+# A second template may take a name another is served under.
+plant template-name-taken-twice src/template/template.c testTemplates \
+  'Templates.ANameIsNotTakenTwice' \
+  '    if (taken) {
+      rc = gdefcore_changeset_set_refusal(changeset, kTaken, sizeof kTaken - 1);' \
+  '    if (0) {
+      rc = gdefcore_changeset_set_refusal(changeset, kTaken, sizeof kTaken - 1);'
+
 plant_finish

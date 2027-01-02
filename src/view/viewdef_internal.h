@@ -348,6 +348,10 @@ GDEFCORE_Result gdefcore_viewdef_published(GDEFCORE_Catalog * catalog,
  * (viewdef.c). */
 GDEFCORE_Result gdefcore_viewdef_vet(GDEFCORE_Changeset * changeset);
 
+/* Whether @p changeset is a write that puts a store back with its checks held:
+ * one of gdefcore_viewdef_hold_unchecked(). */
+int gdefcore_viewdef_held(const GDEFCORE_Changeset * changeset);
+
 /* The kind of the template a view is drawn with, and of one that writes a
  * column's values in a file. */
 #define VD_RESULT_KIND "core.viewresult"

@@ -1380,6 +1380,83 @@ TEST_F(Templates, DeepTreeOnTheSmallestFiber) {
  * become the template. (Such a revision is reached here by writing it behind
  * the library's back, as a contract that has since narrowed would leave one.)
  * It replaces the gate on `activate`, which access SPEC decision 13 retired. */
+/* A template is found by its name: a second one may not come to be served
+ * under it, by a save, a rename, a publish or two in one changeset. */
+TEST_F(Templates, ANameIsNotTakenTwice) {
+  const std::string body = "<b>x</b>";
+  const char * taken = "There is already a template of that name.";
+  /* A changeset that saves (or drafts) the template @p id as @p name. */
+  auto write = [&](GDEFCORE_Changeset * cs, const char * id, const char * name,
+                   bool draft) {
+    GDEFCORE_Value values[3];
+    const char * slots[3] = {name, body.c_str(), "core.pane"};
+    size_t lens[3] = {strlen(name), body.size(), 9};
+    OneValue(&values[0], "name", &slots[0], &lens[0]);
+    OneValue(&values[1], "body", &slots[1], &lens[1]);
+    OneValue(&values[2], "kind", &slots[2], &lens[2]);
+    ASSERT_EQ(GDEFCORE_OK,
+        draft ? gdefcore_entity_save_draft(cs, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, values, 3)
+              : gdefcore_entity_save(cs, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, values, 3));
+  };
+  auto make = [&](char id[GDEFCORE_PUBLIC_ID_LEN + 1]) {
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_create(catalog_, "core.template", 13, id, NULL));
+  };
+  auto apply = [&](GDEFCORE_Changeset * cs) {
+    const GDEFCORE_Result rc = gdefcore_changeset_apply(cs, "core.template", 13);
+    SaveRefusal(cs);
+    gdefcore_changeset_destroy(cs);
+    return rc;
+  };
+  auto prepare = [&]() {
+    GDEFCORE_Changeset * cs = NULL;
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    return cs;
+  };
+  char a[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char b[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char c[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char d[GDEFCORE_PUBLIC_ID_LEN + 1];
+  make(a);
+  make(b);
+  make(c);
+  make(d);
+  GDEFCORE_Changeset * cs = prepare();
+  write(cs, a, "first", false);
+  ASSERT_EQ(GDEFCORE_OK, apply(cs)) << refusal_;
+  cs = prepare();
+  write(cs, b, "first", false);
+  EXPECT_EQ(GDEFCORE_ERR_FORMAT, apply(cs));
+  EXPECT_EQ(taken, refusal_);
+  /* Control: the same template under another name; and the holder of the name
+   * is saved again under it. */
+  cs = prepare();
+  write(cs, b, "second", false);
+  write(cs, a, "first", false);
+  ASSERT_EQ(GDEFCORE_OK, apply(cs)) << refusal_;
+  cs = prepare();
+  write(cs, b, "first", false);
+  EXPECT_EQ(GDEFCORE_ERR_FORMAT, apply(cs)) << "a rename";
+  EXPECT_EQ(taken, refusal_);
+  cs = prepare();
+  write(cs, c, "third", false);
+  write(cs, d, "third", false);
+  EXPECT_EQ(GDEFCORE_ERR_FORMAT, apply(cs)) << "two at once";
+  EXPECT_EQ(taken, refusal_);
+  /* A name the changeset frees may be taken in it. */
+  cs = prepare();
+  write(cs, a, "moved", false);
+  write(cs, c, "first", false);
+  ASSERT_EQ(GDEFCORE_OK, apply(cs)) << refusal_;
+  /* A draft serves no name; publishing it would. */
+  cs = prepare();
+  write(cs, d, "first", true);
+  ASSERT_EQ(GDEFCORE_OK, apply(cs)) << refusal_;
+  cs = prepare();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_publish(cs, d, GDEFCORE_PUBLIC_ID_LEN));
+  EXPECT_EQ(GDEFCORE_ERR_FORMAT, apply(cs));
+  EXPECT_EQ(taken, refusal_);
+}
+
 TEST_F(Templates, RevertIsVetted) {
   const char tenant[] = {'t'};
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];
