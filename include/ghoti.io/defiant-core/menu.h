@@ -396,10 +396,11 @@ GDEFCORE_API int gdefcore_menu_may_edit(GDEFCORE_Catalog * catalog,
  * Nothing is written until the changeset is applied, and a write of any
  * configuration is high risk: the typed confirmation is the names of the
  * configuration types the changeset writes. The types must have been declared
- * (gdefcore_menu_declare()).
+ * (gdefcore_menu_declare()). An entry that is already hidden stays hidden.
  *
- * @return ::GDEFCORE_OK or ::GDEFCORE_ERR_INVALID (a bad argument, types not
- *   declared); the changeset is unchanged on failure.
+ * @return ::GDEFCORE_OK, ::GDEFCORE_ERR_INVALID (a bad argument, types not
+ *   declared), or the failure of reading what is stored, the hidden flag
+ *   included; the changeset is unchanged on failure.
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_menu_stage_entry(
     GDEFCORE_Changeset * changeset, const char * name, size_t name_len,

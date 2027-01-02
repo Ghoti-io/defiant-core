@@ -632,6 +632,38 @@ TEST_F(Uploads, FilesOfTheSameBytesShareABlobUntilTheLastOfThemGoes) {
   EXPECT_EQ(0u, mem_.blobs.size());
 }
 
+/* A sweep that cannot read another file's digest keeps the blob: the last
+ * allocations of a sweep that removes an expired twin of a kept file, which is
+ * where the other digests are read, are each failed once. */
+TEST_F(Uploads, AFailedDigestLookupKeepsTheBlobAnotherFileHolds) {
+  std::string kept = Stage(editor_, "a.png", "image/png", "same", 1000);
+  Gallery(kept);
+  Sweep(2000);  /* promoted */
+  long total = 0;
+  for (long at = 0; at == 0 || (at > 0 && at > total - 200); at = at == 0 ? total : at - 1) {
+    Stage(editor_, "b.png", "image/png", "same", 1000);
+    FailNth fail;
+    GDEFCORE_Catalog * c = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(store_,
+        (const uint8_t *)kTenant, 1, NULL, &fail.alloc, &c));
+    fail.target = at;  /* 0: none, the allocations are counted */
+    fail.armed = true;
+    size_t promoted = 0, demoted = 0, removed = 0;
+    (void)gdefcore_upload_sweep(c, &blobs_, &policy_, 100000, &promoted,
+        &demoted, &removed);
+    fail.armed = false;
+    if (at == 0) {
+      total = fail.seen;
+      ASSERT_GT(total, 0);
+      ASSERT_EQ(1u, removed);
+    }
+    gdefcore_catalog_destroy(c);
+    ASSERT_EQ(1u, mem_.blobs.size()) << "allocation " << at;
+    ASSERT_TRUE(Exists(kept)) << "allocation " << at;
+    Sweep(100000);  /* whatever the failed sweep left of the spare */
+  }
+}
+
 /* ---- who may have the bytes ------------------------------------------------------ */
 
 TEST_F(Uploads, TheBytesGoToTheUploaderOfAStagedFileAndToNoOneElse) {

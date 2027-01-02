@@ -1589,18 +1589,23 @@ static GDEFCORE_Result entity_for(GDEFCORE_Changeset * changeset,
 }
 
 /* A site entry's stored hidden flag, or 0 when it has none or is not stored. */
-static int stored_hidden(GDEFCORE_Catalog * catalog, const char * id) {
+static GDEFCORE_Result stored_hidden(GDEFCORE_Catalog * catalog,
+    const char * id, int * out_hidden) {
   char ** texts = NULL;
   size_t * lens = NULL;
   size_t n = 0;
-  int hidden = 0;
-  if (gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_CURRENT, id,
-          GDEFCORE_PUBLIC_ID_LEN, kLang, sizeof kLang - 1, "hidden", 6, &texts,
-          &lens, &n) == GDEFCORE_OK) {
-    hidden = n > 0 && lens[0] == 1 && texts[0][0] == '1';
-    gdefcore_values_free(catalog, texts, lens, n);
+  GDEFCORE_Result rc;
+  *out_hidden = 0;
+  rc = gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_CURRENT, id,
+      GDEFCORE_PUBLIC_ID_LEN, kLang, sizeof kLang - 1, "hidden", 6, &texts,
+      &lens, &n);
+  if (rc != GDEFCORE_OK) {
+    /* Invalid: an entry not yet stored, or one that says nothing. */
+    return rc == GDEFCORE_ERR_INVALID ? GDEFCORE_OK : rc;
   }
-  return hidden;
+  *out_hidden = n > 0 && lens[0] == 1 && texts[0][0] == '1';
+  gdefcore_values_free(catalog, texts, lens, n);
+  return GDEFCORE_OK;
 }
 
 /* Stage a site entry with every field, the hidden flag included (-1: as it is
@@ -1642,7 +1647,10 @@ static GDEFCORE_Result stage_entry_full(GDEFCORE_Changeset * changeset,
       parent_len > 0);
   value_set(&values[5], "weight", &slots[5], &lens[5], number, strlen(number), 1);
   if (hide < 0) {
-    hide = stored_hidden(gdefcore_changeset_catalog(changeset), id);
+    rc = stored_hidden(gdefcore_changeset_catalog(changeset), id, &hide);
+    if (rc != GDEFCORE_OK) {
+      return rc;
+    }
   }
   value_set(&values[6], "hidden", &slots[6], &lens[6], "1", 1, hide > 0);
   return gdefcore_entity_save(changeset, id, GDEFCORE_PUBLIC_ID_LEN, kLang,

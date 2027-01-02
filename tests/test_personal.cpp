@@ -51,6 +51,8 @@
 
 #include <gtest/gtest.h>
 
+#include "fail_nth.h"
+
 #include "declare_languages.h"
 
 #include <stdint.h>
@@ -976,6 +978,99 @@ TEST_F(Personal, AnAllowedReaderSeesThePlaintextAndAnErasedSubjectReadsErased) {
   EXPECT_EQ(GDEFCORE_SUBJECT_ERASED, Read(staff, a, "email"));
   EXPECT_EQ("", Read(clerk, a, "email"));
   EXPECT_EQ("[[erased]|]", Render(clerk, a));
+}
+
+/* A field whose lookup fails is not thereby "not personal": every read and
+ * list of a personal value, with each allocation failed in turn, answers as it
+ * does with none failed or is refused. */
+TEST_F(Personal, AFailedFieldLookupNeverAnswersAsIfTheFieldWereNotPersonal) {
+  std::string a = Member();
+  ASSERT_EQ(GDEFCORE_OK, Say(a, "email", "ann@example.org"));
+  const std::string want = "ann@example.org";
+  for (int surface = 0; surface < 5; surface++) {
+    long errors = 0;
+    for (long at = 1;; at++) {
+      ASSERT_LT(at, 100000) << "surface " << surface;
+      FailNth fail;
+      GDEFCORE_Catalog * c = NULL;
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(store_,
+          (const uint8_t *)kTenant, 1, NULL, &fail.alloc, &c));
+      gdefcore_catalog_bind_host(c, host_);
+      gdefcore_catalog_bind_subjects(c, subjects_);
+      GDEFCORE_Request * req = Req(staff_);
+      char ** texts = NULL;
+      size_t * lens = NULL;
+      char ** ids = NULL;
+      size_t n = 0;
+      int status = 0;
+      GDEFCORE_Result rc;
+      fail.target = at;
+      fail.armed = true;
+      if (surface == 0) {
+        rc = gdefcore_access_read(c, req, a.data(), a.size(), "en", 2, "email",
+            5, &texts, &lens, &n, NULL, NULL);
+      } else if (surface == 1) {
+        rc = gdefcore_access_revision_values(c, req, a.data(), a.size(), 1,
+            "en", 2, "email", 5, &status, &texts, &lens, &n, NULL);
+      } else {
+        GDEFCORE_Access_List query;
+        memset(&query, 0, sizeof query);
+        query.size = sizeof query;
+        query.type_name = kMember;
+        query.type_name_len = strlen(kMember);
+        query.lang = "en";
+        query.lang_len = 2;
+        if (surface == 2) {
+          query.filter_field = "email";
+          query.filter_field_len = 5;
+          query.filter_text = want.data();
+          query.filter_text_len = want.size();
+        } else if (surface == 3) {
+          query.sort_field = "email";
+          query.sort_field_len = 5;
+        } else {
+          query.sort_field = "title";
+          query.sort_field_len = 5;
+          query.sort2_field = "email";
+          query.sort2_field_len = 5;
+        }
+        rc = gdefcore_access_list(c, req, &query, &ids, &n);
+      }
+      bool hit = fail.seen >= at;
+      fail.armed = false;
+      if (rc != GDEFCORE_OK) {
+        errors += 1;
+      } else if (surface < 2) {
+        EXPECT_EQ(1u, n) << "surface " << surface << ", allocation " << at;
+        if (n == 1) {
+          EXPECT_EQ(want, std::string(texts[0], lens[0]))
+              << "surface " << surface << ", allocation " << at;
+        }
+        gdefcore_values_free(c, texts, lens, n);
+      } else {
+        /* How it was answered: a personal field is never answered from the
+         * stored rows, which hold its ciphertext. */
+        const char * note = NULL;
+        size_t note_len = 0;
+        note = gdefcore_request_note(req, "defiant.access.list",
+            strlen("defiant.access.list"), &note_len);
+        EXPECT_EQ("evaluated", std::string(note == NULL ? "" : note, note_len))
+            << "surface " << surface << ", allocation " << at;
+        /* The stored text is sealed, so no plaintext matches it. */
+        EXPECT_EQ(surface == 2 ? 0u : 1u, n)
+            << "surface " << surface << ", allocation " << at;
+        gdefcore_access_free(c, ids, n);
+      }
+      gdefcore_catalog_bind_subjects(c, NULL);
+      gdefcore_catalog_bind_host(c, NULL);
+      gdefcore_catalog_destroy(c);
+      if (!hit) {
+        EXPECT_EQ(GDEFCORE_OK, rc) << "surface " << surface;
+        break;
+      }
+    }
+    EXPECT_GT(errors, 0) << "surface " << surface;
+  }
 }
 
 /* AD-19: decryption happens only after the access filter has allowed the

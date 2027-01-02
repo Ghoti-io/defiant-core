@@ -143,8 +143,8 @@ plant generated-entry-removed src/menu/menu.c testMenuedit \
 
 plant hide-forgets-on-an-entry-save src/menu/menu.c testMenuedit \
   'MenuEdit.HidingHidesFromEveryOutputAndShowingBringsItBack' \
-  '    hidden = n > 0 && lens[0] == 1 && texts[0][0] == '"'"'1'"'"';' \
-  '    hidden = n > 0 && lens[0] == 1 && texts[0][0] == '"'"'1'"'"' && 0;'
+  '  *out_hidden = n > 0 && lens[0] == 1 && texts[0][0] == '"'"'1'"'"';' \
+  '  *out_hidden = n > 0 && lens[0] == 1 && texts[0][0] == '"'"'1'"'"' && 0;'
 
 plant edit-staged-without-permission src/menu/menu.c testMenuedit \
   'MenuEdit.WhoMayNotEditMenusIsRefusedBeforeAnythingIsStagedAndAfterwardsNothingIsWritten' \

@@ -3961,8 +3961,9 @@ static int field_locks(GDEFCORE_Catalog * catalog, const char * type,
 
 /* ---- personal values in the read path (AD-19, story S7) ------------------ */
 
-static int field_is_personal(GDEFCORE_Catalog * catalog, const char * type,
-    size_t type_len, const char * field, size_t field_len);
+static GDEFCORE_Result field_is_personal(GDEFCORE_Catalog * catalog,
+    const char * type, size_t type_len, const char * field, size_t field_len,
+    int * out_personal);
 
 /*
  * Open one stored personal value for the reader: called only once the field
@@ -4365,8 +4366,12 @@ static GDEFCORE_Result read_impl(GDEFCORE_Catalog * catalog,
     return GDEFCORE_OK;
   }
   gdefcore_text_free(catalog, actor);
-  personal = field_is_personal(catalog, type_name, type_len, field, field_len);
+  rc = field_is_personal(catalog, type_name, type_len, field, field_len,
+      &personal);
   gdefcore_text_free(catalog, type_name);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
   {
     GDEFCORE_Tree * tree = NULL;
     rc = gdefcore_ent_resolved_tree(catalog, view_of(saved), 0, canon,
@@ -4844,35 +4849,39 @@ GDEFCORE_Result gdefcore_access_layer_tree(GDEFCORE_Catalog * catalog,
       out_tree);
 }
 
-/* 1 when the type's field is personal (AD-19). A field the type lacks is not. */
-static int field_is_personal(GDEFCORE_Catalog * catalog, const char * type,
-    size_t type_len, const char * field, size_t field_len) {
+/* Whether the type's field is personal (AD-19), in @p out_personal. A field
+ * the type lacks is not. A lookup that fails is the failure: "not personal" is
+ * never guessed, since it would show or compare the stored ciphertext. */
+static GDEFCORE_Result field_is_personal(GDEFCORE_Catalog * catalog,
+    const char * type, size_t type_len, const char * field, size_t field_len,
+    int * out_personal) {
   size_t count = 0;
   size_t i;
-  if (gdefcore_type_field_count(catalog, type, type_len, &count) !=
-      GDEFCORE_OK) {
-    return 0;
+  GDEFCORE_Result rc;
+  *out_personal = 0;
+  rc = gdefcore_type_field_count(catalog, type, type_len, &count);
+  if (rc != GDEFCORE_OK) {
+    return rc;
   }
   for (i = 0; i < count; i++) {
     char * name = NULL;
     size_t name_len = 0;
     int required = 0;
     int many = 0;
-    int personal = 0;
     int match;
-    if (gdefcore_type_field(catalog, type, type_len, i, &name, &name_len,
-            &required, &many) != GDEFCORE_OK) {
-      return 0;
+    rc = gdefcore_type_field(catalog, type, type_len, i, &name, &name_len,
+        &required, &many);
+    if (rc != GDEFCORE_OK) {
+      return rc;
     }
     match = same(name, name_len, field, field_len);
     gdefcore_text_free(catalog, name);
     if (match) {
       return gdefcore_type_field_personal(catalog, type, type_len, i,
-                 &personal) == GDEFCORE_OK &&
-             personal;
+          out_personal);
     }
   }
-  return 0;
+  return GDEFCORE_OK;
 }
 
 /* An answer with no values. Outputs are written only on success. */
@@ -5018,10 +5027,14 @@ GDEFCORE_Result gdefcore_access_revision_values(GDEFCORE_Catalog * catalog,
   }
   {
     GDEFCORE_Tree * tree = NULL;
-    int personal = field_is_personal(catalog, type_name, type_len, field,
-        field_len);
+    int personal = 0;
     int all_erased = 0;
+    rc = field_is_personal(catalog, type_name, type_len, field, field_len,
+        &personal);
     gdefcore_text_free(catalog, type_name);
+    if (rc != GDEFCORE_OK) {
+      return rc;
+    }
     if (personal && gdefcore_catalog_subjects(catalog) == NULL) {
       /* Never the ciphertext it is stored as. With no subjects bound it
        * cannot be opened, and says only that a personal value is there
@@ -6381,8 +6394,15 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
     }
     restricted |= field_restricted(decls, ndecls, local.type_name,
         local.type_name_len, local.filter_field, local.filter_field_len);
-    personal |= field_is_personal(catalog, local.type_name, local.type_name_len,
-        local.filter_field, local.filter_field_len);
+    {
+      int field_personal = 0;
+      rc = field_is_personal(catalog, local.type_name, local.type_name_len,
+          local.filter_field, local.filter_field_len, &field_personal);
+      if (rc != GDEFCORE_OK) {
+        goto done;
+      }
+      personal |= field_personal;
+    }
   }
   if (local.sort_field != NULL && local.sort_field_len > 0) {
     if (!type_has_field(catalog, local.type_name, local.type_name_len,
@@ -6397,8 +6417,15 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
     }
     restricted |= field_restricted(decls, ndecls, local.type_name,
         local.type_name_len, local.sort_field, local.sort_field_len);
-    personal |= field_is_personal(catalog, local.type_name, local.type_name_len,
-        local.sort_field, local.sort_field_len);
+    {
+      int field_personal = 0;
+      rc = field_is_personal(catalog, local.type_name, local.type_name_len,
+          local.sort_field, local.sort_field_len, &field_personal);
+      if (rc != GDEFCORE_OK) {
+        goto done;
+      }
+      personal |= field_personal;
+    }
   }
   if (local.sort2_field != NULL && local.sort2_field_len > 0) {
     if (!type_has_field(catalog, local.type_name, local.type_name_len,
@@ -6413,8 +6440,15 @@ static GDEFCORE_Result list_impl(Eval * ev, GDEFCORE_Catalog * catalog,
     }
     restricted |= field_restricted(decls, ndecls, local.type_name,
         local.type_name_len, local.sort2_field, local.sort2_field_len);
-    personal |= field_is_personal(catalog, local.type_name, local.type_name_len,
-        local.sort2_field, local.sort2_field_len);
+    {
+      int field_personal = 0;
+      rc = field_is_personal(catalog, local.type_name, local.type_name_len,
+          local.sort2_field, local.sort2_field_len, &field_personal);
+      if (rc != GDEFCORE_OK) {
+        goto done;
+      }
+      personal |= field_personal;
+    }
   }
   /* The list's own condition: a written condition (never a principal's own
    * word for what it may see: it narrows the access filter and never widens

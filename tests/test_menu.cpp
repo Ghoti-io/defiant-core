@@ -32,6 +32,7 @@
  * red.
  */
 
+#include "fail_nth.h"
 #include "grants_fixture.h"
 #include "size_structs.h"
 
@@ -663,6 +664,81 @@ TEST_F(Menus, OverridesRenameReweightHideAndMoveAndOnlyThose) {
   ASSERT_EQ(GDEFCORE_OK, Forget("", "wiki.l-index", kOverride));
   EXPECT_EQ("Start /start\nWiki /wiki\n  Recent /wiki\n",
       Tree(reader_, "/nowhere", "main"));
+}
+
+/* Staging an entry again keeps it hidden: a lookup of the flag that fails is
+ * the stage's failure, never an unhiding. Every allocation is failed once. */
+TEST_F(Menus, AFailedLookupOfTheHiddenFlagNeverUnhidesAnEntry) {
+  ASSERT_EQ(GDEFCORE_OK, SiteEntry("", "site.h", "main", "H"));
+  char ** ids = NULL;
+  size_t count = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_entity_ids(catalog_, kEntry, strlen(kEntry), &ids, &count));
+  ASSERT_EQ(1u, count);
+  const std::string id = ids[0];
+  gdefcore_ids_free(catalog_, ids, count);
+  auto hidden = [&]() {
+    char ** texts = NULL;
+    size_t * lens = NULL;
+    size_t n = 0;
+    std::string out;
+    if (gdefcore_entity_values(catalog_, NULL, GDEFCORE_VIEW_PUBLISHED,
+            id.data(), id.size(), "en", 2, "hidden", 6, &texts, &lens, &n) ==
+            GDEFCORE_OK &&
+        n > 0) {
+      out.assign(texts[0], lens[0]);
+    }
+    gdefcore_values_free(catalog_, texts, lens, n);
+    return out;
+  };
+  /* The flag of the entry itself, set as a stage would find it. */
+  {
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog_, NULL, 0, &cs));
+    const char * one = "1";
+    size_t one_len = 1;
+    GDEFCORE_Value v;
+    memset(&v, 0, sizeof v);
+    v.size = sizeof v;
+    v.field = "hidden";
+    v.field_len = 6;
+    v.texts = &one;
+    v.text_lens = &one_len;
+    v.count = 1;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_save(cs, id.data(), id.size(), "en", 2, &v, 1));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, kEntry, strlen(kEntry)));
+    gdefcore_changeset_destroy(cs);
+  }
+  ASSERT_EQ("1", hidden());
+  long errors = 0;
+  for (long at = 1;; at++) {
+    ASSERT_LT(at, 100000);
+    FailNth fail;
+    GDEFCORE_Catalog * c = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_catalog_open(store_,
+        (const uint8_t *)kTenant, 1, NULL, &fail.alloc, &c));
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(c, NULL, 0, &cs));
+    fail.target = at;
+    fail.armed = true;
+    GDEFCORE_Result rc = gdefcore_menu_stage_entry(cs, "site.h", 6, "main", 4,
+        "H", 1, "", 0, "", 0, 0);
+    bool hit = fail.seen >= at;
+    fail.armed = false;
+    if (rc != GDEFCORE_OK) {
+      errors += 1;
+    } else if (gdefcore_changeset_apply(cs, kEntry, strlen(kEntry)) ==
+               GDEFCORE_OK) {
+      EXPECT_EQ("1", hidden()) << "allocation " << at;
+    }
+    gdefcore_changeset_destroy(cs);
+    gdefcore_catalog_destroy(c);
+    if (!hit) {
+      break;
+    }
+  }
+  EXPECT_GT(errors, 0);
 }
 
 TEST_F(Menus, HidingAnEntryRemovesItFromEveryOutputButNotTheRoute) {

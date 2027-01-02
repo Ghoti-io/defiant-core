@@ -202,24 +202,37 @@ static void value_set(GDEFCORE_Value * value, const char * field, const char ** 
 }
 
 /* The first value of a field of an entity, copied; NULL when there is none. */
-static char * read_one(GDEFCORE_Catalog * catalog, const char * id, const char * field) {
+/* The first value of @p field of entity @p id, into @p out: the caller's to
+ * free(), NULL when there is none. A failure to read is the failure. */
+static GDEFCORE_Result read_field(GDEFCORE_Catalog * catalog, const char * id,
+    const char * field, char ** out) {
   char ** texts = NULL;
   size_t * lens = NULL;
   size_t count = 0;
-  char * out = NULL;
-  if (gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, id,
-          GDEFCORE_PUBLIC_ID_LEN, kLang, sizeof kLang - 1, field, strlen(field), &texts,
-          &lens, &count) != GDEFCORE_OK) {
-    return NULL;
+  GDEFCORE_Result rc;
+  *out = NULL;
+  rc = gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, id,
+      GDEFCORE_PUBLIC_ID_LEN, kLang, sizeof kLang - 1, field, strlen(field), &texts,
+      &lens, &count);
+  if (rc != GDEFCORE_OK) {
+    return rc;
   }
   if (count > 0 && texts != NULL && texts[0] != NULL) {
-    out = (char *)malloc(lens[0] + 1);
-    if (out != NULL) {
-      memcpy(out, texts[0], lens[0]);
-      out[lens[0]] = '\0';
+    *out = (char *)malloc(lens[0] + 1);
+    if (*out == NULL) {
+      rc = GDEFCORE_ERR_OOM;
+    } else {
+      memcpy(*out, texts[0], lens[0]);
+      (*out)[lens[0]] = '\0';
     }
   }
   gdefcore_values_free(catalog, texts, lens, count);
+  return rc;
+}
+
+static char * read_one(GDEFCORE_Catalog * catalog, const char * id, const char * field) {
+  char * out = NULL;
+  (void)read_field(catalog, id, field, &out);
   return out;
 }
 
@@ -750,9 +763,15 @@ static int digest_held(GDEFCORE_Catalog * catalog, const char * digest, const ch
     if (strcmp(ids[i], except) == 0) {
       continue;
     }
-    d = read_one(catalog, ids[i], "digest");
-    held = d != NULL && strcmp(d, digest) == 0;
-    free(d);
+    {
+      GDEFCORE_Result rc = read_field(catalog, ids[i], "digest", &d);
+      if (rc != GDEFCORE_OK && rc != GDEFCORE_ERR_INVALID) {
+        held = 1;  /* unknown: keep the blob */
+      } else {
+        held = d != NULL && strcmp(d, digest) == 0;
+      }
+      free(d);
+    }
   }
   gdefcore_ids_free(catalog, ids, n);
   return held;
