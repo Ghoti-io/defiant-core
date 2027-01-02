@@ -178,6 +178,62 @@ it was cut short and marks the request so that no fragment of it is cached. A
 value larger than a Tang value may be is refused with a limit and nothing is
 drawn.
 
+## A view's values in a CSV or JSON file
+
+A column of a CSV or JSON view may name a stored template of kind
+`core.viewvalue`, which writes the text of that column's cells. The export
+refuses such a view (`GDEFCORE_ERR_UNSUPPORTED`) until it uses the run
+described here; the editor's preview of the kind already runs it.
+
+The template is called once for each output cell, a base row by a column, also
+for an empty or locked one. With `value_each` it is called once for each item
+of the column's list, and not at all for a list with none. It is given:
+
+| Name | What it is |
+|---|---|
+| `cell` | `{value, lang, locked, values: [{value, lang, locked}], total, index, column: {key, label, type}}` |
+| `row` | The row the value is in, as `view.rows[i]` of a page is |
+
+`values` holds every item of the column's list, under `value_each` too, where
+`value`, `lang` and `index` are the item's; for a list taken whole those three
+are null. A column of one value has one entry. `locked` is true when the cell
+is, or when any list on the column's path is. `total` counts the items before
+any cap. Each is made only when the template `use`s it.
+
+What the call prints is plain text, which the file's writer quotes. Nothing is
+encoded for HTML; a segment tagged `percent` or `javascript` is encoded as the
+engine encodes it. Leading and trailing ASCII white space of the template's own
+text is dropped, and that of data is kept.
+
+A template is found, checked against the kind's contract as it is now, and
+compiled before the first cell is written, whether or not there are rows. A
+file is whole or there is none: a template that is gone or no longer valid, an
+error in the execution's list (a handled one included) or dropped from it, a
+contribution that fails, or a budget or size limit stops the run, and no call
+follows.
+
+### The budgets
+
+| Budget | Figure |
+|---|---|
+| Fuel of one call | 1,000,000, and 64 a node and 1 a byte of the largest row and cell of its column |
+| Fuel of the run | 10,000,000, and for each call 20,000 and 64 a node and 1 a byte of its row and cell; never more than 1,000,000,000 |
+| Memory of one column's context | 256 MiB |
+| One result | 1 MiB |
+| The templated text of one file | 64 MiB |
+
+A template runs in the call's budget and the run's together. The columns are
+run one after another, each with the fuel the ones before it left.
+
+What was measured on a 32-thread x86-64 build host, for 10,000 rows of one to
+four templated columns: the largest run (four columns that each join a list of
+up to five items) used 4,300,000 fuel of its 40,000 calls and 3.3 MiB of
+context memory, in 0.35 s; four columns that read `row` used 2,100,000 fuel and
+took 0.64 s; upper-casing, cutting at 80 graphemes, and yes/no templates were
+all under those. A loop that never ends is stopped by its call's budget after
+about 7 ms; 238,000,000 fuel in one call took 1.8 s, so the ceiling bounds a
+run at about 8 s of template work.
+
 ## An entity in the context
 
 `gdefcore_render_entity()` renders a stored template with one entity bound

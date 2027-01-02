@@ -78,6 +78,50 @@ GDEFCORE_Result gdefcore_viewdraw(GDEFCORE_Catalog * catalog,
 GDEFCORE_Result gdefcore_viewdraw_key(GDEFCORE_Catalog * catalog,
     const VdQuery * query, char ** out_key, size_t * out_len);
 
+/* ---- a value template's `cell` and `row` (viewvalue.c) -------------------- */
+
+/* The shape and the row tree of a fetched result, which the two are built
+ * from. */
+typedef struct VdBuild VdBuild;
+
+/** Open the builders over @p rows, which must outlive them, as @p query
+ * must. */
+GDEFCORE_Result gdefcore_viewdraw_build_open(GDEFCORE_Catalog * catalog,
+    const VdQuery * query, const VdRows * rows, VdBuild ** out);
+
+void gdefcore_viewdraw_build_close(VdBuild * build);
+
+/** The row that row @p row is directly under, for an item row. */
+size_t gdefcore_viewdraw_parent(const VdBuild * build, size_t row);
+
+/** One value being written. */
+typedef struct VdCellAsk {
+  size_t field;         /* the shown field */
+  size_t row;           /* its base row */
+  const size_t * items; /* the rows that hold its values, in order */
+  size_t nitems;
+  /* The item the template is called for; SIZE_MAX: the whole cell. */
+  size_t index;
+  int list;        /* the column goes through a list */
+  int locked;      /* a list on the column's path was refused */
+  uint64_t total;  /* the items before any cap */
+} VdCellAsk;
+
+/** Make `row`, the record `view.rows[i]` is for base row @p row, the root of
+ * @p out. */
+GDEFCORE_Result gdefcore_viewdraw_row_build(VdBuild * build, size_t row,
+    GLTANG_ValueDescription * out);
+
+/** Make `cell` for @p ask the root of @p out. */
+GDEFCORE_Result gdefcore_viewdraw_cell_build(VdBuild * build,
+    const VdCellAsk * ask, GLTANG_ValueDescription * out);
+
+/** At least the nodes and bytes `row` and `cell` hold, for the budgets. */
+void gdefcore_viewdraw_row_size(VdBuild * build, size_t row,
+    uint64_t * nodes, uint64_t * bytes);
+void gdefcore_viewdraw_cell_size(VdBuild * build, const VdCellAsk * ask,
+    uint64_t * nodes, uint64_t * bytes);
+
 /** A made-up value of the same shape, for a preview of a template: two rows
  * of three, with the empty, cut, refused, absent, locked and translated
  * things a template may branch on. Release it with

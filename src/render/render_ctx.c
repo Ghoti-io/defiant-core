@@ -37,6 +37,7 @@
 #include <ghoti.io/lang-tang/execution.h>
 #include <ghoti.io/lang-tang/type.h>
 #include <ghoti.io/lang-tang/value.h>
+#include <ghoti.io/security/secret.h>
 #include <ghoti.io/runtime-core/runtime-core.h>
 #include <ghoti.io/runtime-heap/runtime-heap.h>
 
@@ -64,6 +65,10 @@ struct GDEFCORE_RenderCtx {
   GCU_Allocator memory;
   GRCORE_PageProvider pages;
   int refused;
+  /* Where the blocks come from: the default, or one that overwrites what it
+   * gives back, which the pages then are too. */
+  const GCU_Allocator * base;
+  int wipe;
 };
 
 /*
@@ -120,26 +125,25 @@ static void * noted(GDEFCORE_RenderCtx * ctx, void * block) {
 }
 
 static void * run_malloc(void * arg, size_t size) {
-  const GCU_Allocator * d = gcu_allocator_default();
+  const GCU_Allocator * d = ((GDEFCORE_RenderCtx *)arg)->base;
   return noted((GDEFCORE_RenderCtx *)arg,
       injected() ? NULL : d->malloc_fn(d->ctx, size));
 }
 
 static void * run_calloc(void * arg, size_t nitems, size_t size) {
-  const GCU_Allocator * d = gcu_allocator_default();
+  const GCU_Allocator * d = ((GDEFCORE_RenderCtx *)arg)->base;
   return noted((GDEFCORE_RenderCtx *)arg,
       injected() ? NULL : d->calloc_fn(d->ctx, nitems, size));
 }
 
 static void * run_realloc(void * arg, void * ptr, size_t size) {
-  const GCU_Allocator * d = gcu_allocator_default();
+  const GCU_Allocator * d = ((GDEFCORE_RenderCtx *)arg)->base;
   return noted((GDEFCORE_RenderCtx *)arg,
       injected() ? NULL : d->realloc_fn(d->ctx, ptr, size));
 }
 
 static void run_free(void * arg, void * ptr) {
-  const GCU_Allocator * d = gcu_allocator_default();
-  (void)arg;
+  const GCU_Allocator * d = ((GDEFCORE_RenderCtx *)arg)->base;
   d->free_fn(d->ctx, ptr);
 }
 
@@ -151,7 +155,13 @@ static void * run_map(void * arg, size_t size) {
 
 static void run_unmap(void * arg, void * ptr, size_t size) {
   const GRCORE_PageProvider * d = grcore_page_provider_default();
-  (void)arg;
+  const GDEFCORE_RenderCtx * ctx = (const GDEFCORE_RenderCtx *)arg;
+  /* Compiled code's pages are not writable until they are made so. */
+  if (ctx->wipe && ptr != NULL &&
+      (!GRCORE_PAGE_PROVIDER_HAS(d, protect) || d->protect == NULL ||
+          d->protect(d->ctx, ptr, size, GRCORE_PAGE_READ_WRITE))) {
+    gsec_wipe(ptr, size);
+  }
   d->unmap(d->ctx, ptr, size);
 }
 
@@ -198,8 +208,8 @@ static void set_depth_limits(GRCORE_Options * options) {
   grcore_options_set_native_depth(options, GDEFCORE_RENDER_NATIVE_DEPTH);
 }
 
-GDEFCORE_Result gdefcore_render_ctx_open(uint64_t fuel,
-    GDEFCORE_RenderCtx ** out_ctx) {
+static GDEFCORE_Result ctx_open(uint64_t fuel, uint64_t memory_bytes,
+    int wipe, GDEFCORE_RenderCtx ** out_ctx) {
   GDEFCORE_RenderCtx * ctx;
   if (out_ctx == NULL) {
     return GDEFCORE_ERR_INVALID;
@@ -210,6 +220,8 @@ GDEFCORE_Result gdefcore_render_ctx_open(uint64_t fuel,
   }
   ctx->holder = gcu_fiber_current();
   ctx->holder_thread = pthread_self();
+  ctx->wipe = wipe;
+  ctx->base = wipe ? gcu_allocator_wiping() : gcu_allocator_default();
   ctx->memory.ctx = ctx;
   ctx->memory.malloc_fn = run_malloc;
   ctx->memory.calloc_fn = run_calloc;
@@ -235,6 +247,9 @@ GDEFCORE_Result gdefcore_render_ctx_open(uint64_t fuel,
     return GDEFCORE_ERR_OOM;
   }
   grcore_options_set_fuel(ctx->options, fuel);
+  if (memory_bytes != 0) {
+    grcore_options_set_memory_bytes(ctx->options, memory_bytes);
+  }
   set_depth_limits(ctx->options);
   if (gltang_heap_options_configure(ctx->heap_options) != GLTANG_OK ||
       gdefcore_render_ctx_check(ctx) != GDEFCORE_OK ||
@@ -250,6 +265,119 @@ GDEFCORE_Result gdefcore_render_ctx_open(uint64_t fuel,
   return GDEFCORE_OK;
 }
 
+GDEFCORE_Result gdefcore_render_ctx_open(uint64_t fuel,
+    GDEFCORE_RenderCtx ** out_ctx) {
+  return ctx_open(fuel, 0, 0, out_ctx);
+}
+
+GDEFCORE_Result gdefcore_render_ctx_open_wiping(uint64_t fuel,
+    uint64_t memory_bytes, GDEFCORE_RenderCtx ** out_ctx) {
+  return ctx_open(fuel, memory_bytes, 1, out_ctx);
+}
+
+/*
+ * The execution of @p wrap on the context: @p library, every error logged when
+ * it is made, the registries of types and the tier the tests ask for.
+ */
+static GDEFCORE_Result execution_new(GDEFCORE_RenderCtx * ctx,
+    GLTANG_Program * wrap, GLTANG_Library * library,
+    GLTANG_TypeRegistry * const * types, size_t ntypes,
+    GLTANG_Execution ** out_execution) {
+  GLTANG_Execution * execution = NULL;
+  long long threshold;
+  size_t i;
+  if (gltang_execution_create(ctx->context, wrap, &execution) != GLTANG_OK ||
+      gltang_execution_set_libraries(execution, library) != GLTANG_OK ||
+      gltang_execution_set_log_all_errors(execution, true) != GLTANG_OK) {
+    *out_execution = execution;
+    return GDEFCORE_ERR_OOM;
+  }
+  *out_execution = execution;
+  /* The enabled modules' types; each registry is sealed by its first attach
+   * and retained by the execution. A refusal (two modules' types of one name
+   * and version with different tables, which the enable refuses) fails the
+   * render rather than run it with a type missing. */
+  for (i = 0; i < ntypes; i++) {
+    GLTANG_Result attached = gltang_execution_attach_types(execution, types[i]);
+    if (attached != GLTANG_OK) {
+      return attached == GLTANG_ERR_OOM ? GDEFCORE_ERR_OOM
+                                        : GDEFCORE_ERR_INVALID;
+    }
+  }
+  threshold = atomic_load_explicit(&g_jit_threshold, memory_order_relaxed);
+  if (threshold >= 0 && gltang_jit_built() &&
+      gltang_execution_set_jit_threshold(execution,
+          threshold > (long long)UINT32_MAX ? UINT32_MAX
+                                            : (uint32_t)threshold) !=
+          GLTANG_OK) {
+    return GDEFCORE_ERR_OOM;
+  }
+  return gdefcore_render_ctx_check(ctx) != GDEFCORE_OK ? GDEFCORE_ERR_INVALID
+                                                       : GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_render_ctx_run_sink(GDEFCORE_RenderCtx * ctx,
+    GLTANG_Program * wrap, GLTANG_Library * library,
+    GLTANG_TypeRegistry * const * types, size_t ntypes,
+    const GDEFCORE_RenderSink * sink) {
+  GRCORE_Outcome outcome = GRCORE_OUTCOME_FINISHED;
+  GLTANG_Execution * execution = NULL;
+  GDEFCORE_Result rc;
+  if (ctx == NULL || wrap == NULL || library == NULL || sink == NULL ||
+      sink->write == NULL || sink->execution == NULL ||
+      (ntypes > 0 && types == NULL) ||
+      gdefcore_render_ctx_check(ctx) != GDEFCORE_OK) {
+    return GDEFCORE_ERR_INVALID;
+  }
+  if (ctx->running != 0) {
+    ctx->violations += 1;
+    return GDEFCORE_ERR_INVALID;
+  }
+  ctx->running = 1;
+  rc = execution_new(ctx, wrap, library, types, ntypes, &execution);
+  if (rc == GDEFCORE_OK &&
+      (gltang_execution_set_output_sink(execution, sink->write, sink->user) !=
+              GLTANG_OK ||
+          gltang_execution_set_error_limit(execution, sink->error_limit) !=
+              GLTANG_OK)) {
+    rc = GDEFCORE_ERR_OOM;
+  }
+  if (rc == GDEFCORE_OK) {
+    *sink->execution = execution;
+    if (grcore_run(ctx->context, gltang_execution_entry, execution,
+            &outcome) != GRCORE_OK ||
+        outcome != GRCORE_OUTCOME_FINISHED) {
+      rc = GDEFCORE_ERR_LIMIT;
+    }
+  }
+  if (ctx->refused) {
+    rc = GDEFCORE_ERR_OOM;
+  }
+  if (execution != NULL) {
+    jit_add(execution);
+  }
+  ctx->running = 0;
+  return rc;
+}
+
+uint64_t gdefcore_render_ctx_fuel_used(const GDEFCORE_RenderCtx * ctx) {
+  return ctx == NULL || ctx->context == NULL
+      ? 0
+      : grcore_context_fuel_used(ctx->context);
+}
+
+uint64_t gdefcore_render_ctx_memory_peak(const GDEFCORE_RenderCtx * ctx) {
+  return ctx == NULL || ctx->context == NULL
+      ? 0
+      : grcore_context_memory_peak(ctx->context);
+}
+
+uint64_t gdefcore_render_ctx_memory_refusals(const GDEFCORE_RenderCtx * ctx) {
+  return ctx == NULL || ctx->context == NULL
+      ? 0
+      : grcore_context_memory_refusals(ctx->context);
+}
+
 GDEFCORE_Result gdefcore_render_ctx_run(GDEFCORE_RenderCtx * ctx,
     GLTANG_Program * wrap, GLTANG_Library * library, char ** out_bytes,
     size_t * out_len) {
@@ -262,7 +390,6 @@ GDEFCORE_Result gdefcore_render_ctx_run_types(GDEFCORE_RenderCtx * ctx,
     GLTANG_TypeRegistry * const * types, size_t ntypes, char ** out_bytes,
     size_t * out_len, int * out_truncated) {
   GLTANG_Execution * execution = NULL;
-  long long threshold;
   GRCORE_Outcome outcome = GRCORE_OUTCOME_FINISHED;
   GDEFCORE_Result rc = GDEFCORE_OK;
   size_t i;
@@ -282,34 +409,8 @@ GDEFCORE_Result gdefcore_render_ctx_run_types(GDEFCORE_RenderCtx * ctx,
   if (out_truncated != NULL) {
     *out_truncated = 0;
   }
-  if (gltang_execution_create(ctx->context, wrap, &execution) != GLTANG_OK ||
-      gltang_execution_set_libraries(execution, library) != GLTANG_OK ||
-      gltang_execution_set_log_all_errors(execution, true) != GLTANG_OK) {
-    rc = GDEFCORE_ERR_OOM;
-    goto done;
-  }
-  /* The enabled modules' types; each registry is sealed by its first attach
-   * and retained by the execution. A refusal (two modules' types of one name
-   * and version with different tables, which the enable refuses) fails the
-   * render rather than run it with a type missing. */
-  for (i = 0; i < ntypes; i++) {
-    GLTANG_Result attached = gltang_execution_attach_types(execution, types[i]);
-    if (attached != GLTANG_OK) {
-      rc = attached == GLTANG_ERR_OOM ? GDEFCORE_ERR_OOM : GDEFCORE_ERR_INVALID;
-      goto done;
-    }
-  }
-  threshold = atomic_load_explicit(&g_jit_threshold, memory_order_relaxed);
-  if (threshold >= 0 && gltang_jit_built() &&
-      gltang_execution_set_jit_threshold(execution,
-          threshold > (long long)UINT32_MAX ? UINT32_MAX
-                                            : (uint32_t)threshold) !=
-          GLTANG_OK) {
-    rc = GDEFCORE_ERR_OOM;
-    goto done;
-  }
-  if (gdefcore_render_ctx_check(ctx) != GDEFCORE_OK) {
-    rc = GDEFCORE_ERR_INVALID;
+  rc = execution_new(ctx, wrap, library, types, ntypes, &execution);
+  if (rc != GDEFCORE_OK) {
     goto done;
   }
   if (grcore_run(ctx->context, gltang_execution_entry, execution, &outcome) !=

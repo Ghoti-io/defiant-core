@@ -30,6 +30,7 @@
 #include <ghoti.io/defiant-core/macros.h>
 #include <ghoti.io/defiant-core/render.h>
 #include <ghoti.io/defiant-core/asset.h>
+#include <ghoti.io/defiant-core/template.h>
 
 #include <ghoti.io/lang-tang/description.h>
 #include <ghoti.io/lang-tang/execution.h>
@@ -106,6 +107,44 @@ GDEFCORE_Result gdefcore_render_ctx_run_types(GDEFCORE_RenderCtx * ctx,
     GLTANG_Program * wrap, GLTANG_Library * library,
     GLTANG_TypeRegistry * const * types, size_t ntypes, char ** out_bytes,
     size_t * out_len, int * out_truncated);
+
+/**
+ * gdefcore_render_ctx_open() for a run over what may be a person's values:
+ * the context's blocks and pages are overwritten as they are given back, and
+ * @p memory_bytes (0: none) is its memory budget.
+ */
+GDEFCORE_Result gdefcore_render_ctx_open_wiping(uint64_t fuel,
+    uint64_t memory_bytes, GDEFCORE_RenderCtx ** out_ctx);
+
+/* What a run that takes its output by segments is given. */
+typedef struct GDEFCORE_RenderSink {
+  GLTANG_OutputSinkFn write;
+  void * user;
+  size_t error_limit; /* the most errors the execution keeps */
+  /* Receives the execution before it runs, so that the run's own natives can
+   * read its error list; it lives as long as the context. */
+  const GLTANG_Execution ** execution;
+} GDEFCORE_RenderSink;
+
+/**
+ * gdefcore_render_ctx_run_types() with a sink and no rendered output. The
+ * errors are the caller's to read from the execution; ::GDEFCORE_ERR_LIMIT is
+ * a run that did not finish and ::GDEFCORE_ERR_OOM one refused memory by the
+ * allocator (a refusal by the context's budget is counted instead).
+ */
+GDEFCORE_Result gdefcore_render_ctx_run_sink(GDEFCORE_RenderCtx * ctx,
+    GLTANG_Program * wrap, GLTANG_Library * library,
+    GLTANG_TypeRegistry * const * types, size_t ntypes,
+    const GDEFCORE_RenderSink * sink);
+
+/** The fuel the context has used. */
+uint64_t gdefcore_render_ctx_fuel_used(const GDEFCORE_RenderCtx * ctx);
+
+/** The most memory the context has held. */
+uint64_t gdefcore_render_ctx_memory_peak(const GDEFCORE_RenderCtx * ctx);
+
+/** How many allocations the context's memory budget has refused. */
+uint64_t gdefcore_render_ctx_memory_refusals(const GDEFCORE_RenderCtx * ctx);
 
 /*
  * @p out_truncated (NULL: not asked) receives 1 when a template call was
@@ -266,6 +305,42 @@ int gdefcore_render_path_matches(const char * pat, size_t pn, const char * path,
 int gdefcore_render_pane_visible(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * path, size_t path_len,
     const GdefPane * p);
+
+/* ---- for a run of value templates (viewvalue.c) --------------------------- */
+
+/** A template's body and its kind, as template_load() in render.c reads them.
+ * A template that is not there or has no kind is ::GDEFCORE_ERR_INVALID. Free
+ * both with gdefcore_text_free(). */
+GDEFCORE_Result gdefcore_render_template_load(GDEFCORE_Catalog * catalog,
+    const char * name, size_t name_len, char ** body, size_t * body_len,
+    char ** kind, size_t * kind_len);
+
+/* The library a value template is handed, with the modules' types. */
+typedef struct GDEFCORE_RenderValueLibrary GDEFCORE_RenderValueLibrary;
+
+/**
+ * The library of @p contract, which is the kind's: its functions, its
+ * contributed variables, and `cell` and `row` made by the two factories each
+ * time a `use` reaches them. A scalar contribution is asked once and its
+ * answer reused. A provider that does not answer ::GDEFCORE_OK with a value of
+ * its type sets @p failed, where a page binds null. @p request, @p contract
+ * and @p user are the caller's until the close.
+ */
+GDEFCORE_Result gdefcore_render_value_library_open(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const GDEFCORE_Contract * contract,
+    GLTANG_ValueFactoryFn cell, GLTANG_ValueFactoryFn row, void * user,
+    int * failed, GDEFCORE_RenderValueLibrary ** out);
+GLTANG_Library * gdefcore_render_value_library(
+    const GDEFCORE_RenderValueLibrary * library);
+GLTANG_TypeRegistry * const * gdefcore_render_value_types(
+    const GDEFCORE_RenderValueLibrary * library, size_t * count);
+void gdefcore_render_value_library_close(GDEFCORE_RenderValueLibrary * library);
+
+/** Call @p fn on a stack of this library's own (AD-32). */
+GDEFCORE_Result gdefcore_render_on_side_stack(void (*fn)(void *), void * arg);
+
+/** Count a template body compiled, and one run, as every render is counted. */
+void gdefcore_render_count(int compiled, int ran);
 
 #ifdef __cplusplus
 }

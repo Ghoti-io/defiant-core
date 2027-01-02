@@ -97,10 +97,17 @@ GDEFCORE_API GDEFCORE_Result gdefcore_render_scope(GDEFCORE_Catalog * catalog,
  * kind that does not exist. A body that does not parse, or that fails at run
  * time, returns the error and writes no bytes.
  *
+ * Kind `core.viewvalue`, which writes a column's values in a CSV or JSON file,
+ * is sampled as it runs: over a filled, an empty, a list and a locked sample
+ * cell, one labelled line each, saying which would fail an export; a sample
+ * that fails still gives the text, and only a body that does not parse is an
+ * error. That result is plain text and is not safe as HTML: encode it before
+ * it is put in a page.
+ *
  * Free @p out_bytes with gdefcore_text_free(). Not written on failure.
  *
- * @param scope_fuel The budget of the template. Zero is
- *   ::GDEFCORE_ERR_INVALID.
+ * @param scope_fuel The budget of the template, or of each of its calls. Zero
+ *   is ::GDEFCORE_ERR_INVALID.
  * @param out_shareable May be NULL.
  */
 GDEFCORE_API GDEFCORE_Result gdefcore_render_sample(GDEFCORE_Catalog * catalog,

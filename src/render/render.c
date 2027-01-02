@@ -31,6 +31,7 @@
 
 #include "render_internal.h"
 #include "viewdraw.h"
+#include "viewvalue.h"
 #include "../entity/entity_view.h"
 #include "../language/language_internal.h"
 
@@ -51,6 +52,8 @@
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/cutil/fiber.h>
 #include <ghoti.io/archive/reader.h>
+#include <ghoti.io/security/secret.h>
+#include <ghoti.io/unicode/utf.h>
 #include <ghoti.io/archive/sink.h>
 #include <ghoti.io/archive/stream.h>
 #include <ghoti.io/archive/writer.h>
@@ -976,6 +979,12 @@ typedef struct {
   GDEFCORE_Result rc;
   /* NULL: not asked whether the template's budget stopped it. */
   int * truncated;
+  /* A value template's library: `cell`, `row` and where a failure is said.
+   * NULL for any other render. */
+  GLTANG_ValueFactoryFn cell;
+  GLTANG_ValueFactoryFn row;
+  void * factory_user;
+  int * failed;
 } TangJob;
 
 static bool url_answer(GLTANG_NativeCall * call, const char * text, size_t n) {
@@ -1060,6 +1069,14 @@ static GDEFCORE_Result tang_refusal(GLTANG_Result result) {
 typedef struct Adapter {
   GDEFCORE_Request * request;
   const GDEFCORE_Module_Contributed * item;
+  /* A value template's run only: a provider that fails is said here, and a
+   * scalar's first answer is kept. NULL for a page, which binds null and asks
+   * at each use. */
+  int * failed;
+  int asked;
+  int answered;
+  GDEFCORE_Contribution_Value kept;
+  char * text; /* what @ref kept points at */
 } Adapter;
 
 /*
@@ -1068,7 +1085,7 @@ typedef struct Adapter {
  * (AD-30): a variable that is not principal_free marks the request, so the
  * render key carries the principal.
  */
-static bool contrib_factory(void * user, GLTANG_HostValue * out) {
+static bool contrib_answer(void * user, GLTANG_HostValue * out) {
   Adapter * a = (Adapter *)user;
   GDEFCORE_Contribution_Value v;
   int markup = a->item->type_len == 6 && memcmp(a->item->type, "markup", 6) == 0;
@@ -1078,8 +1095,14 @@ static bool contrib_factory(void * user, GLTANG_HostValue * out) {
   }
   memset(&v, 0, sizeof v);
   v.size = sizeof v;
-  if (a->item->provider(a->request, a->item->user, &v) != GDEFCORE_OK ||
-      v.size != sizeof v) {
+  if (a->asked) {
+    if (!a->answered) {
+      return false;
+    }
+    v = a->kept;
+  } else if (a->item->provider(a->request, a->item->user, &v) !=
+                 GDEFCORE_OK ||
+             v.size != sizeof v) {
     return false;
   }
   memset(out, 0, sizeof *out);
@@ -1105,6 +1128,51 @@ static bool contrib_factory(void * user, GLTANG_HostValue * out) {
   return false;
 }
 
+static bool contrib_factory(void * user, GLTANG_HostValue * out) {
+  Adapter * a = (Adapter *)user;
+  bool answered = contrib_answer(user, out);
+  if (a->failed == NULL) {
+    return answered;
+  }
+  /* A value template's run: one answer for all of it, and no blank where
+   * there was none. Text that is not UTF-8 would bind null too. */
+  if (answered && out->kind == GLTANG_HOST_STRING &&
+      guni_utf8_validate(out->text, out->length, NULL) != GUNI_OK) {
+    answered = false;
+  }
+  if (!answered) {
+    *a->failed = 1;
+  }
+  if (!a->asked) {
+    a->asked = 1;
+    if (answered && out->kind == GLTANG_HOST_STRING) {
+      a->text = (char *)malloc(out->length + 1);
+      if (a->text == NULL) {
+        *a->failed = 1;
+        return false;
+      }
+      memcpy(a->text, out->text, out->length);
+      a->kept.kind = GDEFCORE_CONTRIBUTION_TEXT;
+      a->kept.text = a->text;
+      a->kept.text_len = out->length;
+      out->text = a->text;
+    } else if (answered && out->kind == GLTANG_HOST_INTEGER) {
+      a->kept.kind = GDEFCORE_CONTRIBUTION_INTEGER;
+      a->kept.integer = out->integer;
+    } else if (answered) {
+      a->kept.kind = GDEFCORE_CONTRIBUTION_FLOAT;
+      a->kept.real = out->number;
+    }
+    a->answered = answered;
+  }
+  return answered;
+}
+
+static bool value_answer(Adapter * a, GLTANG_NativeCall * call) {
+  return a->item->value_provider(a->request, a->item->user, call) ==
+      GDEFCORE_OK;
+}
+
 /*
  * A `value` variable: the module makes any value in the factory's call, an
  * instance of a type it defines included. As for the scalar factory above, a
@@ -1116,8 +1184,13 @@ static bool value_factory(GLTANG_NativeCall * call, void * user) {
   if (!a->item->principal_free) {
     gdefcore_request_mark_principal_dependent(a->request);
   }
-  return a->item->value_provider(a->request, a->item->user, call) ==
-      GDEFCORE_OK;
+  if (value_answer(a, call)) {
+    return true;
+  }
+  if (a->failed != NULL) {
+    *a->failed = 1;
+  }
+  return false;
 }
 
 typedef struct Group {
@@ -1200,6 +1273,18 @@ static GDEFCORE_Result build_library(TangJob * job, GLTANG_Library ** out_lib,
       goto fail;
     }
   }
+  for (i = 0; job->cell != NULL && i < 2; i++) {
+    const char * name = i == 0 ? "cell" : "row";
+    GDEFCORE_Contract_Var v;
+    /* Made when a `use` reaches it, and only where the kind declares it. */
+    if (gdefcore_template_contract_var(c, name, strlen(name), &v) ==
+            GDEFCORE_OK &&
+        v.contributed == NULL &&
+        gltang_library_add_value_factory(lib, name,
+            i == 0 ? job->cell : job->row, job->factory_user) != GLTANG_OK) {
+      goto fail;
+    }
+  }
   for (i = 0; i < nfns; i++) {
     GDEFCORE_Contract_Fn f;
     if (gdefcore_template_contract_fn_at(c, i, &f) != GDEFCORE_OK) {
@@ -1276,6 +1361,7 @@ static GDEFCORE_Result build_library(TangJob * job, GLTANG_Library ** out_lib,
     }
     adapters[used].request = job->request;
     adapters[used].item = v.contributed;
+    adapters[used].failed = job->failed;
     {
       char local[65];
       size_t local_len = v.name_len - head - 1;
@@ -1475,6 +1561,7 @@ static GDEFCORE_Result tang_run_value(GDEFCORE_Catalog * catalog,
       scope_fuel == 0) {
     return GDEFCORE_ERR_INVALID;
   }
+  memset(&job, 0, sizeof job);
   job.value_name = value_name;
   job.value = value;
   job.truncated = NULL;
@@ -1537,6 +1624,126 @@ static GDEFCORE_Result access_copy(GDEFCORE_Catalog * catalog,
   return rc;
 }
 
+struct GDEFCORE_RenderValueLibrary {
+  TangJob job; /* url() reads it while a template runs */
+  GLTANG_Library * lib;
+  Adapter * adapters;
+  size_t nadapters;
+  GLTANG_TypeRegistry ** types;
+  size_t ntypes;
+};
+
+void gdefcore_render_value_library_close(
+    GDEFCORE_RenderValueLibrary * library) {
+  size_t i;
+  if (library == NULL) {
+    return;
+  }
+  gltang_library_release(library->lib);
+  for (i = 0; i < library->nadapters; i++) {
+    if (library->adapters[i].text != NULL) {
+      gsec_wipe(library->adapters[i].text, library->adapters[i].kept.text_len);
+      free(library->adapters[i].text);
+    }
+  }
+  free(library->adapters);
+  gdefcore_module_type_registries_free(
+      gdefcore_catalog_host(library->job.catalog), library->types,
+      library->ntypes);
+  free(library);
+}
+
+GLTANG_Library * gdefcore_render_value_library(
+    const GDEFCORE_RenderValueLibrary * library) {
+  return library->lib;
+}
+
+GLTANG_TypeRegistry * const * gdefcore_render_value_types(
+    const GDEFCORE_RenderValueLibrary * library, size_t * count) {
+  *count = library->ntypes;
+  return library->types;
+}
+
+GDEFCORE_Result gdefcore_render_value_library_open(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const GDEFCORE_Contract * contract,
+    GLTANG_ValueFactoryFn cell, GLTANG_ValueFactoryFn row, void * user,
+    int * failed, GDEFCORE_RenderValueLibrary ** out) {
+  GDEFCORE_Host * host = gdefcore_catalog_host(catalog);
+  GDEFCORE_RenderValueLibrary * v;
+  GDEFCORE_Result rc;
+  *out = NULL;
+  v = (GDEFCORE_RenderValueLibrary *)calloc(1, sizeof *v);
+  if (v == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  v->job.catalog = catalog;
+  v->job.request = request;
+  v->job.contract = contract;
+  v->job.cell = cell;
+  v->job.row = row;
+  v->job.factory_user = user;
+  v->job.failed = failed;
+  v->nadapters = gdefcore_template_contract_var_count(contract);
+  rc = build_library(&v->job, &v->lib, &v->adapters);
+  if (rc != GDEFCORE_OK) {
+    v->nadapters = 0;
+  }
+  if (rc == GDEFCORE_OK && host != NULL) {
+    const uint8_t * tenant;
+    size_t tenant_len = 0;
+    tenant = gdefcore_catalog_tenant(catalog, &tenant_len);
+    rc = gdefcore_module_type_registries(host, tenant, tenant_len, NULL,
+        &v->types, &v->ntypes);
+  }
+  if (rc != GDEFCORE_OK) {
+    gdefcore_render_value_library_close(v);
+    return rc;
+  }
+  *out = v;
+  return GDEFCORE_OK;
+}
+
+typedef struct SideCall {
+  void (*fn)(void *);
+  void * arg;
+} SideCall;
+
+static void side_entry(void * arg) {
+  SideCall * call = (SideCall *)arg;
+  call->fn(call->arg);
+}
+
+GDEFCORE_Result gdefcore_render_on_side_stack(void (*fn)(void *), void * arg) {
+  SideCall call = {fn, arg};
+#if GCU_FIBER_SUPPORTED
+  GCU_Fiber * fiber = NULL;
+  GCU_Fiber_Result made = gcu_fiber_create(
+      &fiber, side_entry, &call, GDEFCORE_RENDER_SIDE_STACK, NULL);
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  if (made != GCU_FIBER_OK) {
+    return made == GCU_FIBER_ERR_OOM ? GDEFCORE_ERR_OOM
+                                     : GDEFCORE_ERR_UNSUPPORTED;
+  }
+  if (gcu_fiber_switch_to(fiber) != GCU_FIBER_OK) {
+    rc = GDEFCORE_ERR_INTERNAL;
+  }
+  gcu_fiber_destroy(fiber);
+  return rc;
+#else
+  side_entry(&call);
+  return GDEFCORE_OK;
+#endif
+}
+
+void gdefcore_render_count(int compiled, int ran) {
+  if (compiled) {
+    atomic_fetch_add_explicit(&g_compiles, 1, memory_order_relaxed);
+  }
+  if (ran) {
+    atomic_fetch_add_explicit(&g_runs, 1, memory_order_relaxed);
+  }
+}
+
 /*
  * A template's body and its kind. A template with no kind is refused the way
  * a template that is not there is: the same error.
@@ -1565,6 +1772,13 @@ static GDEFCORE_Result template_load(GDEFCORE_Catalog * catalog, const char * na
     return rc == GDEFCORE_OK ? GDEFCORE_ERR_INVALID : rc;
   }
   return GDEFCORE_OK;
+}
+
+GDEFCORE_Result gdefcore_render_template_load(GDEFCORE_Catalog * catalog,
+    const char * name, size_t name_len, char ** body, size_t * body_len,
+    char ** kind, size_t * kind_len) {
+  return template_load(catalog, name, name_len, body, body_len, kind,
+      kind_len);
 }
 
 GDEFCORE_Result gdefcore_render_described(GDEFCORE_Catalog * catalog,
@@ -3172,6 +3386,19 @@ GDEFCORE_Result gdefcore_render_sample(GDEFCORE_Catalog * catalog,
       NULL);
   if (rc != GDEFCORE_OK) {
     return rc == GDEFCORE_ERR_OOM ? rc : GDEFCORE_ERR_INVALID;
+  }
+  /* A value template writes a file's values: it is sampled as it runs. */
+  if (span_eq(kind, kind_len, "core.viewvalue", 14)) {
+    gdefcore_template_contract_close(contract);
+    rc = gdefcore_viewvalue_sample(catalog, request, body == NULL ? "" : body,
+        body_len, scope_fuel, out_bytes, out_len);
+    if (rc == GDEFCORE_OK) {
+      int shared = fragment_offer(overlay, overlay_len);
+      if (out_shareable != NULL) {
+        *out_shareable = shared;
+      }
+    }
+    return rc;
   }
   /* A view result's variable is a structure, so its sample is one too. */
   if (span_eq(kind, kind_len, "core.viewresult", 15)) {

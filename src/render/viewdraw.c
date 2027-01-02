@@ -770,6 +770,204 @@ static void view_value(Draw * b) {
   }
 }
 
+/* ---- `cell` and `row` ----------------------------------------------------- */
+
+struct VdBuild {
+  Draw b;
+};
+
+void gdefcore_viewdraw_build_close(VdBuild * build) {
+  const GDEFCORE_Allocator * alloc;
+  if (build == NULL) {
+    return;
+  }
+  alloc = gdefcore_ent_catalog_allocator(build->b.catalog);
+  gcu_allocator_free(alloc, build->b.shape);
+  gcu_allocator_free(alloc, build->b.parent);
+  gcu_allocator_free(alloc, build->b.child);
+  gcu_allocator_free(alloc, build->b.sibling);
+  gcu_allocator_free(alloc, build);
+}
+
+GDEFCORE_Result gdefcore_viewdraw_build_open(GDEFCORE_Catalog * catalog,
+    const VdQuery * query, const VdRows * rows, VdBuild ** out) {
+  VdBuild * build = (VdBuild *)gcu_allocator_calloc(
+      gdefcore_ent_catalog_allocator(catalog), 1, sizeof *build);
+  *out = NULL;
+  if (build == NULL) {
+    return GDEFCORE_ERR_OOM;
+  }
+  build->b.catalog = catalog;
+  build->b.q = query;
+  build->b.rows = rows;
+  build->b.rc = GDEFCORE_OK;
+  shape_of(&build->b);
+  if (build->b.rc == GDEFCORE_OK) {
+    tree_of(&build->b);
+  }
+  if (build->b.rc != GDEFCORE_OK) {
+    const GDEFCORE_Result rc = build->b.rc;
+    gdefcore_viewdraw_build_close(build);
+    return rc;
+  }
+  *out = build;
+  return GDEFCORE_OK;
+}
+
+size_t gdefcore_viewdraw_parent(const VdBuild * build, size_t row) {
+  return build->b.parent[row];
+}
+
+static size_t base_node(const Draw * b) {
+  return b->q->record_node_count > 0 ? b->q->record_nodes[0] : NONE;
+}
+
+GDEFCORE_Result gdefcore_viewdraw_row_build(VdBuild * build, size_t row,
+    GLTANG_ValueDescription * out) {
+  Draw * b = &build->b;
+  GLTANG_ValueRef record;
+  b->d = out;
+  b->rc = GDEFCORE_OK;
+  record = record_value(b, row, 0, base_node(b), 1);
+  if (b->rc == GDEFCORE_OK) {
+    said(b, gltang_value_set_root(out, record));
+  }
+  return b->rc;
+}
+
+GDEFCORE_Result gdefcore_viewdraw_cell_build(VdBuild * build,
+    const VdCellAsk * ask, GLTANG_ValueDescription * out) {
+  Draw * b = &build->b;
+  const VdShown * shown = &b->q->view->fields[ask->field];
+  GLTANG_ValueRef map;
+  GLTANG_ValueRef values;
+  GLTANG_ValueRef column;
+  /* The row whose value is the template's own. */
+  size_t own = NONE;
+  size_t i;
+  int locked = ask->locked;
+  b->d = out;
+  b->rc = GDEFCORE_OK;
+  map = map_of(b);
+  values = array_of(b);
+  column = map_of(b);
+  if (!ask->list) {
+    own = ask->row;
+  } else if (ask->index != SIZE_MAX) {
+    own = ask->items[ask->index];
+  }
+  if (own != NONE) {
+    const VdCell * cell = &b->rows->rows[own].cells[ask->field];
+    locked |= cell->locked;
+    set(b, map, "value",
+        cell->locked ? null_of(b) : cell_value(b, cell, shown->leaf.scale));
+    set(b, map, "lang",
+        cell->locked || cell->value.type == 0
+            ? null_of(b)
+            : maybe_of(b, cell->language, cell->language_len));
+  } else {
+    set(b, map, "value", null_of(b));
+    set(b, map, "lang", null_of(b));
+  }
+  set(b, map, "locked", bool_of(b, locked));
+  if (ask->list) {
+    for (i = 0; b->rc == GDEFCORE_OK && i < ask->nitems; i++) {
+      push(b, values, cell_of(b, ask->items[i], ask->field));
+    }
+  } else {
+    push(b, values, cell_of(b, ask->row, ask->field));
+  }
+  set(b, map, "values", values);
+  set(b, map, "total", count_of(b, ask->total));
+  set(b, map, "index",
+      ask->index == SIZE_MAX ? null_of(b) : count_of(b, ask->index));
+  set(b, column, "key", name_of(b, shown->path));
+  set(b, column, "label",
+      name_of(b, shown->label != NULL && shown->label[0] != '\0'
+                     ? shown->label
+                     : shown->path));
+  set(b, column, "type", name_of(b, type_name(shown->leaf.type)));
+  set(b, map, "column", column);
+  if (b->rc == GDEFCORE_OK) {
+    said(b, gltang_value_set_root(out, map));
+  }
+  return b->rc;
+}
+
+/* The sizes are bounds, not counts: 16 is a node's cost in a description's
+ * bytes, and 64 covers a key or a canonical text that is not a text. */
+static void value_size(const VdCell * cell, uint64_t * nodes,
+    uint64_t * bytes) {
+  *nodes += 4;
+  *bytes += 4 * 16 + 32 + cell->language_len +
+            (cell->value.type == GDEFSTOR_FIELD_TEXT ? cell->value.len : 64);
+}
+
+static void record_size(const Draw * b, size_t row, size_t at,
+    uint64_t * nodes, uint64_t * bytes);
+
+static void keys_size(const Draw * b, size_t row, size_t at,
+    uint64_t * nodes, uint64_t * bytes) {
+  size_t i;
+  for (i = b->shape[at].first; i != NONE; i = b->shape[i].next) {
+    const Shape * s = &b->shape[i];
+    *bytes += strlen(s->key);
+    if (s->kind == kCell) {
+      value_size(&b->rows->rows[row].cells[s->field], nodes, bytes);
+    } else if (s->kind == kList) {
+      size_t item;
+      *nodes += 4;
+      *bytes += 4 * 16 + 16;
+      for (item = b->child[row]; item != NONE; item = b->sibling[item]) {
+        if (b->rows->rows[item].node == s->list_node) {
+          record_size(b, item, i, nodes, bytes);
+        }
+      }
+    } else {
+      record_size(b, row, i, nodes, bytes);
+    }
+  }
+}
+
+static void record_size(const Draw * b, size_t row, size_t at,
+    uint64_t * nodes, uint64_t * bytes) {
+  const uint64_t made = 4 + b->q->action_count;
+  *nodes += made;
+  *bytes += made * 16 + 8 + GDEFCORE_PUBLIC_ID_LEN + 64 +
+            32 * (uint64_t)b->q->action_count;
+  keys_size(b, row, at, nodes, bytes);
+}
+
+void gdefcore_viewdraw_row_size(VdBuild * build, size_t row,
+    uint64_t * nodes, uint64_t * bytes) {
+  *nodes = 0;
+  *bytes = 0;
+  record_size(&build->b, row, 0, nodes, bytes);
+}
+
+void gdefcore_viewdraw_cell_size(VdBuild * build, const VdCellAsk * ask,
+    uint64_t * nodes, uint64_t * bytes) {
+  const Draw * b = &build->b;
+  const VdShown * shown = &b->q->view->fields[ask->field];
+  size_t i;
+  *nodes = 12;
+  *bytes = 12 * 16 + 96 + 2 * strlen(shown->path) +
+           (shown->label != NULL ? strlen(shown->label) : 0);
+  /* The value appears twice: on the cell and among its values. */
+  if (!ask->list) {
+    value_size(&b->rows->rows[ask->row].cells[ask->field], nodes, bytes);
+    value_size(&b->rows->rows[ask->row].cells[ask->field], nodes, bytes);
+    return;
+  }
+  for (i = 0; i < ask->nitems; i++) {
+    value_size(&b->rows->rows[ask->items[i]].cells[ask->field], nodes, bytes);
+  }
+  if (ask->index != SIZE_MAX) {
+    value_size(&b->rows->rows[ask->items[ask->index]].cells[ask->field], nodes,
+        bytes);
+  }
+}
+
 /* The description of @p rows, sealed by whoever is handed it. */
 static GDEFCORE_Result describe(GDEFCORE_Catalog * catalog,
     const VdQuery * query, const VdRows * rows,

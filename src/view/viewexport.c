@@ -38,6 +38,7 @@
 #include <string.h>
 
 #include "../entity/entity_internal.h"
+#include "../render/viewvalue.h"
 #include "viewexport.h"
 
 typedef struct Text {
@@ -213,25 +214,12 @@ static void text_done(Writer * w, GDEFCORE_Text * text) {
   }
 }
 
-/* The resolved node of the innermost list shown path @p path goes through,
- * which is the rows that hold its values; 0 for none. */
-static size_t list_of(const VdPath * path) {
-  size_t list = 0;
-  size_t i;
-  for (i = 0; i < path->count; i++) {
-    if (path->steps[i].list) {
-      list = path->steps[i].list_node;
-    }
-  }
-  return list;
-}
-
 /* Column @p field of the base row @p first, whose item rows end before
  * @p end. */
 static void column(Writer * w, const VdQuery * q, const VdRows * rows,
     size_t first, size_t end, size_t field, int json) {
   const int scale = q->view->fields[field].leaf.scale;
-  const size_t list = list_of(&q->paths[field]);
+  const size_t list = gdefcore_viewvalue_list_of(&q->paths[field]);
   GDEFCORE_Text text;
   size_t shown = 0;
   size_t r;

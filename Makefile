@@ -1566,7 +1566,7 @@ check-upload: $(APP_DIR)/testUpload$(EXE_EXTENSION) ## Staged files: policy befo
 check-viewdef: $(APP_DIR)/testViewdef$(EXE_EXTENSION) $(APP_DIR)/testSubject$(EXE_EXTENSION) $(APP_DIR)/testRender$(EXE_EXTENSION) $(APP_DIR)/testCondition$(EXE_EXTENSION) $(APP_DIR)/testViewdef_access$(EXE_EXTENSION) $(APP_DIR)/testRestore$(EXE_EXTENSION) $(APP_DIR)/testViewdraw$(EXE_EXTENSION) ## View definitions: what is closed stays closed, every write is checked, and a result is drawn and keyed as its reader has it; real-source plants
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-viewdef.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
 
-check-viewrun: $(APP_DIR)/testViewrun$(EXE_EXTENSION) $(APP_DIR)/testViewexport$(EXE_EXTENSION) $(APP_DIR)/testLayout$(EXE_EXTENSION) ## A view run serves the published view, refuses and never cuts, and keeps no page it should not, and a file holds only what may leave; real-source plants
+check-viewrun: $(APP_DIR)/testViewrun$(EXE_EXTENSION) $(APP_DIR)/testViewexport$(EXE_EXTENSION) $(APP_DIR)/testViewvalue$(EXE_EXTENSION) $(APP_DIR)/testLayout$(EXE_EXTENSION) ## A view run serves the published view, refuses and never cuts, and keeps no page it should not, and a file holds only what may leave; real-source plants
 	@GHOTI_PLANT_LIB=$(PLANT_LIB) tools/check-viewrun.sh "$(MAKE)" "$(BUILD_DIR)" $(if $(PREFIX),PREFIX=$(PREFIX)) $(PLANT_PATHS)
 
 check-structure: $(APP_DIR)/testStructure$(EXE_EXTENSION) ## A page template's structure: the document's rules, deterministic output, one changeset, custom templates; real-source plants

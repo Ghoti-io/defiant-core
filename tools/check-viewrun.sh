@@ -6,10 +6,12 @@
 #
 # The view run gate: a run serves the published view, refuses and never cuts,
 # gives one answer for everything a reader may not have, keeps no page it
-# should not, and gives a personal value to nobody it should not.
+# should not, and gives a personal value to nobody it should not; and a value
+# template writes plain text, reads only what the reader may, and stops the run
+# whole when it cannot.
 #
 # It first fails if a name of the removed view runner is back in the tree. Then it
-# runs testViewrun and testViewexport on the real tree, then plants each defect in a COPY of the
+# runs testViewrun, testViewexport and testViewvalue on the real tree, then plants each defect in a COPY of the
 # source by an exact text edit and requires the named test to fail:
 #
 #   budget-not-on-the-query       the site's budget never reaches the store
@@ -60,7 +62,27 @@
 #   widget-ignores-the-fuel       a widget's template has not the layout's budget
 #   value-template-written-raw    a column that names a value template is
 #                                 written as if it named none
+#   value-html-encoded            a value template's text is encoded for HTML
+#   value-percent-raw             a percent segment is written raw
+#   value-data-trimmed            white space is taken off data
+#   value-newline-kept            a template's own last line break is a value's
+#   value-list-first-item         a list's template is given its first item
+#   value-each-joined             `value_each` is one call for the whole list
+#   value-row-of-previous         `row` is the call before's
+#   value-locked-given            a locked cell's value is in cell.values
+#   value-error-ignored           an error is a blank or partial cell
+#   value-dropped-ignored         so is one the error list had no room for
+#   value-scope-limit-empty       a call its budget stopped writes nothing
+#   value-total-unbounded         the run's fuel grows past what it was given
+#   value-result-unbounded        a result has no size
+#   value-file-unbounded          nor has a file's templated text
+#   value-goes-on-after-failure   cells are still called after a failure
+#   value-disabled-module-blank   a name no longer contributed prints nothing
+#   value-provider-blank          so does a contribution that fails
+#   value-total-of-shown          `total` counts what the cap left
+#   value-missing-left-out        a template that is gone leaves its column
 #
+
 # Usage: check-viewrun.sh <make> <build-dir> [make args]
 
 set -u
@@ -359,6 +381,125 @@ plant value-template-written-raw src/view/viewexport.c testViewexport \
   "Backends/ViewExport.AColumnWithAValueTemplateIsNotWrittenWithoutIt/0," \
   '      return GDEFCORE_ERR_UNSUPPORTED;' \
   '      break;'
+
+# The value templates of a file view.
+V=src/render/viewvalue.c
+plant_control testViewvalue '*'
+VT=Backends/ViewValue
+
+plant value-html-encoded "$V" testViewvalue "$VT.TheResultIsPlainText/0," \
+  '  if (type != GLTANG_UNICODE_STRING_TYPE_PERCENT &&
+      type != GLTANG_UNICODE_STRING_TYPE_JAVASCRIPT) {' \
+  '  if (type == GLTANG_UNICODE_STRING_TYPE_TRUSTED) {'
+
+plant value-percent-raw "$V" testViewvalue \
+  "$VT.APercentSegmentIsEncodedAsTheEngineEncodesIt/0," \
+  '  if (type != GLTANG_UNICODE_STRING_TYPE_PERCENT &&
+      type != GLTANG_UNICODE_STRING_TYPE_JAVASCRIPT) {' \
+  '  if (type != GLTANG_UNICODE_STRING_TYPE_PERCENT ||
+      type != GLTANG_UNICODE_STRING_TYPE_JAVASCRIPT) {'
+
+plant value-data-trimmed "$V" testViewvalue \
+  "$VT.OnlyTheTemplatesOwnWhiteSpaceIsDropped/0," \
+  '  while (first < last &&
+         r->segments[first].type == GLTANG_UNICODE_STRING_TYPE_TRUSTED) {' \
+  '  while (first < last) {'
+
+plant value-newline-kept "$V" testViewvalue \
+  "$VT.OnlyTheTemplatesOwnWhiteSpaceIsDropped/0," \
+  'r->segments[last - 1].type == GLTANG_UNICODE_STRING_TYPE_TRUSTED) {' \
+  'r->segments[last - 1].type == GLTANG_UNICODE_STRING_TYPE_PERCENT) {'
+
+plant value-list-first-item "$V" testViewvalue \
+  "$VT.AWholeListIsOneCall/0," \
+  '      ask.nitems = c->nitems - start;' \
+  '      ask.nitems = c->nitems > start ? 1 : 0;'
+
+plant value-each-joined "$V" testViewvalue \
+  "$VT.EachItemIsACallAndAnEmptyListIsNone/0," \
+  'const int each = list != 0 && shown->value_each;' \
+  'const int each = list != 0 && shown->value_each && c->ncalls > 0;'
+
+plant value-row-of-previous "$V" testViewvalue \
+  "$VT.RowIsTheRowTheValueIsIn/0," \
+  'gdefcore_viewdraw_row_build(r->build, r->ask->row, out);' \
+  'gdefcore_viewdraw_row_build(r->build,
+      r->next > 1 ? r->column->calls[r->next - 2].row : r->ask->row, out);'
+
+plant value-locked-given src/render/viewdraw.c testViewvalue \
+  "$VT.ALockedCellsValueIsNotGiven/0," \
+  '  if (cell->locked) {
+    set(b, map, "value", null_of(b));' \
+  '  if (cell->locked && b->q == NULL) {
+    set(b, map, "value", null_of(b));'
+
+plant value-error-ignored "$V" testViewvalue \
+  "$VT.AnErrorFailsTheRunAndNothingMoreIsCalled/0," \
+  'for (i = 0; i < gltang_execution_error_count(r->execution); i++) {' \
+  'for (i = SIZE_MAX / 2; i < gltang_execution_error_count(r->execution); i++) {'
+
+plant value-dropped-ignored "$V" testViewvalue \
+  "$VT.AnErrorPastTheListsCapFailsToo/0," \
+  'if (gltang_execution_errors_dropped(r->execution) > 0) {' \
+  'if (gltang_execution_errors_dropped(r->execution) > UINT32_MAX) {'
+
+plant value-scope-limit-empty "$V" testViewvalue \
+  "$VT.ALoopPassesACallsBudget/0," \
+  '    if (entry.how == GLTANG_ERROR_HOW_SCOPE_LIMIT ||' \
+  '    if (entry.how == GLTANG_ERROR_HOW_SCOPE_LIMIT) {
+      continue;
+    }
+    if (entry.how == GLTANG_ERROR_HOW_SCOPE_LIMIT ||'
+
+plant value-total-unbounded "$V" testViewvalue \
+  "$VT.TheRunHasABudgetOverAllItsCalls/0," \
+  'r->fuel = run_fuel > ceiling ? ceiling : run_fuel;' \
+  'r->fuel = run_fuel > 0 ? ceiling : run_fuel;'
+
+plant value-result-unbounded src/render/viewvalue.h testViewvalue \
+  "$VT.AResultHasASizeAndSoHasAFile/0," \
+  '#define VD_VALUE_RESULT_MAX ((size_t)1 << 20)' \
+  '#define VD_VALUE_RESULT_MAX ((size_t)1 << 30)'
+
+plant value-file-unbounded src/render/viewvalue.h testViewvalue \
+  "$VT.AFilesTemplatedTextHasASize/0," \
+  '#define VD_VALUE_FILE_MAX ((size_t)64 << 20)' \
+  '#define VD_VALUE_FILE_MAX ((size_t)1 << 30)'
+
+plant value-goes-on-after-failure "$V" testViewvalue \
+  "$VT.AnErrorFailsTheRunAndNothingMoreIsCalled/0," \
+  'if (failed(r) || r->next >= r->column->ncalls) {' \
+  'if (r->next >= r->column->ncalls) {'
+
+plant value-disabled-module-blank "$V" testViewvalue \
+  "$VT.AContributionIsAskedOnceAndAFailingOneFailsTheRun/0," \
+  'if (rc == GDEFCORE_OK && !ok) {
+    failure->why' \
+  'if (rc == GDEFCORE_OK && !ok && c->body_len == 0) {
+    failure->why'
+
+plant value-provider-blank src/render/render.c testViewvalue \
+  "$VT.AContributionIsAskedOnceAndAFailingOneFailsTheRun/0," \
+  '  if (!answered) {
+    *a->failed = 1;
+  }' \
+  ''
+
+plant value-total-of-shown "$V" testViewvalue \
+  "$VT.TheTotalIsBeforeTheCap/0," \
+  '      ask.nitems = c->nitems - start;' \
+  '      ask.nitems = c->nitems - start;
+      ask.total = ask.nitems;'
+
+plant value-missing-left-out "$V" testViewvalue \
+  "$VT.ATemplateThatIsNotThereIsMissingWithOrWithoutRows/0," \
+  '      rc = load(catalog, shown->value_template, c, failure);' \
+  '      rc = load(catalog, shown->value_template, c, failure);
+      if (failure->why == VD_VALUE_MISSING) {
+        failure->why = VD_VALUE_OK;
+        values->count -= 1;
+        rc = GDEFCORE_OK;
+      }'
 
 # The view as a layout widget.
 plant_control testLayout 'Layouts.AViewPlacedInARegion*'
